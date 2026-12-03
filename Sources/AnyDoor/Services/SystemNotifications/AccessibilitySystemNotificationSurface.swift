@@ -49,7 +49,7 @@ struct AccessibilitySystemNotificationSurface: SystemNotificationSurface {
 
     func pass(
         timeLimit: Duration,
-        choose: @escaping @Sendable ([SystemNotificationElement]) -> SystemNotificationChoice?
+        choose: @escaping @Sendable ([SystemNotificationElement], [SystemNotificationClearAllControl]) -> SystemNotificationActionChoice?
     ) async -> SystemNotificationPass {
         await withCheckedContinuation { continuation in
             Self.queue.async {
@@ -60,7 +60,7 @@ struct AccessibilitySystemNotificationSurface: SystemNotificationSurface {
 
     private func passOnQueue(
         timeLimit: Duration,
-        choose: ([SystemNotificationElement]) -> SystemNotificationChoice?
+        choose: ([SystemNotificationElement], [SystemNotificationClearAllControl]) -> SystemNotificationActionChoice?
     ) -> SystemNotificationPass {
         dispatchPrecondition(condition: .onQueue(Self.queue))
         let passDeadline = AXDeadline(after: timeLimit)
@@ -74,23 +74,75 @@ struct AccessibilitySystemNotificationSurface: SystemNotificationSurface {
             labels: labels
         )
         let elements = scan.candidates.map(\.element)
-        logger.debug("Read \(elements.count) notifications, complete: \(scan.isComplete)")
-        guard let choice = choose(elements), scan.candidates.indices.contains(choice.index) else {
-            return SystemNotificationPass(present: elements, isComplete: scan.isComplete, actedOn: nil)
+        let clearAllControls = scan.clearAllControls.map(\.control)
+        logger.debug("Read \(elements.count) notifications, \(clearAllControls.count) clear-all controls, complete: \(scan.isComplete)")
+        guard let choice = choose(elements, clearAllControls) else {
+            return SystemNotificationPass(
+                present: elements,
+                clearAllControls: clearAllControls,
+                isComplete: scan.isComplete,
+                actedOn: nil
+            )
         }
-        let (element, node) = scan.candidates[choice.index]
-        guard passDeadline.prepare(node, timeout: Self.performTimeout) else {
-            logger.debug("No time left in the pass to act on \(element.subrole, privacy: .public)")
-            return SystemNotificationPass(present: elements, isComplete: scan.isComplete, actedOn: nil)
+        switch choice {
+        case .clearAll(let picked):
+            guard scan.clearAllControls.indices.contains(picked.index) else {
+                return SystemNotificationPass(
+                    present: elements,
+                    clearAllControls: clearAllControls,
+                    isComplete: scan.isComplete,
+                    actedOn: nil
+                )
+            }
+            let (control, node) = scan.clearAllControls[picked.index]
+            guard passDeadline.prepare(node, timeout: Self.performTimeout) else {
+                logger.info("No time left in pass to press clear-all \(control.role, privacy: .public)")
+                return SystemNotificationPass(
+                    present: elements,
+                    clearAllControls: clearAllControls,
+                    isComplete: scan.isComplete,
+                    actedOn: nil
+                )
+            }
+            let error = AXUIElementPerformAction(node, picked.action as CFString)
+            logger.info("Clear-all action \(picked.action, privacy: .public) on \(control.role, privacy: .public) returned AX error \(error.rawValue)")
+            return SystemNotificationPass(
+                present: elements,
+                clearAllControls: clearAllControls,
+                isComplete: scan.isComplete,
+                actedOn: nil,
+                actedOnClearAll: control
+            )
+        case .notification(let picked):
+            guard scan.candidates.indices.contains(picked.index) else {
+                return SystemNotificationPass(
+                    present: elements,
+                    clearAllControls: clearAllControls,
+                    isComplete: scan.isComplete,
+                    actedOn: nil
+                )
+            }
+            let (element, node) = scan.candidates[picked.index]
+            guard passDeadline.prepare(node, timeout: Self.performTimeout) else {
+                logger.debug("No time left in the pass to act on \(element.subrole, privacy: .public)")
+                return SystemNotificationPass(
+                    present: elements,
+                    clearAllControls: clearAllControls,
+                    isComplete: scan.isComplete,
+                    actedOn: nil
+                )
+            }
+            let error = AXUIElementPerformAction(node, picked.action as CFString)
+            if error != .success {
+                logger.error("Dismiss action on \(element.subrole, privacy: .public) failed with AX error \(error.rawValue)")
+            }
+            return SystemNotificationPass(
+                present: elements,
+                clearAllControls: clearAllControls,
+                isComplete: scan.isComplete,
+                actedOn: element.id
+            )
         }
-        // Whatever AX reports, the next read shows whether the notification
-        // is gone; the error is only logged. An invalid element was already
-        // dismissed, and a timeout may still have reached Notification Center.
-        let error = AXUIElementPerformAction(node, choice.action as CFString)
-        if error != .success {
-            logger.error("Dismiss action on \(element.subrole, privacy: .public) failed with AX error \(error.rawValue)")
-        }
-        return SystemNotificationPass(present: elements, isComplete: scan.isComplete, actedOn: element.id)
     }
 }
 
@@ -138,6 +190,10 @@ private struct LiveNotificationTreeReader: NotificationTreeReading {
         attribute(application, kAXWindowsAttribute)
     }
 
+    func role(of node: AXUIElement) -> NotificationTreeRead<String> {
+        attribute(node, kAXRoleAttribute)
+    }
+
     func subrole(of node: AXUIElement) -> NotificationTreeRead<String> {
         attribute(node, kAXSubroleAttribute)
     }
@@ -148,6 +204,14 @@ private struct LiveNotificationTreeReader: NotificationTreeReading {
 
     func title(of window: AXUIElement) -> NotificationTreeRead<String> {
         attribute(window, kAXTitleAttribute)
+    }
+
+    func description(of node: AXUIElement) -> NotificationTreeRead<String> {
+        attribute(node, kAXDescriptionAttribute)
+    }
+
+    func help(of node: AXUIElement) -> NotificationTreeRead<String> {
+        attribute(node, kAXHelpAttribute)
     }
 
     func children(of node: AXUIElement) -> NotificationTreeRead<[AXUIElement]> {

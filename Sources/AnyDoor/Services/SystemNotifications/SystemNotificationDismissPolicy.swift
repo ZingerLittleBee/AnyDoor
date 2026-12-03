@@ -17,6 +17,23 @@ struct SystemNotificationChoice: Sendable, Equatable {
     var action: String
 }
 
+struct SystemNotificationClearAllControl: Sendable, Equatable {
+    var id: UInt
+    var role: String
+    var label: String
+    var actions: [String]
+}
+
+struct SystemNotificationClearAllAttempt: Sendable, Hashable {
+    var id: UInt
+    var label: String
+}
+
+enum SystemNotificationActionChoice: Sendable, Equatable {
+    case notification(SystemNotificationChoice)
+    case clearAll(SystemNotificationChoice)
+}
+
 /// Decides which Notification Center windows may hold notifications, which
 /// elements are notifications, and which of their actions dismisses them.
 enum SystemNotificationDismissPolicy {
@@ -91,8 +108,68 @@ enum SystemNotificationDismissPolicy {
         return nil
     }
 
-    /// The first element, in document order, that is not being skipped and
-    /// offers a recognizable dismiss action.
+    static let clearAllControlRoles: Set<String> = [
+        "AXButton",
+        "AXMenuButton",
+        "AXMenuItem",
+    ]
+
+    static func isClearAllControl(role: String) -> Bool {
+        clearAllControlRoles.contains(role)
+    }
+
+    static func matchingClearAllLabel(
+        in candidates: [String],
+        labels: SystemNotificationDismissLabels
+    ) -> String? {
+        for accepted in labels.clearAllButtonLabels where !accepted.isEmpty {
+            if let match = candidates.first(where: { accepted.contains($0) }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    static func clearAllAction(role: String, actions: [String]) -> String? {
+        if role == "AXMenuButton" {
+            if actions.contains("AXShowMenu") { return "AXShowMenu" }
+            if actions.contains("AXPress") { return "AXPress" }
+            return nil
+        }
+        return actions.contains("AXPress") ? "AXPress" : nil
+    }
+
+    static func nextClearAllTarget(
+        in controls: [SystemNotificationClearAllControl],
+        labels: SystemNotificationDismissLabels,
+        skipping: Set<SystemNotificationClearAllAttempt>,
+        onlyMenuItems: Bool = false
+    ) -> SystemNotificationChoice? {
+        let eligible: [(index: Int, control: SystemNotificationClearAllControl, action: String)] =
+            controls.enumerated().compactMap { index, control in
+                if onlyMenuItems, control.role != "AXMenuItem" { return nil }
+                let attempt = SystemNotificationClearAllAttempt(id: control.id, label: control.label)
+                guard !skipping.contains(attempt),
+                      let action = clearAllAction(role: control.role, actions: control.actions)
+                else { return nil }
+                return (index, control, action)
+            }
+        for accepted in labels.clearAllButtonLabels where !accepted.isEmpty {
+            let matches = eligible.filter { accepted.contains($0.control.label) }
+            if matches.count == 1, let match = matches.first {
+                return SystemNotificationChoice(index: match.index, action: match.action)
+            }
+            if matches.count > 1 {
+                let menuItems = matches.filter { $0.control.role == "AXMenuItem" }
+                if menuItems.count == 1, let match = menuItems.first {
+                    return SystemNotificationChoice(index: match.index, action: match.action)
+                }
+                return nil
+            }
+        }
+        return nil
+    }
+
     static func nextTarget(
         in elements: [SystemNotificationElement],
         labels: SystemNotificationDismissLabels,
