@@ -16,20 +16,19 @@ struct SystemNotificationDismissLabels: Sendable, Equatable {
     /// action).
     static let actionKeys = ["Clear All", "Dismiss All", "Close", "Dismiss"]
 
-    /// Key of Notification Center's own name, which is expected to title its
-    /// panel window.
+    static let clearAllButtonKeys = [
+        "Clear All Notifications",
+        "Clear All",
+        "Clear Notifications…",
+        "Clear Notifications",
+        "Clear",
+    ]
+
     static let windowTitleKey = "Notification Center"
 
-    /// Accepted labels for each `actionKeys` entry, in the same order. A set is
-    /// empty when the table has no value for that key.
     var actionLabels: [Set<String>]
-    /// Accepted titles of Notification Center's panel window, from the same
-    /// localizations as the action labels. Banner windows are recognized by
-    /// their subrole instead.
+    var clearAllButtonLabels: [Set<String>] = []
     var windowTitles: Set<String>
-    /// Whether the labels come from the one localization Notification Center
-    /// runs in. False means its language was unknown, so every localization's
-    /// labels are accepted.
     var isLanguageKnown: Bool
 
     /// The bundle to read when the running Notification Center reports none.
@@ -65,6 +64,7 @@ struct SystemNotificationDismissLabels: Sendable, Equatable {
         }
         return SystemNotificationDismissLabels(
             actionLabels: actionKeys.map(labels(for:)),
+            clearAllButtonLabels: clearAllButtonKeys.map(labels(for:)),
             windowTitles: labels(for: windowTitleKey),
             isLanguageKnown: active != nil
         )

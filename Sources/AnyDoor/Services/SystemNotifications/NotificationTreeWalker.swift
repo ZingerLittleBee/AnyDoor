@@ -35,20 +35,20 @@ extension NotificationTreeRead {
 protocol NotificationTreeReading {
     associatedtype Node
     func windows(of application: Node) -> NotificationTreeRead<[Node]>
+    func role(of node: Node) -> NotificationTreeRead<String>
     func subrole(of node: Node) -> NotificationTreeRead<String>
-    /// The developer identifier (`AXIdentifier`), not user-visible text.
     func identifier(of node: Node) -> NotificationTreeRead<String>
     func title(of window: Node) -> NotificationTreeRead<String>
+    func description(of node: Node) -> NotificationTreeRead<String>
+    func help(of node: Node) -> NotificationTreeRead<String>
     func children(of node: Node) -> NotificationTreeRead<[Node]>
     func actions(of node: Node) -> NotificationTreeRead<[String]>
     func identity(of node: Node) -> UInt
 }
 
-/// The notifications one walk found, in document order.
 struct NotificationTreeScan<Node> {
     var candidates: [(element: SystemNotificationElement, node: Node)]
-    /// False when a read failed or a budget cut the walk short: more
-    /// notifications may exist than `candidates` lists.
+    var clearAllControls: [(control: SystemNotificationClearAllControl, node: Node)] = []
     var isComplete: Bool
 }
 
@@ -66,8 +66,10 @@ struct NotificationTreeWalker: Sendable {
         labels: SystemNotificationDismissLabels
     ) -> NotificationTreeScan<Reader.Node> {
         var candidates: [(element: SystemNotificationElement, node: Reader.Node)] = []
+        var clearAllControls: [(control: SystemNotificationClearAllControl, node: Reader.Node)] = []
         var isComplete = true
         var remaining = nodeBudget
+        let collectClearAll = labels.clearAllButtonLabels.contains { !$0.isEmpty }
 
         func spend() -> Bool {
             guard remaining > 0 else {
@@ -78,10 +80,37 @@ struct NotificationTreeWalker: Sendable {
             return true
         }
 
-        /// Visits `node`'s children, unless it is widget content: that holds
-        /// no notifications, so it counts as legitimately empty rather than
-        /// spending the walk's budget. An element whose identifier cannot be
-        /// read is entered as usual.
+        func collectClearAllControl(for node: Reader.Node) {
+            guard collectClearAll,
+                  case .value(let role) = reader.role(of: node),
+                  SystemNotificationDismissPolicy.isClearAllControl(role: role)
+            else { return }
+            var labelCandidates: [String] = []
+            if case .value(let title) = reader.title(of: node), !title.isEmpty {
+                labelCandidates.append(title)
+            }
+            if case .value(let description) = reader.description(of: node), !description.isEmpty {
+                labelCandidates.append(description)
+            }
+            if case .value(let help) = reader.help(of: node), !help.isEmpty {
+                labelCandidates.append(help)
+            }
+            guard let label = SystemNotificationDismissPolicy.matchingClearAllLabel(
+                in: labelCandidates,
+                labels: labels
+            ) else { return }
+            guard case .value(let actions) = reader.actions(of: node) else { return }
+            clearAllControls.append((
+                SystemNotificationClearAllControl(
+                    id: reader.identity(of: node),
+                    role: role,
+                    label: label,
+                    actions: actions
+                ),
+                node
+            ))
+        }
+
         func visitChildren(of node: Reader.Node, depth: Int) {
             if case .value(let identifier) = reader.identifier(of: node),
                SystemNotificationDismissPolicy.isWidget(identifier: identifier) {
@@ -89,7 +118,9 @@ struct NotificationTreeWalker: Sendable {
             }
             switch reader.children(of: node) {
             case .value(let children):
-                for child in children { visit(child, depth: depth + 1) }
+                for child in children {
+                    visit(child, depth: depth + 1)
+                }
             case .empty:
                 break
             case .failed:
@@ -112,8 +143,6 @@ struct NotificationTreeWalker: Sendable {
                 case .empty:
                     actions = []
                 case .failed:
-                    // Still counted as present; its dismiss action is unknown
-                    // until a later pass reads it.
                     actions = []
                     isComplete = false
                 }
@@ -122,10 +151,9 @@ struct NotificationTreeWalker: Sendable {
                     node
                 ))
             case .value, .empty:
+                collectClearAllControl(for: node)
                 visitChildren(of: node, depth: depth)
             case .failed:
-                // It may be a notification: count the walk as incomplete, and
-                // don't enter what could be one.
                 isComplete = false
             }
         }
@@ -140,8 +168,6 @@ struct NotificationTreeWalker: Sendable {
             return NotificationTreeScan(candidates: [], isComplete: false)
         }
 
-        // Banner windows first so the budget reaches on-screen notifications
-        // before the panel's list. Each window's subrole is read once.
         var bannerWindows: [Reader.Node] = []
         var panelWindows: [Reader.Node] = []
         for window in windows {
@@ -160,7 +186,7 @@ struct NotificationTreeWalker: Sendable {
             case .value(let title) where SystemNotificationDismissPolicy.isPanelWindow(title: title, labels: labels):
                 panelWindows.append(window)
             case .value, .empty:
-                break // Another Notification Center window, such as a desktop widget.
+                break
             case .failed:
                 isComplete = false
             }
@@ -168,6 +194,10 @@ struct NotificationTreeWalker: Sendable {
         for window in bannerWindows + panelWindows {
             visitChildren(of: window, depth: 0)
         }
-        return NotificationTreeScan(candidates: candidates, isComplete: isComplete)
+        return NotificationTreeScan(
+            candidates: candidates,
+            clearAllControls: clearAllControls,
+            isComplete: isComplete
+        )
     }
 }

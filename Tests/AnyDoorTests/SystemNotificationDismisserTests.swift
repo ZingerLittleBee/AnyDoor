@@ -82,7 +82,7 @@ private actor FakeNotificationCenter: SystemNotificationSurface {
 
     func pass(
         timeLimit: Duration,
-        choose: @escaping @Sendable ([SystemNotificationElement]) -> SystemNotificationChoice?
+        choose: @escaping @Sendable ([SystemNotificationElement], [SystemNotificationClearAllControl]) -> SystemNotificationActionChoice?
     ) async -> SystemNotificationPass {
         passes += 1
         timeLimits.append(timeLimit)
@@ -112,7 +112,10 @@ private actor FakeNotificationCenter: SystemNotificationSurface {
             SystemNotificationElement(id: $0.id, subrole: "AXNotificationCenterBanner", actions: $0.actions)
         }
         let timeLeft = timeLimit - walkTime
-        guard let choice = choose(present), present.indices.contains(choice.index), timeLeft > .zero else {
+        guard case .notification(let choice) = choose(present, []),
+              present.indices.contains(choice.index),
+              timeLeft > .zero
+        else {
             return SystemNotificationPass(present: present, isComplete: isComplete, actedOn: nil)
         }
         let target = found[choice.index]
@@ -168,7 +171,8 @@ private func dismisser(
     clock: ImmediateClock<Duration> = ImmediateClock(),
     settleInterval: Duration = .milliseconds(150),
     dismissalWait: Duration = .zero,
-    maxActions: Int = 60
+    maxActions: Int = 60,
+    timeLimit: Duration = .seconds(10)
 ) -> SystemNotificationDismisser<ImmediateClock<Duration>> {
     SystemNotificationDismisser(
         surface: center,
@@ -176,7 +180,8 @@ private func dismisser(
         clock: clock,
         settleInterval: settleInterval,
         dismissalWait: dismissalWait,
-        maxActions: maxActions
+        maxActions: maxActions,
+        timeLimit: timeLimit
     )
 }
 

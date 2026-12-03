@@ -1,95 +1,53 @@
 import Foundation
+import OSLog
 
-/// What one pass saw and did.
+private let logger = Logger(subsystem: "dev.bybee.AnyDoor", category: "clearNotifications")
+
 struct SystemNotificationPass: Sendable, Equatable {
-    /// Every notification the walk found, in document order.
     var present: [SystemNotificationElement]
-    /// False when the walk may have missed notifications (a failed read or an
-    /// exhausted budget).
+    var clearAllControls: [SystemNotificationClearAllControl] = []
     var isComplete: Bool
-    /// The notification an action was sent to; nil when nothing was chosen or
-    /// the pass ran out of time before sending it. Whether the action worked
-    /// is left to the next read.
     var actedOn: UInt?
+    var actedOnClearAll: SystemNotificationClearAllControl? = nil
 }
 
-/// One walk-choose-perform pass over Notification Center. Production does all
-/// three with AX calls on one serial queue so AXUIElement references never
-/// leave it; the chooser runs inside that same hop (hence escaping: it is
-/// handed to the queue).
 protocol SystemNotificationSurface: Sendable {
-    /// Must return within `timeLimit`.
     func pass(
         timeLimit: Duration,
-        choose: @escaping @Sendable ([SystemNotificationElement]) -> SystemNotificationChoice?
+        choose: @escaping @Sendable ([SystemNotificationElement], [SystemNotificationClearAllControl]) -> SystemNotificationActionChoice?
     ) async -> SystemNotificationPass
 }
 
 enum SystemNotificationDismissOutcome: Sendable, Equatable {
     case nothingToDismiss
     case dismissed
-    /// Some notifications were dismissed, others remain.
     case partial
-    /// Notifications remain and none could be dismissed, or Notification
-    /// Center could not be read completely.
     case failed
 }
 
-/// Dismisses notifications one per pass until none is left, nothing
-/// recognizable remains, or a budget runs out.
-///
-/// Conclusions come only from complete reads: a walk that failed or was cut
-/// short can act on what it found but never reports "dismissed" or "nothing
-/// to dismiss", and a run that ends without a complete final read reports
-/// `.failed`. To keep that final read possible, a pass that may act is itself
-/// limited to the time left after its settle pause and the final look's
-/// reserve, however slow the walks are. Outcomes compare notification counts,
-/// not identities, because an element whose identity changes between passes
-/// would otherwise look like a dismissal.
-///
-/// A dismissed notification stays in the tree while it animates out (about
-/// half a second in Notification Center's panel on macOS 27). For
-/// `dismissalWait` after an action, its element is neither acted on again nor
-/// taken as still present: the run moves on to the next notification and
-/// rereads before concluding.
-///
-/// Generic over its clock so tests can drive time without sleeping.
 struct SystemNotificationDismisser<C: Clock<Duration>>: Sendable {
     let surface: any SystemNotificationSurface
     let labels: SystemNotificationDismissLabels
     let clock: C
-    /// Pause after each action before the next read.
     let settleInterval: Duration
-    /// How long a notification acted on may stay in the tree before the
-    /// action counts as not having worked.
     let dismissalWait: Duration
-    /// Actions one run may perform.
     let maxActions: Int
+    let timeLimit: Duration
 
-    /// Hard limit for the whole run.
-    private let timeLimit: Duration = .seconds(10)
-    /// Time kept for the confirming read after the last action: one whole
-    /// walk, which the live surface caps at 1.5 s.
     private let finalLookReserve: Duration = .milliseconds(1_500)
     private let maxAttemptsPerElement = 3
-    /// Consecutive actions without the notification count dropping below its
-    /// lowest value so far, after which only a read showing progress may act.
-    /// Catches elements whose identity changes every pass, which the
-    /// per-element cap cannot see.
     private let maxStalledPasses = 6
-    /// Incomplete passes without an action tolerated before giving up. When
-    /// a pass that had less than a whole walk's time runs out the allowance,
-    /// the final look still follows, since such a pass may read incompletely
-    /// on its own.
     private let maxIncompleteRereads = 3
+    private let maxClearAllPresses = 3
 
     init(
         surface: any SystemNotificationSurface,
         labels: SystemNotificationDismissLabels,
         clock: C,
         settleInterval: Duration = .milliseconds(150),
-        dismissalWait: Duration = .seconds(1),
-        maxActions: Int = 60
+        dismissalWait: Duration = .milliseconds(1_500),
+        maxActions: Int = 100,
+        timeLimit: Duration = .seconds(15)
     ) {
         self.surface = surface
         self.labels = labels
@@ -97,6 +55,7 @@ struct SystemNotificationDismisser<C: Clock<Duration>>: Sendable {
         self.settleInterval = settleInterval
         self.dismissalWait = dismissalWait
         self.maxActions = maxActions
+        self.timeLimit = timeLimit
     }
 
     func run() async -> SystemNotificationDismissOutcome {
@@ -104,7 +63,14 @@ struct SystemNotificationDismisser<C: Clock<Duration>>: Sendable {
         var attempts: [UInt: Int] = [:]
         var skipping: Set<UInt> = []
         var actedAt: [UInt: C.Instant] = [:]
+        var previousIndexByID: [UInt: Int] = [:]
+        var triedClearAll: Set<SystemNotificationClearAllAttempt> = []
+        var clearAllPresses = 0
+        var clearAllActedAt: C.Instant?
+        var lastClearAllRole: String?
+        var clearAllExhausted = false
         var actions = 0
+        var confirmedDismissals = 0
         var mostSeen = 0
         var fewestSeen = Int.max
         var stalledPasses = 0
@@ -113,11 +79,7 @@ struct SystemNotificationDismisser<C: Clock<Duration>>: Sendable {
 
         while true {
             let remaining = clock.now.duration(to: deadline)
-            // Out of time without a complete read to conclude from.
             guard remaining > .zero else { return .failed }
-            // A pass that may act must end, action included, early enough to
-            // leave its settle pause and a whole final look; otherwise it is
-            // that final look and gets all the time left.
             let actingTime = remaining - settleInterval - finalLookReserve
             let mayAct = !onlyFinalLookLeft && actions < maxActions && actingTime > .zero
             let passTime = mayAct ? actingTime : remaining
@@ -129,15 +91,86 @@ struct SystemNotificationDismisser<C: Clock<Duration>>: Sendable {
             })
             let skip = skipping.union(leaving)
             let fewest = fewestSeen
-            let pass = await surface.pass(timeLimit: passTime) { elements in
-                // The stall count lags one pass behind, so a read that itself
-                // shows progress may still act.
-                guard mayAct, !isStalled || elements.count < fewest else { return nil }
+            let clearAllPending = clearAllActedAt.map { $0.duration(to: now) < dismissalWait } ?? false
+            if clearAllActedAt != nil && !clearAllPending {
+                clearAllActedAt = nil
+                lastClearAllRole = nil
+                if clearAllPresses >= maxClearAllPresses {
+                    clearAllExhausted = true
+                    logger.info("Header clear-all did not empty notifications within wait; falling back to per-notification dismissal")
+                }
+            }
+            let allowClearAll = !clearAllExhausted && clearAllPresses < maxClearAllPresses
+            let triedControls = triedClearAll
+            let waitForClearAll = clearAllPending
+            let previousClearAllRole = lastClearAllRole
+            let pass = await surface.pass(timeLimit: passTime) { elements, clearAllControls in
+                guard mayAct, !elements.isEmpty else { return nil }
+                if waitForClearAll {
+                    if allowClearAll,
+                       previousClearAllRole == "AXMenuButton",
+                       let controlChoice = SystemNotificationDismissPolicy.nextClearAllTarget(
+                           in: clearAllControls,
+                           labels: labels,
+                           skipping: triedControls,
+                           onlyMenuItems: true
+                       ) {
+                        return .clearAll(controlChoice)
+                    }
+                    return nil
+                }
+                if allowClearAll,
+                   let controlChoice = SystemNotificationDismissPolicy.nextClearAllTarget(
+                       in: clearAllControls,
+                       labels: labels,
+                       skipping: triedControls
+                   ) {
+                    return .clearAll(controlChoice)
+                }
+                guard !isStalled || elements.count < fewest else { return nil }
                 return SystemNotificationDismissPolicy.nextTarget(in: elements, labels: labels, skipping: skip)
+                    .map(SystemNotificationActionChoice.notification)
             }
             let count = pass.present.count
             let seenBefore = mostSeen
             mostSeen = max(mostSeen, count)
+
+            var madeProgress = false
+            if pass.isComplete {
+                let presentIDs = Set(pass.present.map(\.id))
+                let disappeared = actedAt.keys.filter { !presentIDs.contains($0) }
+                for id in disappeared {
+                    actedAt.removeValue(forKey: id)
+                }
+                if count < fewestSeen {
+                    fewestSeen = count
+                    stalledPasses = 0
+                    madeProgress = true
+                } else if !disappeared.isEmpty {
+                    let siblingShifted = pass.present.enumerated().contains { index, element in
+                        previousIndexByID[element.id].map { $0 != index } ?? false
+                    }
+                    if siblingShifted {
+                        confirmedDismissals += disappeared.count
+                        stalledPasses = 0
+                        madeProgress = true
+                    }
+                }
+                previousIndexByID = Dictionary(
+                    pass.present.enumerated().map { ($0.element.id, $0.offset) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+            }
+
+            if let control = pass.actedOnClearAll {
+                triedClearAll.insert(SystemNotificationClearAllAttempt(id: control.id, label: control.label))
+                clearAllPresses += 1
+                clearAllActedAt = clock.now
+                lastClearAllRole = control.role
+                actions += 1
+                await pause(before: deadline)
+                continue
+            }
 
             if let target = pass.actedOn {
                 actedAt[target] = clock.now
@@ -146,25 +179,42 @@ struct SystemNotificationDismisser<C: Clock<Duration>>: Sendable {
                 if attempts[target, default: 0] >= maxAttemptsPerElement {
                     skipping.insert(target)
                 }
-                if count < fewestSeen {
+                if !pass.isComplete && count < fewestSeen {
                     fewestSeen = count
                     stalledPasses = 0
-                } else {
-                    stalledPasses += 1
+                    madeProgress = true
+                }
+                if !madeProgress {
+                    let hasLeavingInPresent = pass.present.contains { leaving.contains($0.id) }
+                    if !hasLeavingInPresent {
+                        stalledPasses += 1
+                    }
                 }
                 await pause(before: deadline)
                 continue
             }
-            if pass.isComplete, pass.present.contains(where: { leaving.contains($0.id) }) {
-                // Still animating out: read again before concluding.
+
+            if pass.isComplete, count == 0 {
+                if clearAllPresses > 0 {
+                    logger.info("Header clear-all cleared notifications in \(clearAllPresses) press(es)")
+                } else if confirmedDismissals > 0 {
+                    logger.info("Per-notification dismissal cleared notifications (confirmed: \(confirmedDismissals))")
+                }
+                return actions > 0 ? .dismissed : .nothingToDismiss
+            }
+
+            if pass.isComplete, clearAllPending || pass.present.contains(where: { leaving.contains($0.id) }) {
                 await pause(before: deadline)
                 continue
             }
+
             if pass.isComplete {
-                if count == 0 { return actions > 0 ? .dismissed : .nothingToDismiss }
-                // An earlier pass saw more notifications than remain.
-                return count < seenBefore ? .partial : .failed
+                if confirmedDismissals > 0 {
+                    logger.info("Per-notification dismissal ended with \(count) remaining (confirmed: \(confirmedDismissals))")
+                }
+                return (count < seenBefore || confirmedDismissals > 0) ? .partial : .failed
             }
+
             incompleteRereads += 1
             if incompleteRereads > maxIncompleteRereads {
                 guard mayAct, passTime < finalLookReserve else { return .failed }
@@ -174,7 +224,6 @@ struct SystemNotificationDismisser<C: Clock<Duration>>: Sendable {
         }
     }
 
-    /// Waits `settleInterval`, but never past `deadline`.
     private func pause(before deadline: C.Instant) async {
         let wait = min(settleInterval, clock.now.duration(to: deadline))
         guard wait > .zero else { return }
