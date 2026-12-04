@@ -19,6 +19,7 @@ final class DisplayBrightnessService {
     private(set) var displays: [DisplayInfo] = []
     private(set) var levels: [CGDirectDisplayID: Float] = [:]
     private(set) var isLoading: Set<CGDirectDisplayID> = []
+    private(set) var revision: UInt64 = 0
 
     /// Monotonic counter per display, incremented on every level mutation.
     /// Used by deferred backfill reads to drop themselves when a newer user
@@ -90,7 +91,10 @@ final class DisplayBrightnessService {
         let present = Set(newDisplays.map(\.id))
         for stale in levels.keys where !present.contains(stale) { levels.removeValue(forKey: stale) }
 
-        displays = newDisplays
+        if displays != newDisplays {
+            displays = newDisplays
+            revision &+= 1
+        }
     }
 
     /// Slider drag entry. Updates UI immediately; debounces DDC write.
@@ -229,7 +233,10 @@ final class DisplayBrightnessService {
 // MARK: - Test seams (XCTest @testable import)
 
 extension DisplayBrightnessService {
-    func injectDisplaysForTesting(_ d: [DisplayInfo]) { self.displays = d }
+    func injectDisplaysForTesting(_ d: [DisplayInfo]) {
+        self.displays = d
+        self.revision &+= 1
+    }
     func setLevelForTesting(_ v: Float, for id: CGDirectDisplayID) { levels[id] = v }
     func bumpForTesting(_ delta: Float, displayID: CGDirectDisplayID) {
         bumpInternal(delta, displayID: displayID, showOSD: false)

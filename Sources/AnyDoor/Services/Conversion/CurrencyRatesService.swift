@@ -14,6 +14,12 @@ final class CurrencyRatesService {
     private let defaults: UserDefaults
     private let base: String
     private static let cacheKey = "currency.rateTable.v1"
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
 
     private var cached: CachedRates?
     private var inFlight = false
@@ -34,8 +40,16 @@ final class CurrencyRatesService {
         self.cached = Self.readCache(defaults)
     }
 
-    /// Fetch fresh rates unless we already fetched today. On failure the existing
-    /// cache is kept. `today` is injectable for deterministic tests.
+    func isFresh(on today: String = CurrencyRatesService.todayString()) -> Bool {
+        cached?.fetchedOn == today || lastAttemptDay == today || inFlight
+    }
+
+    func scheduleRefreshIfStale() {
+        let today = Self.todayString()
+        guard !isFresh(on: today) else { return }
+        Task { await self.refreshIfStale(today: today) }
+    }
+
     func refreshIfStale(today: String = CurrencyRatesService.todayString()) async {
         if cached?.fetchedOn == today { return }
         if lastAttemptDay == today { return }
@@ -49,7 +63,6 @@ final class CurrencyRatesService {
             cached = entry
             writeCache(entry)
         } catch {
-            // Offline / fetch failure: keep the last cached table (if any).
         }
     }
 
@@ -75,10 +88,7 @@ final class CurrencyRatesService {
     }
 
     static func todayString() -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
+        dayFormatter.string(from: Date())
     }
 
     // MARK: - Cache

@@ -34,9 +34,13 @@ final class LocalizationManager {
 
     private let preferredLanguagesProvider: @Sendable () -> [String]
     private let defaults: UserDefaults
+    private var _preference: LanguagePreference
+    private(set) var revision: UInt64 = 0
+    @ObservationIgnored private var cachedLocaleID: String = "en"
+    @ObservationIgnored private var cachedLocale: Locale = Locale(identifier: "en")
+    @ObservationIgnored private var cachedBundle: Bundle = LocalizationManager.resourceBundle
+    @ObservationIgnored private var localeObserver: LocaleObserverToken?
 
-    // Manual UserDefaults injection (rather than @AppStorage) so tests can
-    // supply an isolated suite and exercise the persistence round-trip.
     init(
         defaults: UserDefaults = .standard,
         preferredLanguagesProvider: @escaping @Sendable () -> [String] = { Locale.preferredLanguages }
@@ -49,9 +53,18 @@ final class LocalizationManager {
         } else {
             self._preference = .system
         }
+        recomputeResolvedCache(bumpRevision: false)
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSLocale.currentLocaleDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemLocaleChange()
+            }
+        }
+        self.localeObserver = LocaleObserverToken(observer: observer)
     }
-
-    private var _preference: LanguagePreference
 
     var preference: LanguagePreference {
         get { _preference }
@@ -59,31 +72,48 @@ final class LocalizationManager {
             guard newValue != _preference else { return }
             _preference = newValue
             defaults.set(newValue.rawValue, forKey: Self.defaultsKey)
+            recomputeResolvedCache(bumpRevision: true)
         }
     }
 
-    /// Re-read the language preference from `defaults` after an external write
-    /// (config import). Updates the observable `preference` without re-persisting.
     func reloadFromDefaults() {
         let raw = defaults.string(forKey: Self.defaultsKey)
-        _preference = raw.flatMap(LanguagePreference.init(rawValue:)) ?? .system
+        let parsed = raw.flatMap(LanguagePreference.init(rawValue:)) ?? .system
+        guard parsed != _preference else { return }
+        _preference = parsed
+        recomputeResolvedCache(bumpRevision: true)
     }
 
-    /// The resolved `Locale` to apply via `String(localized:locale:)` and SwiftUI's `\.locale`.
     var effectiveLocale: Locale {
-        Locale(identifier: resolvedLocaleIdentifier())
+        _ = revision
+        return cachedLocale
     }
 
-    /// The resource bundle scoped to `effectiveLocale`. Strings looked up via
-    /// `String(localized:bundle:locale:)` against this bundle re-resolve on
-    /// preference change, bypassing the process-locked `Bundle.main` lookup.
     var bundle: Bundle {
+        _ = revision
+        return cachedBundle
+    }
+
+    private func handleSystemLocaleChange() {
+        guard _preference == .system else { return }
+        let nextID = resolvedLocaleIdentifier()
+        guard nextID != cachedLocaleID else { return }
+        recomputeResolvedCache(bumpRevision: true)
+    }
+
+    private func recomputeResolvedCache(bumpRevision: Bool) {
         let id = resolvedLocaleIdentifier()
+        cachedLocaleID = id
+        cachedLocale = Locale(identifier: id)
         if let path = Self.resourceBundle.path(forResource: id, ofType: "lproj"),
            let lprojBundle = Bundle(path: path) {
-            return lprojBundle
+            cachedBundle = lprojBundle
+        } else {
+            cachedBundle = Self.resourceBundle
         }
-        return Self.resourceBundle
+        if bumpRevision {
+            revision &+= 1
+        }
     }
 
     private func resolvedLocaleIdentifier() -> String {
@@ -105,5 +135,17 @@ final class LocalizationManager {
         if normalized.hasPrefix("zh") { return "zh-Hans" }
         if normalized.hasPrefix("en") { return "en" }
         return nil
+    }
+}
+
+private final class LocaleObserverToken: @unchecked Sendable {
+    private let observer: NSObjectProtocol
+
+    init(observer: NSObjectProtocol) {
+        self.observer = observer
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(observer)
     }
 }

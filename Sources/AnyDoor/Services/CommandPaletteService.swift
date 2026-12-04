@@ -18,9 +18,8 @@ final class CommandPaletteService {
     nonisolated static let hiddenAppsDefaultsKey = "commandPalette.hiddenAppBundleIDs"
 
     private(set) var hotkey: HotkeyDescriptor?
-    /// Bundle IDs of scanned apps the palette leaves out, in the order they
-    /// were hidden. App shortcuts are never hidden.
     private(set) var hiddenAppBundleIDs: [String]
+    private(set) var revision: UInt64 = 0
 
     private init() {
         self.hotkey = Self.readFromDefaults()
@@ -30,18 +29,23 @@ final class CommandPaletteService {
     func hideApp(bundleID: String) {
         guard !hiddenAppBundleIDs.contains(bundleID) else { return }
         hiddenAppBundleIDs.append(bundleID)
+        revision &+= 1
         UserDefaults.standard.set(hiddenAppBundleIDs, forKey: Self.hiddenAppsDefaultsKey)
     }
 
     func showApp(bundleID: String) {
+        let countBefore = hiddenAppBundleIDs.count
         hiddenAppBundleIDs.removeAll { $0 == bundleID }
+        guard hiddenAppBundleIDs.count != countBefore else { return }
+        revision &+= 1
         UserDefaults.standard.set(hiddenAppBundleIDs, forKey: Self.hiddenAppsDefaultsKey)
     }
 
-    /// Persist a new hotkey (or clear it) and trigger a snapshot rebuild so the
-    /// CGEvent tap picks up the change.
     func setHotkey(_ descriptor: HotkeyDescriptor?) {
-        hotkey = descriptor
+        if hotkey != descriptor {
+            hotkey = descriptor
+            revision &+= 1
+        }
         let defaults = UserDefaults.standard
         if let descriptor {
             defaults.set(descriptor.keyCode, forKey: Self.keyCodeDefaultsKey)
@@ -53,11 +57,14 @@ final class CommandPaletteService {
         HotkeyCoordinator.shared.refresh()
     }
 
-    /// Re-read the preferences from UserDefaults after an external write (config
-    /// import) and rebuild the hotkey snapshots so the CGEvent tap picks it up.
     func reloadFromDefaults() {
-        hotkey = Self.readFromDefaults()
-        hiddenAppBundleIDs = Self.readHiddenApps()
+        let newHotkey = Self.readFromDefaults()
+        let newHidden = Self.readHiddenApps()
+        if hotkey != newHotkey || hiddenAppBundleIDs != newHidden {
+            hotkey = newHotkey
+            hiddenAppBundleIDs = newHidden
+            revision &+= 1
+        }
         HotkeyCoordinator.shared.refresh()
     }
 

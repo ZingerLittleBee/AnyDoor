@@ -39,6 +39,10 @@ final class QuicklinkStore {
     @ObservationIgnored private let refreshHotkeys: @MainActor () -> Void
 
     private(set) var quicklinks: [Quicklink] = []
+    private(set) var revision: UInt64 = 0
+    @ObservationIgnored private var quicklinksByID: [UUID: Quicklink] = [:]
+    @ObservationIgnored private var cachedPaletteEntries: [PanelEntry] = []
+    @ObservationIgnored private var cachedTemplateCandidates: [QuicklinkTemplateCandidate] = []
 
     init(
         modelContext: ModelContext? = nil,
@@ -57,6 +61,10 @@ final class QuicklinkStore {
     func rebuild() {
         guard let modelContext else {
             quicklinks = []
+            quicklinksByID = [:]
+            cachedPaletteEntries = []
+            cachedTemplateCandidates = []
+            revision &+= 1
             return
         }
         let descriptor = FetchDescriptor<Quicklink>(
@@ -65,10 +73,22 @@ final class QuicklinkStore {
                 SortDescriptor(\.createdAt),
             ]
         )
-        quicklinks = (try? modelContext.fetch(descriptor)) ?? []
+        let fetched = (try? modelContext.fetch(descriptor)) ?? []
+        quicklinks = fetched
+        quicklinksByID = Dictionary(
+            fetched.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        cachedPaletteEntries = buildPaletteEntries(from: fetched)
+        cachedTemplateCandidates = buildTemplateCandidates(from: fetched)
+        revision &+= 1
+        QuicklinkIconProvider.invalidateNegativeCache()
     }
 
     func quicklink(id: UUID) -> Quicklink? {
+        if let cached = quicklinksByID[id] {
+            return cached
+        }
         guard let modelContext else { return nil }
         let descriptor = FetchDescriptor<Quicklink>(predicate: #Predicate { $0.id == id })
         return try? modelContext.fetch(descriptor).first
@@ -147,7 +167,15 @@ final class QuicklinkStore {
     }
 
     func paletteEntries() -> [PanelEntry] {
-        quicklinks.compactMap { row -> PanelEntry? in
+        cachedPaletteEntries
+    }
+
+    func templateCandidates() -> [QuicklinkTemplateCandidate] {
+        cachedTemplateCandidates
+    }
+
+    private func buildPaletteEntries(from rows: [Quicklink]) -> [PanelEntry] {
+        rows.compactMap { row -> PanelEntry? in
             guard row.isVisible else { return nil }
             let isTemplate = QuicklinkDestination.isSearchTemplate(link: row.link)
             let source: PanelEntry.Source = isTemplate
@@ -174,8 +202,8 @@ final class QuicklinkStore {
         }
     }
 
-    func templateCandidates() -> [QuicklinkTemplateCandidate] {
-        quicklinks.compactMap { row -> QuicklinkTemplateCandidate? in
+    private func buildTemplateCandidates(from rows: [Quicklink]) -> [QuicklinkTemplateCandidate] {
+        rows.compactMap { row -> QuicklinkTemplateCandidate? in
             guard row.isVisible,
                   QuicklinkDestination.isSearchTemplate(link: row.link) else { return nil }
             return QuicklinkTemplateCandidate(
