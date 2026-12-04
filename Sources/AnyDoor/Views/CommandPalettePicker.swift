@@ -638,7 +638,7 @@ struct CommandPalettePicker: View {
                     Color.clear
                         .frame(height: 0)
                         .id("top-sentinel")
-                    ForEach(CommandPaletteListItem.flatten(state.filteredSections)) { item in
+                    ForEach(state.flattenedItems) { item in
                         switch item {
                         case .header(_, let titleKey):
                             sectionHeader(titleKey: titleKey)
@@ -665,12 +665,13 @@ struct CommandPalettePicker: View {
             .onChange(of: state.selectedIndex) { _, newIndex in
                 guard entries.indices.contains(newIndex) else { return }
                 if newIndex == 0 {
-                    // Top of list — scroll to the sentinel so the first
-                    // section header is visible above row 0.
                     proxy.scrollTo("top-sentinel")
                 } else {
                     proxy.scrollTo(entries[newIndex].id)
                 }
+            }
+            .onChange(of: state.scrollResetRevision) { _, _ in
+                proxy.scrollTo("top-sentinel")
             }
         }
     }
@@ -768,6 +769,7 @@ private struct CommandPaletteRow: View {
 
     @State private var isHovering = false
     @State private var appIcon: NSImage?
+    @State private var appIconPath: String?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -816,18 +818,21 @@ private struct CommandPaletteRow: View {
         }
         .onHoverSafe { isHovering = $0 }
         .onTapGesture(perform: onSelect)
-        .task(id: entry.id) {
-            // Resolve the Finder icon via the shared cache. A warm path
-            // (prewarmed apps, recycled rows) seeds synchronously with no
-            // flash; a cold path resolves and renders off the main thread, so
-            // the first scroll into the Applications section never blocks on
-            // disk I/O or IconServices.
-            guard let path = iconPath else { return }
-            if let cached = AppIconCache.cached(path) {
-                appIcon = cached
-            } else {
-                appIcon = await AppIconCache.icon(for: path)
+        .task(id: iconPath) {
+            guard let path = iconPath else {
+                if appIcon != nil || appIconPath != nil {
+                    appIconPath = nil
+                    appIcon = nil
+                }
+                return
             }
+            if AppIconCache.cached(path) != nil {
+                return
+            }
+            appIconPath = path
+            let loaded = await AppIconCache.icon(for: path)
+            guard !Task.isCancelled, iconPath == path else { return }
+            appIcon = loaded
         }
     }
 
@@ -857,12 +862,10 @@ private struct CommandPaletteRow: View {
             QuicklinkIconView(request: request, size: Self.quicklinkIconSize) {
                 symbolTile
             }
-        } else if iconPath != nil {
-            // App-backed row: render the cached icon loaded in `.task`. Never
-            // resolve it inside `body` — see the .task comment above.
+        } else if let path = iconPath {
             Group {
-                if let appIcon {
-                    Image(nsImage: appIcon)
+                if let resolved = currentAppIcon(for: path) {
+                    Image(nsImage: resolved)
                         .resizable()
                         .interpolation(.high)
                 } else {
@@ -947,13 +950,16 @@ private struct CommandPaletteRow: View {
         return badge
     }
 
-    /// File path whose Finder icon backs this row, or nil when the row draws an
-    /// SF Symbol instead. App shortcuts and installed apps resolve a real icon;
-    /// built-ins and port records use a symbol.
+    private func currentAppIcon(for path: String) -> NSImage? {
+        if let cached = AppIconCache.cached(path) { return cached }
+        guard appIconPath == path else { return nil }
+        return appIcon
+    }
+
     private var iconPath: String? {
         switch entry.source {
-        case .appShortcut:
-            return PanelStore.shared.binding(id: bindingID).map(\.appPath)
+        case .appShortcut(let id):
+            return PanelStore.shared.appShortcutPaths[id]
         case .installedApp(_, let path):
             return path
         case .builtin, .portRecord, .calcResult, .devTool, .devToolScopeSuggestion, .conversion, .paletteOption, .pluginRow, .quicklink, .quicklinkTemplate, .quicklinkArgument:
@@ -961,21 +967,11 @@ private struct CommandPaletteRow: View {
         }
     }
 
-    /// Port records, calculator results, dev-tool conversions, unit/time/currency
-    /// conversions, plugin rows, and second-level options render their subtitle
-    /// (the port detail line, the original expression for a calc result, the
-    /// conversion source/rate-date for a conversion row, the tool name for a
-    /// dev-tool row, a plugin row's declared subtitle, or a port option's detail).
     private var showsSubtitle: Bool {
         switch entry.source {
         case .portRecord, .calcResult, .devTool, .devToolScopeSuggestion, .conversion, .paletteOption, .pluginRow, .quicklink, .quicklinkTemplate, .quicklinkArgument: return true
         default: return false
         }
-    }
-
-    private var bindingID: UUID {
-        if case .appShortcut(let id) = entry.source { return id }
-        return UUID()
     }
 
     private var rowBackground: Color {
