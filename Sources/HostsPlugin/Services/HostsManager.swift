@@ -29,7 +29,7 @@ final class HostsManager {
 
         static func statPath(_ path: String) -> LiveFileSignature? {
             var st = stat()
-            guard Darwin.stat(path, &st) == 0 else { return nil }
+            guard fstatat(AT_FDCWD, path, &st, 0) == 0 else { return nil }
             return LiveFileSignature(
                 mtimeSec: st.st_mtimespec.tv_sec,
                 mtimeNsec: st.st_mtimespec.tv_nsec,

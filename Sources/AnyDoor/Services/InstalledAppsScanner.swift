@@ -205,10 +205,10 @@ enum InstalledAppsScanner {
 
     private static func bundleStamp(at path: String) -> BundleStamp? {
         var dirStat = stat()
-        guard Darwin.stat(path, &dirStat) == 0 else { return nil }
+        guard fstatat(AT_FDCWD, path, &dirStat, 0) == 0 else { return nil }
         let plistPath = (path as NSString).appendingPathComponent("Contents/Info.plist")
         var plistStat = stat()
-        let hasPlist = Darwin.stat(plistPath, &plistStat) == 0
+        let hasPlist = fstatat(AT_FDCWD, plistPath, &plistStat, 0) == 0
         return BundleStamp(
             bundleMtimeSec: dirStat.st_mtimespec.tv_sec,
             bundleMtimeNsec: dirStat.st_mtimespec.tv_nsec,

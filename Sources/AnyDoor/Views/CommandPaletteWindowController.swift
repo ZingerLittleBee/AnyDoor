@@ -335,7 +335,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
     }
 
     private func show(initialMode: InitialMode = .root) {
-        guard let window else { return }
+        guard window != nil else { return }
         let perfStart = Self.perfEnabled ? CACurrentMediaTime() : 0
         let wasCold = !hasOpenedOnce
         hasOpenedOnce = true
