@@ -300,6 +300,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ] == "1" {
             ClipboardWallWindowController.shared.toggle()
         }
+
+        scheduleCommandPalettePrewarm()
+    }
+
+    @MainActor
+    private func scheduleCommandPalettePrewarm() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            InstalledAppsCatalog.shared.startBackgroundMonitoring()
+            async let toggles: Void = PanelStore.shared.refreshToggles()
+            async let initialApps: Bool = InstalledAppsCatalog.shared.refreshIfNeeded()
+            QuicklinkIconProvider.prewarm(QuicklinkStore.shared.quicklinks)
+            let symbols = BuiltinItem.allCases.map(\.symbol) + [
+                "magnifyingglass", "link", "app.fill", "hammer", "function",
+                "clock", "infinity", "sun.max", "eyedropper", "timer",
+                "xmark.circle", "xmark.circle.fill", "puzzlepiece.extension",
+                "hourglass", "exclamationmark.triangle"
+            ]
+            await SymbolOpticalCentering.prewarmPaletteSymbols(symbols)
+            _ = await (toggles, initialApps)
+            CommandPaletteWindowController.shared.prewarm()
+        }
     }
 
     @MainActor

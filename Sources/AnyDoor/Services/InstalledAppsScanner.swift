@@ -1,5 +1,7 @@
 import AppKit
+import Darwin
 import Foundation
+import os
 
 struct InstalledApp: Identifiable, Hashable, Sendable {
     let bundleID: String
@@ -33,8 +35,7 @@ enum RecordedAppLocation: Equatable, Sendable {
 /// the main actor via `Task.detached` to keep summoning the palette from
 /// blocking on a `/Applications` walk + per-app Info.plist read.
 enum InstalledAppsScanner {
-    /// Roots scanned for `.app` bundles.
-    private static let scanRoots: [String] = [
+    static let scanRoots: [String] = [
         "/Applications",
         "/Applications/Utilities",
         "/System/Applications",
@@ -42,38 +43,49 @@ enum InstalledAppsScanner {
         NSHomeDirectory() + "/Applications",
     ]
 
-    /// Apps that don't live in any of `scanRoots` but should always be offered.
     private static let extraAppPaths: [String] = [
         "/System/Library/CoreServices/Finder.app",
     ]
 
-    /// How deep to descend from each root looking for `.app` bundles. Many apps
-    /// don't sit directly under `/Applications` but one level inside a vendor
-    /// folder — e.g. `Setapp/CleanShot X.app`, `Adobe Photoshop 2026/Adobe
-    /// Photoshop 2026.app`, or a symlink `Adobe Creative Cloud/Adobe Creative
-    /// Cloud` pointing at the real bundle. A depth of 2 covers these while
-    /// keeping the walk cheap (we never walk a bundle's payload, and Spotlight
-    /// is unreliable — it can be index-disabled — so we don't rely on `mdfind`).
     private static let maxDepth = 2
 
-    /// Folders inside an app bundle where it ships companion apps people launch
-    /// directly: Xcode keeps Instruments, DeviceHub, and Accessibility
-    /// Inspector in `Contents/Applications`, and older Xcode releases keep
-    /// Simulator in `Contents/Developer/Applications`. Only these folders are
-    /// read, one level deep; the rest of the bundle stays unwalked.
     private static let embeddedAppDirectories = [
         "Contents/Applications",
         "Contents/Developer/Applications",
     ]
 
+    private struct BundleMetadataKey: Hashable, Sendable {
+        let path: String
+        let preferredName: String?
+        let localeID: String
+    }
+
+    private struct BundleStamp: Equatable, Sendable {
+        let bundleMtimeSec: Int
+        let bundleMtimeNsec: Int
+        let bundleInode: UInt64
+        let plistMtimeSec: Int
+        let plistMtimeNsec: Int
+        let plistInode: UInt64
+    }
+
+    private struct CachedBundleMetadata: Sendable {
+        let stamp: BundleStamp
+        let app: InstalledApp?
+        let isAgent: Bool
+    }
+
+    private static let metadataCache = OSAllocatedUnfairLock<[BundleMetadataKey: CachedBundleMetadata]>(
+        initialState: [:]
+    )
+
     static func scan() -> [InstalledApp] {
         scan(roots: scanRoots, extraAppPaths: extraAppPaths)
     }
 
-    /// Testable core: scans the given roots (bounded recursion) plus any extra
-    /// explicit bundle paths, deduping by bundle identifier.
     static func scan(roots: [String], extraAppPaths: [String]) -> [InstalledApp] {
         let fm = FileManager.default
+        let localeID = Locale.preferredLanguages.first ?? Locale.current.identifier
         var byBundleID: [String: InstalledApp] = [:]
 
         func record(_ app: InstalledApp) {
@@ -83,7 +95,8 @@ enum InstalledAppsScanner {
         }
 
         func recordBundle(at path: String, preferredName: String?) {
-            guard let app = makeApp(at: path, preferredName: preferredName) else { return }
+            let meta = bundleMetadata(at: path, preferredName: preferredName, localeID: localeID)
+            guard let app = meta.app else { return }
             record(app)
             for subdirectory in embeddedAppDirectories {
                 let dir = (path as NSString).appendingPathComponent(subdirectory)
@@ -91,12 +104,9 @@ enum InstalledAppsScanner {
                 for entry in entries where !entry.hasPrefix(".") {
                     let entryPath = (dir as NSString).appendingPathComponent(entry)
                     let resolved = URL(fileURLWithPath: entryPath).resolvingSymlinksInPath().path
-                    // Hosts also embed agents here (Google Drive's FinderHelper,
-                    // Finder's AirDrop and Recents shims) that are not apps a
-                    // person opens from a launcher.
-                    guard resolved.hasSuffix(".app"),
-                          !isAgent(at: resolved),
-                          let embedded = makeApp(at: resolved, preferredName: nil) else { continue }
+                    guard resolved.hasSuffix(".app") else { continue }
+                    let embeddedMeta = bundleMetadata(at: resolved, preferredName: nil, localeID: localeID)
+                    guard !embeddedMeta.isAgent, let embedded = embeddedMeta.app else { continue }
                     record(embedded)
                 }
             }
@@ -105,17 +115,10 @@ enum InstalledAppsScanner {
         func walk(_ dir: String, depth: Int) {
             guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return }
             for entry in entries {
-                // Skip hidden entries (e.g. ".Uninstall …_bkp" alias backups).
                 if entry.hasPrefix(".") { continue }
                 let entryPath = (dir as NSString).appendingPathComponent(entry)
-                // Resolve symlinks so links without a ".app" suffix (e.g. the
-                // "Adobe Creative Cloud" alias) still resolve to their bundle.
                 let resolved = URL(fileURLWithPath: entryPath).resolvingSymlinksInPath().path
                 if resolved.hasSuffix(".app") {
-                    // Application bundle: record it and its embedded companion
-                    // apps, but never walk into it. For links whose on-disk
-                    // name differs from the bundle name, prefer the name shown
-                    // in `/Applications`.
                     let preferredName = entry.hasSuffix(".app") ? nil : entry
                     recordBundle(at: resolved, preferredName: preferredName)
                 } else if depth < maxDepth {
@@ -140,50 +143,130 @@ enum InstalledAppsScanner {
         }
     }
 
-    /// The app bundle at `path`, named the way a scan names it; nil when the
-    /// path holds no bundle with an identifier.
     static func app(atPath path: String) -> InstalledApp? {
-        makeApp(at: path, preferredName: nil)
+        let localeID = Locale.preferredLanguages.first ?? Locale.current.identifier
+        return bundleMetadata(at: path, preferredName: nil, localeID: localeID).app
     }
 
-    /// Locate a recorded app among `installed`. A recorded path that still
-    /// holds the bundle wins even when the scan deduped to another copy (e.g.
-    /// Xcode-beta beside Xcode), so a deliberate choice is never re-pointed;
-    /// otherwise the scanned copy with the same bundle identifier replaces it.
     static func locate(
         bundleID: String,
         recordedPath: String,
         in installed: [InstalledApp]
     ) -> RecordedAppLocation {
+        var byBundleID: [String: InstalledApp] = [:]
+        byBundleID.reserveCapacity(installed.count)
+        for app in installed where byBundleID[app.bundleID] == nil {
+            byBundleID[app.bundleID] = app
+        }
+        return locate(bundleID: bundleID, recordedPath: recordedPath, in: byBundleID)
+    }
+
+    static func locate(
+        bundleID: String,
+        recordedPath: String,
+        in installedByBundleID: [String: InstalledApp]
+    ) -> RecordedAppLocation {
         if !recordedPath.isEmpty,
            FileManager.default.fileExists(atPath: recordedPath),
-           Bundle(path: recordedPath)?.bundleIdentifier == bundleID {
+           bundleIdentifier(at: recordedPath) == bundleID {
             return .unchanged
         }
-        if let app = installed.first(where: { $0.bundleID == bundleID }) {
+        if let app = installedByBundleID[bundleID] {
             return .moved(app)
         }
         return .missing
     }
 
-    private static func makeApp(at path: String, preferredName: String?) -> InstalledApp? {
+    static func locateAll(
+        records: [AppShortcutRecord],
+        in installed: [InstalledApp]
+    ) -> [(UUID, RecordedAppLocation)] {
+        guard !records.isEmpty else { return [] }
+        var byBundleID: [String: InstalledApp] = [:]
+        byBundleID.reserveCapacity(installed.count)
+        for app in installed where byBundleID[app.bundleID] == nil {
+            byBundleID[app.bundleID] = app
+        }
+        return records.map { record in
+            (
+                record.id,
+                locate(bundleID: record.bundleID, recordedPath: record.path, in: byBundleID)
+            )
+        }
+    }
+
+    private static func bundleIdentifier(at path: String) -> String? {
+        let localeID = Locale.preferredLanguages.first ?? Locale.current.identifier
+        if let cached = bundleMetadata(at: path, preferredName: nil, localeID: localeID).app {
+            return cached.bundleID
+        }
+        return Bundle(path: path)?.bundleIdentifier
+    }
+
+    private static func bundleStamp(at path: String) -> BundleStamp? {
+        var dirStat = stat()
+        guard fstatat(AT_FDCWD, path, &dirStat, 0) == 0 else { return nil }
+        let plistPath = (path as NSString).appendingPathComponent("Contents/Info.plist")
+        var plistStat = stat()
+        let hasPlist = fstatat(AT_FDCWD, plistPath, &plistStat, 0) == 0
+        return BundleStamp(
+            bundleMtimeSec: dirStat.st_mtimespec.tv_sec,
+            bundleMtimeNsec: dirStat.st_mtimespec.tv_nsec,
+            bundleInode: dirStat.st_ino,
+            plistMtimeSec: hasPlist ? plistStat.st_mtimespec.tv_sec : 0,
+            plistMtimeNsec: hasPlist ? plistStat.st_mtimespec.tv_nsec : 0,
+            plistInode: hasPlist ? plistStat.st_ino : 0
+        )
+    }
+
+    private static func bundleMetadata(
+        at path: String,
+        preferredName: String?,
+        localeID: String
+    ) -> CachedBundleMetadata {
+        guard let stamp = bundleStamp(at: path) else {
+            return CachedBundleMetadata(
+                stamp: BundleStamp(
+                    bundleMtimeSec: 0,
+                    bundleMtimeNsec: 0,
+                    bundleInode: 0,
+                    plistMtimeSec: 0,
+                    plistMtimeNsec: 0,
+                    plistInode: 0
+                ),
+                app: nil,
+                isAgent: false
+            )
+        }
+        let key = BundleMetadataKey(path: path, preferredName: preferredName, localeID: localeID)
+        if let hit = metadataCache.withLock({ $0[key] }), hit.stamp == stamp {
+            return hit
+        }
+        let parsed = parseBundleMetadata(at: path, preferredName: preferredName, stamp: stamp)
+        metadataCache.withLock { $0[key] = parsed }
+        return parsed
+    }
+
+    private static func parseBundleMetadata(
+        at path: String,
+        preferredName: String?,
+        stamp: BundleStamp
+    ) -> CachedBundleMetadata {
         let url = URL(fileURLWithPath: path)
         guard let bundle = Bundle(url: url),
               let bundleID = bundle.bundleIdentifier,
               !bundleID.isEmpty else {
-            return nil
+            return CachedBundleMetadata(stamp: stamp, app: nil, isAgent: false)
         }
-        // `object(forInfoDictionaryKey:)` returns the localized value when an
-        // InfoPlist.strings file exists. `infoDictionary` does not — it would
-        // surface an internal bundle name and miss a query for the name shown
-        // in Finder.
+        let info = bundle.infoDictionary
+        let agent = isAgent(info: info)
         let localized = nonEmptyString(bundle.object(forInfoDictionaryKey: "CFBundleDisplayName"))
             ?? nonEmptyString(bundle.object(forInfoDictionaryKey: kCFBundleNameKey as String))
-        let unlocalized = nonEmptyString(bundle.infoDictionary?["CFBundleDisplayName"])
-            ?? nonEmptyString(bundle.infoDictionary?[kCFBundleNameKey as String])
+        let unlocalized = nonEmptyString(info?["CFBundleDisplayName"])
+            ?? nonEmptyString(info?[kCFBundleNameKey as String])
         let basename = url.deletingPathExtension().lastPathComponent
         let name = preferredName ?? localized ?? unlocalized ?? basename
-        return InstalledApp(
+        let app = InstalledApp(
             bundleID: bundleID,
             displayName: name,
             path: path,
@@ -194,13 +277,11 @@ enum InstalledAppsScanner {
                 basename: basename
             )
         )
+        return CachedBundleMetadata(stamp: stamp, app: app, isAgent: agent)
     }
 
-    /// Whether the bundle declares itself a UI-less agent or background-only
-    /// process. Info.plists store these flags as booleans or as "1"/"YES"
-    /// strings.
-    private static func isAgent(at path: String) -> Bool {
-        guard let info = Bundle(path: path)?.infoDictionary else { return false }
+    private static func isAgent(info: [String: Any]?) -> Bool {
+        guard let info else { return false }
         return ["LSUIElement", "LSBackgroundOnly"].contains { key in
             switch info[key] {
             case let flag as Bool:

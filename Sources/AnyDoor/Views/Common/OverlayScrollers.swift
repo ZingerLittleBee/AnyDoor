@@ -31,33 +31,30 @@ private struct OverlayScrollerSetter: NSViewRepresentable {
 /// Background sensor whose only job is to force its sibling scroll view to the
 /// overlay scroller style.
 private final class OverlayScrollerProbe: NSView {
-    // Click-transparent: a background sensor must never intercept clicks meant
-    // for the content in front of it.
+    private weak var cachedScrollView: NSScrollView?
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        cachedScrollView = nil
         applyOrRetry()
     }
 
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
+        cachedScrollView = nil
         applyOrRetry()
     }
 
-    /// Apply synchronously; if the scroll view isn't reachable yet, retry once on
-    /// the next runloop.
-    ///
-    /// Scroll *content* (a `ScrollView`'s `LazyVStack`) resolves synchronously
-    /// at attach time. A `Form` / `List`, however, inserts its scroll view in a
-    /// *later* pass than this background probe, so the synchronous lookup misses
-    /// it and only the deferred retry resolves it. That deferred retry is also
-    /// exactly what used to repaint a legacy scroller one frame late — the
-    /// "thick scrollbar flash" on tab switch — which is why the real fix is the
-    /// launch-time `AppleShowScrollBars` default that makes the scroll view
-    /// overlay from birth; here the retry then only re-asserts an already-overlay
-    /// style, so it can't flash.
     func applyOrRetry() {
+        if let scrollView = cachedScrollView,
+           scrollView.window === window,
+           scrollView.scrollerStyle == .overlay,
+           scrollView.autohidesScrollers,
+           scrollView.verticalScroller?.scrollerStyle ?? .overlay == .overlay {
+            return
+        }
         if applyOverlayStyle() { return }
         DispatchQueue.main.async { [weak self] in _ = self?.applyOverlayStyle() }
     }
@@ -65,9 +62,16 @@ private final class OverlayScrollerProbe: NSView {
     @discardableResult
     private func applyOverlayStyle() -> Bool {
         guard let scrollView = resolveScrollView() else { return false }
-        scrollView.scrollerStyle = .overlay
-        scrollView.autohidesScrollers = true
-        scrollView.verticalScroller?.scrollerStyle = .overlay
+        cachedScrollView = scrollView
+        if scrollView.scrollerStyle != .overlay {
+            scrollView.scrollerStyle = .overlay
+        }
+        if !scrollView.autohidesScrollers {
+            scrollView.autohidesScrollers = true
+        }
+        if let vertical = scrollView.verticalScroller, vertical.scrollerStyle != .overlay {
+            vertical.scrollerStyle = .overlay
+        }
         return true
     }
 

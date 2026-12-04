@@ -19,13 +19,10 @@ final class PanelStore {
     private(set) var topLevelEntries: [PanelEntry] = []
     private(set) var appShortcutChildren: [PanelEntry] = []
     private(set) var windowLayoutChildren: [PanelEntry] = []
-
-    /// On-disk app path for each app-shortcut binding id, captured in `rebuild()`.
-    /// Settings rows read the Finder icon by path through this map instead of a
-    /// per-render `binding(id:)` SwiftData fetch, which — combined with a
-    /// synchronous `NSWorkspace.icon(forFile:)` read in the row body — dropped
-    /// scroll frames as the List recycled app rows.
     private(set) var appShortcutPaths: [UUID: String] = [:]
+    private(set) var appShortcutBundleIDs: [UUID: String] = [:]
+    private(set) var revision: UInt64 = 0
+    @ObservationIgnored private var cachedAppShortcutRecords: [AppShortcutRecord] = []
 
     /// The window-layout child items that are partitioned out of topLevelEntries
     /// and exposed separately via `windowLayoutChildren`.
@@ -188,17 +185,20 @@ final class PanelStore {
             }
         }
 
-        // KeyBinding rows → appShortcutChildren
         var children: [PanelEntry] = []
         var pathMap: [UUID: String] = [:]
+        var bundleIDMap: [UUID: String] = [:]
+        var shortcutRecords: [AppShortcutRecord] = []
         if let bindings = try? context.fetch(
             FetchDescriptor<KeyBinding>(sortBy: [SortDescriptor(\.displayOrder)])
         ) {
+            shortcutRecords.reserveCapacity(bindings.count)
             for binding in bindings {
                 pathMap[binding.id] = binding.appPath
-                // keyCode == -1 is the "unbound" sentinel used for newly-added
-                // app shortcuts. Project it as a nil hotkey so the recorder
-                // renders its placeholder instead of "Key(-1)".
+                bundleIDMap[binding.id] = binding.appBundleID
+                shortcutRecords.append(
+                    AppShortcutRecord(id: binding.id, bundleID: binding.appBundleID, path: binding.appPath)
+                )
                 let descriptor: HotkeyDescriptor? = binding.keyCode >= 0
                     ? HotkeyDescriptor(keyCode: binding.keyCode,
                                        modifierFlags: binding.modifierFlags)
@@ -212,7 +212,7 @@ final class PanelStore {
                     title: binding.appName,
                     subtitle: nil,
                     symbol: "app.fill",
-                    kind: .submenu, // children render like rows but inside the popover
+                    kind: .submenu,
                     toggleState: nil,
                     permission: .notRequired
                 )
@@ -220,15 +220,13 @@ final class PanelStore {
             }
         }
 
-        // Flat order by displayOrder — the Panel settings page is an ungrouped
-        // list and the menu-bar panel mirrors it. displayOrder is the canonical
-        // hand-tuned order (see BuiltinItem.defaultOrder), normalized for
-        // pre-existing stores by the one-shot flatten backfill in
-        // BuiltinPreferenceSeeder.
         self.topLevelEntries = topLevel.sorted { $0.displayOrder < $1.displayOrder }
         self.appShortcutChildren = children
         self.appShortcutPaths = pathMap
+        self.appShortcutBundleIDs = bundleIDMap
+        self.cachedAppShortcutRecords = shortcutRecords
         self.windowLayoutChildren = windowChildren.sorted { $0.displayOrder < $1.displayOrder }
+        self.revision &+= 1
     }
 
     private func subtitle(for item: BuiltinItem) -> String? {
@@ -305,26 +303,91 @@ final class PanelStore {
     /// service), so it skips their boolean `readState`.
     private static let ownerStateToggles: Set<BuiltinItem> = [.keepAwake, .scheduledShutdown]
 
-    /// Refresh every toggle's state and every row's permission. Called when the
-    /// menu-bar panel appears and when the command palette opens. A failing
-    /// `readState` keeps the row's last state and shows no notice.
+    func refreshToggles() async {
+        await refreshProviders(includePermissions: false)
+    }
+
     func refreshAll() async {
-        for (item, provider) in providers {
-            if !Self.ownerStateToggles.contains(item),
-               let toggle = provider as? any ToggleProvider,
-               let state = try? await toggle.readState() {
-                toggleStates[item] = state
+        await refreshProviders(includePermissions: true)
+    }
+
+    private func refreshProviders(includePermissions: Bool) async {
+        let providerEntries = Array(providers)
+        let keepAwakeProvider = providers[.keepAwake] as? KeepAwakeProvider
+
+        let results = await withTaskGroup(
+            of: (BuiltinItem, Bool?, PermissionStatus?).self,
+            returning: [(BuiltinItem, Bool?, PermissionStatus?)].self
+        ) { group in
+            for (item, provider) in providerEntries {
+                let shouldReadToggle = !Self.ownerStateToggles.contains(item) && (provider is any ToggleProvider)
+                guard shouldReadToggle || includePermissions else { continue }
+                group.addTask {
+                    let toggleState: Bool?
+                    if shouldReadToggle, let toggle = provider as? any ToggleProvider {
+                        toggleState = try? await toggle.readState()
+                    } else {
+                        toggleState = nil
+                    }
+                    let permission: PermissionStatus? = includePermissions ? await provider.permission : nil
+                    return (item, toggleState, permission)
+                }
             }
-            permissionStates[item] = await provider.permission
+            var collected: [(BuiltinItem, Bool?, PermissionStatus?)] = []
+            collected.reserveCapacity(providerEntries.count)
+            for await entry in group {
+                collected.append(entry)
+            }
+            return collected
         }
-        // One snapshot drives both Keep Awake's switch and its timed subtitle.
-        if let provider = providers[.keepAwake] as? KeepAwakeProvider {
-            keepAwakeState = await provider.currentState
-            toggleStates[.keepAwake] = keepAwakeState.isOn
+
+        var changed = false
+        for (item, toggleState, permission) in results {
+            guard providers[item] != nil else { continue }
+            if let toggleState, toggleStates[item] != toggleState {
+                toggleStates[item] = toggleState
+                changed = true
+            }
+            if let permission {
+                let previous = permissionStates[item] ?? .notRequired
+                permissionStates[item] = permission
+                if previous != permission {
+                    changed = true
+                }
+            }
         }
-        scheduledShutdownState = scheduledShutdown.state
-        toggleStates[.scheduledShutdown] = scheduledShutdownState.isArmed
-        rebuild()
+
+        if let keepAwakeProvider {
+            let latestKeepAwake = await keepAwakeProvider.currentState
+            if keepAwakeState != latestKeepAwake {
+                keepAwakeState = latestKeepAwake
+                changed = true
+            }
+            if toggleStates[.keepAwake] != latestKeepAwake.isOn {
+                toggleStates[.keepAwake] = latestKeepAwake.isOn
+                changed = true
+            }
+            if case .timed = latestKeepAwake {
+                let currentSubtitle = topLevelEntries.first { $0.source == .builtin(.keepAwake) }?.subtitle
+                if currentSubtitle != subtitle(for: .keepAwake) {
+                    changed = true
+                }
+            }
+        }
+
+        let latestShutdown = scheduledShutdown.state
+        if scheduledShutdownState != latestShutdown {
+            scheduledShutdownState = latestShutdown
+            changed = true
+        }
+        if toggleStates[.scheduledShutdown] != latestShutdown.isArmed {
+            toggleStates[.scheduledShutdown] = latestShutdown.isArmed
+            changed = true
+        }
+
+        if changed {
+            rebuild()
+        }
     }
 
     /// Toggle a built-in. Reads current state and flips it. A provider error is
@@ -807,15 +870,8 @@ final class PanelStore {
         persistMutation()
     }
 
-    /// Each app shortcut's recorded app, copied out of SwiftData so it can be
-    /// checked against the filesystem off the main actor.
     func appShortcutRecords() -> [AppShortcutRecord] {
-        guard let container = modelContainer,
-              let bindings = try? container.mainContext.fetch(FetchDescriptor<KeyBinding>())
-        else { return [] }
-        return bindings.map {
-            AppShortcutRecord(id: $0.id, bundleID: $0.appBundleID, path: $0.appPath)
-        }
+        cachedAppShortcutRecords
     }
 
     /// Point app shortcuts whose recorded app moved at the installed copy with
@@ -835,8 +891,7 @@ final class PanelStore {
     }
 }
 
-/// A Sendable copy of one app shortcut's recorded app.
-struct AppShortcutRecord: Sendable {
+struct AppShortcutRecord: Equatable, Sendable {
     let id: UUID
     let bundleID: String
     let path: String

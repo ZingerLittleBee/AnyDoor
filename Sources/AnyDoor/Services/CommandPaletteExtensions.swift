@@ -45,15 +45,16 @@ final class CommandPaletteExtensions {
 
     private var optionParents: [BuiltinItem: CommandPaletteOptionParent] = [:]
     private(set) var rowSources: [RowSourceRegistration] = []
-
-    // MARK: - Option parents
+    private(set) var revision: UInt64 = 0
 
     func registerOptionParent(for item: BuiltinItem, _ parent: CommandPaletteOptionParent) {
         optionParents[item] = parent
+        revision &+= 1
     }
 
     func unregisterOptionParent(for item: BuiltinItem) {
-        optionParents[item] = nil
+        guard optionParents.removeValue(forKey: item) != nil else { return }
+        revision &+= 1
     }
 
     /// Items that drill into a second level instead of acting directly.
@@ -86,10 +87,15 @@ final class CommandPaletteExtensions {
         rowSources.append(
             RowSourceRegistration(key: key, sectionTitleKey: source.sectionTitleKey, source: source)
         )
+        revision &+= 1
     }
 
     func unregisterRowSource(key: PluginRowSourceKey) {
+        let before = rowSources.count
         rowSources.removeAll { $0.key == key }
+        if rowSources.count != before {
+            revision &+= 1
+        }
     }
 
     /// The source owning `key`, used to perform a committed plugin row.

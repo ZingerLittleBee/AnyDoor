@@ -51,6 +51,9 @@ struct QuicklinkSendableImage: @unchecked Sendable {
 @MainActor
 enum QuicklinkIconProvider {
     private static var cache: [QuicklinkIconRequest: NSImage] = [:]
+    private static var inflight: [QuicklinkIconRequest: Task<QuicklinkSendableImage?, Never>] = [:]
+    private static var negativeCache: Set<QuicklinkIconRequest> = []
+    private static var prewarmQueued: Set<QuicklinkIconRequest> = []
 
     nonisolated static func source(
         for request: QuicklinkIconRequest,
@@ -80,20 +83,66 @@ enum QuicklinkIconProvider {
         }
     }
 
+    static func invalidateNegativeCache() {
+        negativeCache.removeAll()
+    }
+
     static func cached(_ request: QuicklinkIconRequest) -> NSImage? {
         cache[request]
     }
 
     static func icon(for request: QuicklinkIconRequest) async -> NSImage? {
         if let hit = cache[request] { return hit }
-        guard let resolved = await resolvedImage(for: request) else { return nil }
-        cache[request] = resolved.image
-        return resolved.image
+        if negativeCache.contains(request) { return nil }
+
+        let task: Task<QuicklinkSendableImage?, Never>
+        if let existing = inflight[request] {
+            task = existing
+        } else {
+            task = Task {
+                await resolvedImage(for: request)
+            }
+            inflight[request] = task
+        }
+
+        let resolved = await task.value
+        inflight[request] = nil
+        if let resolved {
+            cache[request] = resolved.image
+            negativeCache.remove(request)
+            return resolved.image
+        }
+        negativeCache.insert(request)
+        return nil
+    }
+
+    static func prewarm(_ quicklinks: [Quicklink]) {
+        let requests = quicklinks.compactMap { row -> QuicklinkIconRequest? in
+            guard row.isVisible else { return nil }
+            return QuicklinkIconRequest(link: row.link, openWithBundleID: row.openWithBundleID)
+        }
+        prewarm(requests)
     }
 
     static func prewarm(_ requests: [QuicklinkIconRequest]) {
-        for request in requests where cache[request] == nil {
-            Task { _ = await icon(for: request) }
+        guard !requests.isEmpty else { return }
+        var pending: [QuicklinkIconRequest] = []
+        pending.reserveCapacity(requests.count)
+        for request in requests {
+            guard cache[request] == nil,
+                  !negativeCache.contains(request),
+                  inflight[request] == nil,
+                  !prewarmQueued.contains(request) else { continue }
+            prewarmQueued.insert(request)
+            pending.append(request)
+        }
+        guard !pending.isEmpty else { return }
+        let batch = pending
+        Task(priority: .utility) {
+            for request in batch {
+                _ = await icon(for: request)
+                prewarmQueued.remove(request)
+            }
         }
     }
 

@@ -1,4 +1,7 @@
 import AppKit
+import Darwin
+import OSLog
+import QuartzCore
 import SwiftUI
 import PluginInterface
 import PluginSupport
@@ -8,8 +11,120 @@ import ScriptPluginRuntime
 final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate {
     static let shared = CommandPaletteWindowController()
     private static let paletteControlKeyCodes: Set<UInt16> = [125, 126, 36, 76, 48, 51, 53]
+    private static let perfEnabled = ProcessInfo.processInfo.environment["ANYDOOR_PALETTE_PERF"] == "1"
+    private static let perfLogger = Logger(subsystem: "dev.bybee.AnyDoor", category: "commandPalette.perf")
+    private static let perfSignposter = OSSignposter(logger: perfLogger)
+    private static let themedGroups: [(L10n.Key, Set<BuiltinItem>)] = BuiltinGroup.themedDefaultOrder.map {
+        ($0.titleKey, $0.members)
+    }
+    private static let groupedBuiltinItems: Set<BuiltinItem> = themedGroups.reduce(into: Set<BuiltinItem>()) {
+        $0.formUnion($1.1)
+    }
+
+    private struct SectionFingerprint: Equatable {
+        let panelRevision: UInt64
+        let quicklinkRevision: UInt64
+        let appsRevision: UInt64
+        let paletteServiceRevision: UInt64
+        let extensionsRevision: UInt64
+        let brightnessRevision: UInt64
+        let localizationRevision: UInt64
+    }
+
+    @MainActor
+    private final class PaletteOpenPerf {
+        private let mode: String
+        private let start: CFTimeInterval
+        private let interval: OSSignpostIntervalState
+        private var prepMs: Double = 0
+        private var layoutMs: Double = 0
+        private var orderMs: Double?
+        private var focusMs: Double = 0
+        private var paintMs: Double?
+        private var settledMs: Double?
+        private var didMutateSections = false
+        private var emitted = false
+
+        init(mode: String, start: CFTimeInterval) {
+            self.mode = mode
+            self.start = start
+            self.interval = CommandPaletteWindowController.perfSignposter.beginInterval("PaletteOpen")
+        }
+
+        private func elapsedMs() -> Double {
+            (CACurrentMediaTime() - start) * 1000
+        }
+
+        func markPrep() {
+            prepMs = elapsedMs()
+        }
+
+        func markLayout() {
+            layoutMs = elapsedMs()
+        }
+
+        func markOrder() {
+            if orderMs == nil {
+                orderMs = elapsedMs()
+            }
+        }
+
+        func markFocus() {
+            if orderMs == nil {
+                orderMs = elapsedMs()
+            }
+            focusMs = elapsedMs()
+        }
+
+        func markPaint() {
+            guard paintMs == nil else { return }
+            paintMs = elapsedMs()
+            emitIfReady()
+        }
+
+        func markSettled(didMutateSections: Bool) {
+            guard settledMs == nil else { return }
+            self.didMutateSections = didMutateSections
+            settledMs = elapsedMs()
+            emitIfReady()
+        }
+
+        func cancel() {
+            emit(force: true)
+        }
+
+        private func emitIfReady() {
+            guard paintMs != nil, settledMs != nil else { return }
+            emit(force: false)
+        }
+
+        private func emit(force: Bool) {
+            guard !emitted else { return }
+            if !force && (paintMs == nil || settledMs == nil) { return }
+            emitted = true
+            CommandPaletteWindowController.perfSignposter.endInterval("PaletteOpen", interval)
+            let orderValue = orderMs ?? -1
+            let paintValue = paintMs ?? -1
+            let settledValue = settledMs ?? -1
+            let line = String(
+                format: "palette_open mode=%@ t_prep_ms=%.3f t_layout_ms=%.3f t_order_ms=%.3f t_focus_ms=%.3f t_paint_ms=%.3f t_settled_ms=%.3f didMutateSections=%@",
+                mode,
+                prepMs,
+                layoutMs,
+                orderValue,
+                focusMs,
+                paintValue,
+                settledValue,
+                didMutateSections ? "true" : "false"
+            )
+            CommandPaletteWindowController.perfLogger.notice("\(line, privacy: .public)")
+            fputs(line + "\n", stderr)
+            fflush(stderr)
+        }
+    }
 
     private var state: CommandPaletteState?
+    private var hostingView: CommandPaletteHostingView<CommandPalettePicker>?
     private let activationGate = CommandPaletteActivationGate()
     private let windowPlacement = CommandPaletteWindowPlacement()
     private let searchCoordinator = CommandPaletteSearchField.Coordinator()
@@ -17,30 +132,17 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
     private weak var searchAnchor: CommandPaletteSearchAnchorView?
     private var keyMonitor: Any?
     private var isClosing = false
-    /// Who had focus before the palette activated AnyDoor, so dismissal can
-    /// hand it back — the same contract `ClipboardWallWindowController` keeps.
-    /// Without it AnyDoor stays frontmost after a command runs, and anything
-    /// that acts on the user's app (translating the selected text, say) reads
-    /// the palette's own empty selection instead of theirs.
-    /// Held strongly: `NSWorkspace.frontmostApplication` hands back an object
-    /// nobody else retains, so a weak reference here is nil by the time the
-    /// palette closes.
+    private var isPresented = false
+    private var isSyncingSearchField = false
+    private var presentationID: UInt64 = 0
+    private var hasOpenedOnce = false
+    private var hasResumablePage = false
     private var previousApp: NSRunningApplication?
-    /// False only when focus already moved elsewhere on its own (a click in
-    /// another app), where reactivating would snatch it back.
     private var restoresFocusOnClose = true
-    /// Browsing state retained across dismissal: option pages, pushed lists,
-    /// and Details resume on the next plain open. Their owners are validated
-    /// against live registrations, and option actions are rebuilt before reuse.
-    private var retainedState: CommandPaletteState?
-    /// Last installed-apps scan, refreshed off the main actor on every open. Seeds
-    /// the Applications section instantly so summoning the palette never blocks on
-    /// a fresh `/Applications` walk; empty only before the very first scan returns.
-    private var cachedApps: [InstalledApp] = []
-    /// App shortcuts with no installed copy of their app as of the last scan.
-    /// They leave the palette, where they cannot launch, but stay in Settings
-    /// and the menu-bar panel so a reinstall brings them back with their hotkey.
-    private var uninstalledAppShortcutIDs: Set<UUID> = []
+    private var cachedSectionFingerprint: SectionFingerprint?
+    private var cachedSections: [CommandPaletteSection] = []
+    private var stateAppliedFingerprint: SectionFingerprint?
+    private var activePerf: PaletteOpenPerf?
 
     static func makePanel() -> NSPanel {
         let panel = NSPanel(
@@ -97,7 +199,11 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         fatalError("init(coder:) is not supported")
     }
 
-    /// Toggle visibility: hide if showing, otherwise resume the last page.
+    func prewarm() {
+        guard hostingView == nil else { return }
+        _ = ensureViewHierarchy(populateSections: true)
+    }
+
     func toggle() {
         if window?.isVisible == true || activationGate.isWaiting {
             close()
@@ -115,20 +221,18 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         ))
     }
 
-    /// Recompose a visible palette after the installed plugin set changes.
-    /// Root queries stay in place, while drill-in state is discarded because
-    /// it may hold option closures from a plugin that just uninstalled.
     func refreshPluginSurfaces() {
         guard let state, window?.isVisible == true else { return }
         if !state.isAtRoot {
             state.popToRoot()
         }
-        let sections = collectSections(installedApps: cachedApps)
+        let sections = collectSections()
         state.updateSections(
             sections,
             quicklinkTemplateCandidates: QuicklinkStore.shared.templateCandidates(),
             pluginRowSources: CommandPaletteExtensions.shared.rowSources
         )
+        stateAppliedFingerprint = cachedSectionFingerprint
         state.selectedIndex = 0
         prewarmIcons(for: sections)
     }
@@ -136,62 +240,41 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
     private enum InitialMode {
         case root
         case argumentInput(quicklinkID: UUID, title: String, link: String, openWithBundleID: String?)
-
-        @MainActor
-        func apply(to state: CommandPaletteState) {
-            switch self {
-            case .root:
-                break
-            case .argumentInput(let quicklinkID, let title, let link, let openWithBundleID):
-                state.enterArgumentInput(
-                    quicklinkID: quicklinkID,
-                    title: title,
-                    link: link,
-                    openWithBundleID: openWithBundleID
-                )
-            }
-        }
     }
 
-    private func show(initialMode: InitialMode = .root) {
-        guard let window else { return }
-        activationGate.cancel()
-        removeKeyMonitor()
-        searchCoordinator.onChange = { _ in }
-        searchAnchor?.onLayout = nil
-        searchField = nil
-        searchAnchor = nil
+    private func ensureViewHierarchy(populateSections: Bool) -> CommandPaletteState {
+        if let existingState = state, hostingView != nil, searchField != nil {
+            return existingState
+        }
+        guard let window else {
+            preconditionFailure("CommandPaletteWindowController requires a window")
+        }
 
-        let sections = collectSections(installedApps: cachedApps)
-        prewarmIcons(for: sections)
-        let pickerState: CommandPaletteState
-        var resumeRepair: CommandPaletteState.ResumeRepair?
-        if case .root = initialMode, let resumed = takeRetainedState() {
-            // Restore navigation and search, refresh root registrations, and
-            // rebuild transient options rather than reusing their old actions.
-            pickerState = resumed
-            pickerState.updateSections(
-                sections,
-                quicklinkTemplateCandidates: QuicklinkStore.shared.templateCandidates(),
-                pluginRowSources: CommandPaletteExtensions.shared.rowSources
-            )
-            resumeRepair = pickerState.prepareForResume()
+        let sections: [CommandPaletteSection]
+        let appliedFingerprint: SectionFingerprint?
+        if populateSections {
+            sections = collectSections()
+            appliedFingerprint = cachedSectionFingerprint
         } else {
-            retainedState = nil
-            pickerState = CommandPaletteState(
-                sections: sections,
-                hyperFlags: HyperKeyService.shared.hyperModifierFlags,
-                quicklinkTemplateCandidates: QuicklinkStore.shared.templateCandidates()
-            )
-            initialMode.apply(to: pickerState)
+            sections = []
+            appliedFingerprint = nil
         }
+
+        let pickerState = CommandPaletteState(
+            sections: sections,
+            hyperFlags: HyperKeyService.shared.hyperModifierFlags,
+            quicklinkTemplateCandidates: QuicklinkStore.shared.templateCandidates()
+        )
         self.state = pickerState
-        searchCoordinator.onChange = { [weak pickerState] text in
-            guard let pickerState, pickerState.query != text else { return }
-            pickerState.query = text
+        self.stateAppliedFingerprint = appliedFingerprint
+
+        searchCoordinator.onChange = { [weak self] text in
+            guard let self, !self.isSyncingSearchField,
+                  let state = self.state, state.query != text else { return }
+            state.query = text
         }
-        let searchField = CommandPaletteSearchField.make(coordinator: searchCoordinator)
-        self.searchField = searchField
+        let field = CommandPaletteSearchField.make(coordinator: searchCoordinator)
+        self.searchField = field
 
         let view = CommandPalettePicker(
             state: pickerState,
@@ -238,127 +321,239 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
 
         let host = CommandPaletteHostingView(rootView: view)
         host.onLayout = { [weak self] in self?.layoutSearchField() }
+        self.hostingView = host
+
         let contentView = Self.makeContentContainer(
             for: window,
             hostingView: host,
-            searchField: searchField
+            searchField: field
         )
         window.contentView = contentView
         host.layoutSubtreeIfNeeded()
         layoutSearchField()
+        return pickerState
+    }
+
+    private func show(initialMode: InitialMode = .root) {
+        guard window != nil else { return }
+        let perfStart = Self.perfEnabled ? CACurrentMediaTime() : 0
+        let wasCold = !hasOpenedOnce
+        hasOpenedOnce = true
+        activePerf?.cancel()
+        activePerf = nil
+
+        activationGate.cancel()
+        removeKeyMonitor()
+        presentationID &+= 1
+        let session = presentationID
+        isPresented = true
+
+        let isArgumentInput: Bool
+        if case .argumentInput = initialMode {
+            isArgumentInput = true
+        } else {
+            isArgumentInput = false
+        }
+
+        let pickerState = ensureViewHierarchy(populateSections: !isArgumentInput)
+        let currentHyperFlags = HyperKeyService.shared.hyperModifierFlags
+
+        var resumeRepair: CommandPaletteState.ResumeRepair?
+        let modeLabel: String
+
+        if case .root = initialMode, consumeResumablePage(for: pickerState) {
+            modeLabel = wasCold ? "cold" : "resume"
+            pickerState.updateHyperFlags(currentHyperFlags)
+            let fingerprint = currentSectionFingerprint()
+            if stateAppliedFingerprint != fingerprint {
+                let sections = collectSections()
+                pickerState.updateSections(
+                    sections,
+                    quicklinkTemplateCandidates: QuicklinkStore.shared.templateCandidates(),
+                    pluginRowSources: CommandPaletteExtensions.shared.rowSources
+                )
+                stateAppliedFingerprint = fingerprint
+            }
+            resumeRepair = pickerState.prepareForResume()
+            syncSearchFieldText(pickerState.query)
+            if let searchField {
+                searchField.isHidden = pickerState.isInDetail
+            }
+        } else {
+            hasResumablePage = false
+            switch initialMode {
+            case .root:
+                modeLabel = wasCold ? "cold" : "warm"
+                let fingerprint = currentSectionFingerprint()
+                let needsSectionsUpdate = stateAppliedFingerprint != fingerprint
+                let sections = needsSectionsUpdate ? collectSections() : nil
+                let isAlreadyCleanRoot = pickerState.isAtRoot
+                    && pickerState.query.isEmpty
+                    && pickerState.selectedIndex == 0
+                    && pickerState.activeDevToolScope == nil
+                    && !pickerState.isConfirming
+                if isAlreadyCleanRoot {
+                    pickerState.updateHyperFlags(currentHyperFlags)
+                    if let sections {
+                        pickerState.updateSections(
+                            sections,
+                            quicklinkTemplateCandidates: QuicklinkStore.shared.templateCandidates(),
+                            pluginRowSources: CommandPaletteExtensions.shared.rowSources
+                        )
+                        stateAppliedFingerprint = fingerprint
+                    }
+                } else {
+                    pickerState.resetToRoot(
+                        sections: sections,
+                        hyperFlags: currentHyperFlags,
+                        quicklinkTemplateCandidates: needsSectionsUpdate ? QuicklinkStore.shared.templateCandidates() : nil,
+                        pluginRowSources: needsSectionsUpdate ? CommandPaletteExtensions.shared.rowSources : nil
+                    )
+                    if needsSectionsUpdate {
+                        stateAppliedFingerprint = fingerprint
+                    }
+                }
+                syncSearchFieldText("")
+                if let searchField, searchField.isHidden {
+                    searchField.isHidden = false
+                }
+            case .argumentInput(let quicklinkID, let title, let link, let openWithBundleID):
+                modeLabel = "argumentInput"
+                pickerState.enterFreshArgumentInput(
+                    quicklinkID: quicklinkID,
+                    title: title,
+                    link: link,
+                    openWithBundleID: openWithBundleID,
+                    hyperFlags: currentHyperFlags
+                )
+                syncSearchFieldText("")
+                if let searchField, searchField.isHidden {
+                    searchField.isHidden = false
+                }
+            }
+        }
+
+        let perf = Self.perfEnabled ? PaletteOpenPerf(mode: modeLabel, start: perfStart) : nil
+        activePerf = perf
+        perf?.markPrep()
+
+        hostingView?.layoutSubtreeIfNeeded()
+        layoutSearchField()
+        perf?.markLayout()
 
         restorePosition()
         if let front = NSWorkspace.shared.frontmostApplication,
-            front.processIdentifier
-                != NSRunningApplication.current.processIdentifier
-        {
+           front.processIdentifier != NSRunningApplication.current.processIdentifier {
             previousApp = front
         }
         restoresFocusOnClose = true
-        activationGate.presentWhenActive(prepareForActivation: { [weak self, weak pickerState] in
-            guard let self, let pickerState, self.state === pickerState else { return }
+
+        let repair = resumeRepair
+        activationGate.presentWhenActive(prepareForActivation: { [weak self, weak perf] in
+            guard let self, self.presentationID == session else { return }
             self.window?.orderFrontRegardless()
-        }) { [weak self, weak pickerState] in
-            guard let self, let pickerState, self.state === pickerState else { return }
+            perf?.markOrder()
+        }) { [weak self, weak pickerState, weak perf] in
+            guard let self, self.presentationID == session,
+                  let pickerState, self.state === pickerState else { return }
             self.installKeyMonitor()
             self.window?.makeKeyAndOrderFront(nil)
             if pickerState.isInDetail {
-                // Resumed straight into a Detail: `onDetailActiveChange` only
-                // fires on a change, so hide the overlaid field explicitly.
                 self.setSearchFieldActive(false)
             } else {
+                self.searchField?.isHidden = false
+                self.layoutSearchField()
                 self.focusSearchField()
             }
-            self.refreshSections(for: pickerState)
-            if let resumeRepair {
-                self.performResumeRepair(resumeRepair)
+            perf?.markFocus()
+            if let perf {
+                CATransaction.setCompletionBlock { [weak perf] in
+                    MainThreadIsolation.run { perf?.markPaint() }
+                }
+            }
+            self.refreshSections(for: pickerState, session: session, perf: perf)
+            if let repair {
+                self.performResumeRepair(repair, session: session)
             }
         }
     }
 
-    /// Every owner must remain registered. Consume the slot either way, so
-    /// an invalidated page cannot resurface on a later open.
-    private func takeRetainedState() -> CommandPaletteState? {
-        defer { retainedState = nil }
-        guard let retained = retainedState,
-              retained.canResume(
-                sourceExists: { CommandPaletteExtensions.shared.rowSource(for: $0) != nil },
-                optionParentExists: { CommandPaletteExtensions.shared.isOptionParent($0) }
-              )
-        else { return nil }
-        return retained
+    private func consumeResumablePage(for state: CommandPaletteState) -> Bool {
+        defer { hasResumablePage = false }
+        guard hasResumablePage else { return false }
+        return state.canResume(
+            sourceExists: { CommandPaletteExtensions.shared.rowSource(for: $0) != nil },
+            optionParentExists: { CommandPaletteExtensions.shared.isOptionParent($0) }
+        )
     }
 
-    /// Rebuild options from live state or restart an interrupted plugin load.
-    private func performResumeRepair(_ repair: CommandPaletteState.ResumeRepair) {
+    private func syncSearchFieldText(_ text: String) {
+        guard let searchField, searchField.stringValue != text else { return }
+        isSyncingSearchField = true
+        searchField.stringValue = text
+        if let editor = searchField.currentEditor() as? NSTextView {
+            editor.string = text
+            editor.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        }
+        isSyncingSearchField = false
+    }
+
+    private func performResumeRepair(_ repair: CommandPaletteState.ResumeRepair, session: UInt64) {
         switch repair {
         case .reloadOptions(let parent, let selectedID, let generation):
             guard let state else { return }
             Task { [weak self, weak state] in
                 let options = await CommandPaletteExtensions.shared.options(for: parent)
-                guard let self, let state, self.state === state, self.window?.isVisible == true else { return }
+                guard let self, self.presentationID == session,
+                      let state, self.state === state, self.window?.isVisible == true else { return }
                 state.updateOptions(options, selectedID: selectedID, generation: generation)
             }
         case .reloadDetail(let sourceKey, let rowID, let title, let generation):
-            resolveDetail(sourceKey: sourceKey, rowID: rowID, title: title, generation: generation)
+            resolveDetail(sourceKey: sourceKey, rowID: rowID, title: title, generation: generation, session: session)
         case .reloadList(let sourceKey, let listID, let generation):
-            resolveList(sourceKey: sourceKey, listID: listID, generation: generation)
+            resolveList(sourceKey: sourceKey, listID: listID, generation: generation, session: session)
         }
     }
 
-    private func refreshSections(for pickerState: CommandPaletteState) {
-        // After the window is on screen, refresh state that the synchronous
-        // seed above can't supply, then repopulate the sections in place (the
-        // @Observable state re-renders). Two pieces, folded into one task so the
-        // section rebuild happens exactly once:
-        //   1. Toggle states. `topLevelEntries.toggleState` is only accurate
-        //      after `PanelStore.refreshAll()` polls each provider, which today
-        //      runs from the menu-bar panel's onAppear. Without this, a palette
-        //      opened before the panel shows every toggle as off, so the on-state
-        //      icon styling never appears.
-        //   2. The installed-apps list, scanned OFF the main actor so the
-        //      `/Applications` walk never delays summoning the palette. The
-        //      scan needs no provider state, so it starts before
-        //      `refreshAll()`, which can wait on a provider's Automation check.
-        //      The same pass checks each app shortcut's recorded app: a moved
-        //      app (reinstalled under a new name) is re-pointed, and one with
-        //      no installed copy is dropped from the palette.
-        Task { [weak self, weak pickerState] in
-            let records = PanelStore.shared.appShortcutRecords()
-            let scan = Task.detached(priority: .userInitiated) {
-                let apps = InstalledAppsScanner.scan()
-                let locations = records.map { record in
-                    (record.id, InstalledAppsScanner.locate(
-                        bundleID: record.bundleID,
-                        recordedPath: record.path,
-                        in: apps
-                    ))
-                }
-                return (apps, locations)
+    private func refreshSections(
+        for pickerState: CommandPaletteState,
+        session: UInt64,
+        perf: PaletteOpenPerf?
+    ) {
+        for registration in CommandPaletteExtensions.shared.rowSources {
+            registration.source.reload()
+        }
+        CurrencyRatesService.shared.scheduleRefreshIfStale()
+        Task { [weak self, weak pickerState, weak perf] in
+            async let toggles: Void = PanelStore.shared.refreshToggles()
+            async let appsChanged: Bool = InstalledAppsCatalog.shared.refreshIfNeeded()
+            _ = await (toggles, appsChanged)
+
+            guard let self,
+                  self.presentationID == session,
+                  let pickerState,
+                  self.state === pickerState,
+                  self.window?.isVisible == true
+            else {
+                perf?.markSettled(didMutateSections: false)
+                return
             }
-            await PanelStore.shared.refreshAll()
-            let (apps, locations) = await scan.value
-            var moves: [UUID: InstalledApp] = [:]
-            var uninstalled: Set<UUID> = []
-            for (id, location) in locations {
-                switch location {
-                case .unchanged: break
-                case .moved(let app): moves[id] = app
-                case .missing: uninstalled.insert(id)
+
+            let fingerprint = self.currentSectionFingerprint()
+            var didMutate = false
+            if self.stateAppliedFingerprint != fingerprint {
+                let refreshed = self.collectSections()
+                didMutate = pickerState.updateSections(
+                    refreshed,
+                    quicklinkTemplateCandidates: QuicklinkStore.shared.templateCandidates(),
+                    pluginRowSources: CommandPaletteExtensions.shared.rowSources
+                )
+                self.stateAppliedFingerprint = fingerprint
+                if didMutate {
+                    self.prewarmIcons(for: refreshed)
                 }
             }
-            PanelStore.shared.relocateAppShortcuts(moves)
-            guard let self else { return }
-            self.cachedApps = apps
-            self.uninstalledAppShortcutIDs = uninstalled
-            guard let pickerState, self.state === pickerState, self.window?.isVisible == true else { return }
-            let refreshed = self.collectSections(installedApps: apps)
-            pickerState.updateSections(
-                refreshed,
-                quicklinkTemplateCandidates: QuicklinkStore.shared.templateCandidates(),
-                pluginRowSources: CommandPaletteExtensions.shared.rowSources
-            )
-            self.prewarmIcons(for: refreshed)
+            perf?.markSettled(didMutateSections: didMutate)
         }
     }
 
@@ -369,14 +564,10 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
     ) {
         searchAnchor = anchor
         guard let searchField else { return }
-        searchField.placeholderString = placeholder
-        if searchField.stringValue != text {
-            searchField.stringValue = text
-            if let editor = searchField.currentEditor() as? NSTextView {
-                editor.string = text
-                editor.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
-            }
+        if searchField.placeholderString != placeholder {
+            searchField.placeholderString = placeholder
         }
+        syncSearchFieldText(text)
         layoutSearchField()
     }
 
@@ -431,15 +622,13 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         NSWorkspace.shared.open(url)
     }
 
-    /// Warm the icon cache for every app-backed row off the main thread, so the
-    /// first scroll into the Applications section finds resolved icons instead of
-    /// cold-cache disk hits. Mirrors CommandPaletteRow.iconPath.
     private func prewarmIcons(for sections: [CommandPaletteSection]) {
+        let pathsByID = PanelStore.shared.appShortcutPaths
         let entries = sections.flatMap(\.entries)
         AppIconCache.prewarm(entries.compactMap { entry in
             switch entry.source {
             case .installedApp(_, let path): return path
-            case .appShortcut(let id): return PanelStore.shared.binding(id: id)?.appPath
+            case .appShortcut(let id): return pathsByID[id]
             case .builtin, .portRecord, .calcResult, .devTool, .devToolScopeSuggestion, .conversion, .paletteOption, .pluginRow, .quicklink, .quicklinkTemplate, .quicklinkArgument:
                 return nil
             }
@@ -447,25 +636,33 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         QuicklinkIconProvider.prewarm(entries.compactMap(\.quicklinkIcon))
     }
 
-    /// Build the section groups shown in the palette. Sections with no
-    /// matching entries are dropped before they reach the view. `installedApps`
-    /// is supplied by the caller (cached / off-main scanned) so this stays a
-    /// cheap, synchronous main-actor assembly with no filesystem work.
-    private func collectSections(installedApps: [InstalledApp]) -> [CommandPaletteSection] {
-        let store = PanelStore.shared
-        var sections: [CommandPaletteSection] = []
+    private func currentSectionFingerprint() -> SectionFingerprint {
+        SectionFingerprint(
+            panelRevision: PanelStore.shared.revision,
+            quicklinkRevision: QuicklinkStore.shared.revision,
+            appsRevision: InstalledAppsCatalog.shared.revision,
+            paletteServiceRevision: CommandPaletteService.shared.revision,
+            extensionsRevision: CommandPaletteExtensions.shared.revision,
+            brightnessRevision: DisplayBrightnessService.shared.revision,
+            localizationRevision: LocalizationManager.shared.revision
+        )
+    }
 
-        // Give every plugin row source one refresh at palette open (e.g. hosts
-        // profiles re-fetch) so the root name-search sections reflect current
-        // data without a per-keystroke fetch.
-        for registration in CommandPaletteExtensions.shared.rowSources {
-            registration.source.reload()
+    private func collectSections() -> [CommandPaletteSection] {
+        let fingerprint = currentSectionFingerprint()
+        if cachedSectionFingerprint == fingerprint {
+            return cachedSections
         }
+        let sections = buildSections()
+        cachedSectionFingerprint = fingerprint
+        cachedSections = sections
+        return sections
+    }
 
-        // Kick a currency-rates refresh (at most once per day) so inline currency
-        // conversion has a fresh table. Fire-and-forget; the cached table is used
-        // immediately and updated rows appear as the user keeps typing.
-        Task { await CurrencyRatesService.shared.refreshIfStale() }
+    private func buildSections() -> [CommandPaletteSection] {
+        let store = PanelStore.shared
+        let catalog = InstalledAppsCatalog.shared
+        var sections: [CommandPaletteSection] = []
 
         let commands = store.topLevelEntries.filter { entry in
             guard entry.isVisible else { return false }
@@ -474,31 +671,29 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             case .toggle, .action:
                 return true
             case .brightnessControl, .submenu:
-                // Only the option parents the palette drills into; App Shortcuts
-                // and Window Layout keep their own flat sections. Brightness
-                // registers a DDC-gated listing policy.
                 return CommandPaletteExtensions.shared.listsAtRoot(item)
             case .hiddenHotkey:
                 return false
             }
         }
-        // Carve themed sub-groups out of the flat command list. Any command not
-        // claimed by a group falls back to the general Commands section, which
-        // is listed first; the groups follow in declaration order.
-        func builtin(_ entry: PanelEntry) -> BuiltinItem? {
-            if case .builtin(let item) = entry.source { return item }
-            return nil
+
+        var generalCommands: [PanelEntry] = []
+        var groupedBuckets: [[PanelEntry]] = Array(repeating: [], count: Self.themedGroups.count)
+        for entry in commands {
+            guard case .builtin(let item) = entry.source else {
+                generalCommands.append(entry)
+                continue
+            }
+            if !Self.groupedBuiltinItems.contains(item) {
+                generalCommands.append(entry)
+                continue
+            }
+            for (index, group) in Self.themedGroups.enumerated() where group.1.contains(item) {
+                groupedBuckets[index].append(entry)
+                break
+            }
         }
-        // Source the themed sub-groups from the BuiltinGroup catalog;
-        // themedDefaultOrder is [toggles, power, capture, translation].
-        let groups: [(L10n.Key, Set<BuiltinItem>)] = BuiltinGroup.themedDefaultOrder.map { group in
-            (group.titleKey, group.members)
-        }
-        let grouped = groups.reduce(into: Set<BuiltinItem>()) { $0.formUnion($1.1) }
-        let generalCommands = commands.filter { entry in
-            guard let item = builtin(entry) else { return true }
-            return !grouped.contains(item)
-        }
+
         let quicklinks = QuicklinkStore.shared.paletteEntries()
         let generalEntries = generalCommands + quicklinks
         if !generalEntries.isEmpty {
@@ -507,10 +702,10 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
                 entries: generalEntries
             ))
         }
-        for (titleKey, items) in groups {
-            let entries = commands.filter { builtin($0).map(items.contains) ?? false }
+        for (index, group) in Self.themedGroups.enumerated() {
+            let entries = groupedBuckets[index]
             guard !entries.isEmpty else { continue }
-            sections.append(CommandPaletteSection(titleKey: titleKey, entries: entries))
+            sections.append(CommandPaletteSection(titleKey: group.0, entries: entries))
         }
 
         let windowLayout = store.windowLayoutChildren.filter(\.isVisible)
@@ -521,24 +716,21 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             ))
         }
 
+        let uninstalledIDs = catalog.uninstalledShortcutIDs
+        let bundleIDsByShortcut = store.appShortcutBundleIDs
         let appShortcuts = store.appShortcutChildren.filter { entry in
             guard entry.isVisible else { return false }
             guard case .appShortcut(let id) = entry.source else { return true }
-            return !uninstalledAppShortcutIDs.contains(id)
+            return !uninstalledIDs.contains(id)
         }
-        let boundBundleIDs: Set<String> = Set(appShortcuts.compactMap { entry in
-            guard case .appShortcut(let id) = entry.source,
-                  let binding = store.binding(id: id) else { return nil }
-            return binding.appBundleID
+        let boundBundleIDs = Set(appShortcuts.compactMap { entry -> String? in
+            guard case .appShortcut(let id) = entry.source else { return nil }
+            return bundleIDsByShortcut[id]
         })
 
-        // Apps installed on the system but not bound to a hotkey are listed
-        // after the bound rows in the same section so they're searchable from
-        // the palette without polluting the menu-bar panel itself. Apps the
-        // user hid from the palette stay out until Settings shows them again.
         let hiddenBundleIDs = Set(CommandPaletteService.shared.hiddenAppBundleIDs)
         let unboundOrder = Double(appShortcuts.count) * 100 + 1_000_000
-        let installedExtras: [PanelEntry] = installedApps
+        let installedExtras: [PanelEntry] = catalog.apps
             .filter { !boundBundleIDs.contains($0.bundleID) && !hiddenBundleIDs.contains($0.bundleID) }
             .enumerated()
             .map { offset, app in
@@ -573,7 +765,9 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             visibleFrames: screens.map(\.visibleFrame)
         ), let screen = screens.first(where: { $0.visibleFrame.intersects(restoredFrame) }) {
             let constrainedFrame = window.constrainFrameRect(restoredFrame, to: screen)
-            window.setFrame(constrainedFrame, display: false)
+            if window.frame != constrainedFrame {
+                window.setFrame(constrainedFrame, display: false)
+            }
             return
         }
 
@@ -582,7 +776,9 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             windowSize: windowSize,
             visibleFrame: visibleFrame
         )
-        window.setFrame(defaultFrame, display: false)
+        if window.frame != defaultFrame {
+            window.setFrame(defaultFrame, display: false)
+        }
     }
 
     private func savePosition() {
@@ -699,18 +895,16 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
     private func commit(_ entry: PanelEntry) {
         switch CommandPaletteCommitIntent.classify(entry.source) {
         case .drillIntoOptions(let item):
+            let session = presentationID
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let options = await CommandPaletteExtensions.shared.options(for: item)
-                // Re-check after the await: the window may have resigned key and
-                // closed (which nils `state`) during option building.
-                guard let state = self.state, self.window?.isVisible == true else { return }
+                guard self.presentationID == session,
+                      let state = self.state, self.window?.isVisible == true else { return }
                 if let options {
-                    // Drill in even when empty (e.g. no listening ports) so the
-                    // palette shows its empty state instead of silently closing.
                     state.enterOptions(parentTitle: L(item.titleKey), options, parent: item)
                 } else {
-                    self.close() // not an option parent right now (brightness lost its display)
+                    self.close()
                 }
             }
         case .runOrConfirmOption(let id):
@@ -744,8 +938,12 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             )
         case .launchAppShortcut(let id):
             close()
-            guard let binding = PanelStore.shared.binding(id: id) else { return }
-            AppSwitcher.toggle(bundleID: binding.appBundleID, appPath: binding.appPath)
+            if let bundleID = PanelStore.shared.appShortcutBundleIDs[id],
+               let path = PanelStore.shared.appShortcutPaths[id] {
+                AppSwitcher.toggle(bundleID: bundleID, appPath: path)
+            } else if let binding = PanelStore.shared.binding(id: id) {
+                AppSwitcher.toggle(bundleID: binding.appBundleID, appPath: binding.appPath)
+            }
         case .launchApp(let bundleID, let path):
             close()
             AppSwitcher.toggle(bundleID: bundleID, appPath: path)
@@ -816,14 +1014,12 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         }
     }
 
-    /// ⌘K: open the selected application row's menu at the palette's
-    /// bottom-trailing corner, where Raycast shows its actions. Deferred out of
-    /// the key monitor because the menu runs its own tracking loop.
     private func showAppMenuForSelection() -> Bool {
         guard let state, state.isAtRoot, let entry = state.commitSelection(),
               CommandPaletteAppRow(entry.source) != nil else { return false }
+        let session = presentationID
         Task { @MainActor [weak self] in
-            guard let self, self.state === state,
+            guard let self, self.presentationID == session, self.state === state,
                   let contentView = self.window?.contentView,
                   let menu = self.appMenu(for: entry) else { return }
             let size = menu.size
@@ -897,7 +1093,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
                 message: L(.commandPaletteAppMoveToTrashConfirmMessage),
                 confirmLabel: L(.commandPaletteAppMoveToTrashConfirmButton)
             )
-            state?.requestConfirmation(confirmation) { [weak self] in
+            state?.requestConfirmation(confirmation) {
                 let url = context.url
                 let moved = await Task.detached {
                     (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil
@@ -906,12 +1102,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
                     ToastPresenter.shared.show(.failure(L(.toastAppTrashFailed, context.displayName)))
                     return
                 }
-                // The next open lists apps from these caches before its rescan
-                // finishes; drop the trashed copy so it doesn't flash back.
-                self?.cachedApps.removeAll { $0.path == context.path }
-                if case .appShortcut(let id) = context.row {
-                    self?.uninstalledAppShortcutIDs.insert(id)
-                }
+                InstalledAppsCatalog.shared.removeApp(bundleID: context.bundleID, path: context.path)
                 ToastPresenter.shared.show(.success(L(.toastAppTrashSuccess, context.displayName)))
             }
         }
@@ -936,28 +1127,26 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         SettingsOpener.shared.tryOpenRecordingHotkey(forAppShortcut: shortcutID)
     }
 
-    /// Push a plugin row's markdown Detail: show the loading level immediately,
-    /// then resolve the markdown off the row source and update in place. Guards
-    /// re-check that the same Detail is still visible after the await, so a
-    /// dismissed palette or a mid-flight uninstall can neither hang nor resurface.
     private func pushPluginDetail(sourceKey: PluginRowSourceKey, rowID: String, title: String) {
         guard let generation = state?.enterDetail(sourceKey: sourceKey, rowID: rowID, title: title) else { return }
-        resolveDetail(sourceKey: sourceKey, rowID: rowID, title: title, generation: generation)
+        resolveDetail(sourceKey: sourceKey, rowID: rowID, title: title, generation: generation, session: presentationID)
     }
 
-    /// Fetch a Detail's initial document and land it under `generation`. Shared
-    /// by the drill-in push and the resume repair (a Detail that closed while
-    /// still loading re-requests through here).
-    private func resolveDetail(sourceKey: PluginRowSourceKey, rowID: String, title: String, generation: Int) {
+    private func resolveDetail(
+        sourceKey: PluginRowSourceKey,
+        rowID: String,
+        title: String,
+        generation: Int,
+        session: UInt64
+    ) {
         guard let source = CommandPaletteExtensions.shared.rowSource(for: sourceKey) else {
             state?.updateDetail(.failed(title: title, message: L(.commandPaletteDetailFailed)), generation: generation)
             return
         }
         Task { @MainActor [weak self] in
             let result = await source.loadDetail(id: rowID, cursor: nil)
-            // The generation token ensures a slow result only lands on the exact
-            // drill-in that requested it — never on a later Detail (A→back→B).
-            guard let self, let state = self.state, self.window?.isVisible == true else { return }
+            guard let self, self.presentationID == session,
+                  let state = self.state, self.window?.isVisible == true else { return }
             switch result {
             case .markdown(let markdown, let more, let actions):
                 state.updateDetail(
@@ -971,11 +1160,6 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         }
     }
 
-    /// Run a Detail footer action: the document drops to its loading state and
-    /// the action's result replaces it wholesale (its own markdown, cursor, and
-    /// actions). Same guards as the initial load — the generation token keys
-    /// the result to this exact drill-in, and `beginDetailAction` refuses a
-    /// second press while a rebuild is in flight.
     private func performDetailAction(actionID: String) {
         guard let state, let request = state.beginDetailAction() else { return }
         let title = state.detailState?.title ?? ""
@@ -983,9 +1167,11 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             state.updateDetail(.failed(title: title, message: L(.commandPaletteDetailFailed)), generation: request.generation)
             return
         }
+        let session = presentationID
         Task { @MainActor [weak self] in
             let result = await source.loadDetailAction(id: request.rowID, actionID: actionID)
-            guard let self, let state = self.state, self.window?.isVisible == true else { return }
+            guard let self, self.presentationID == session,
+                  let state = self.state, self.window?.isVisible == true else { return }
             switch result {
             case .markdown(let markdown, let more, let actions):
                 state.updateDetail(
@@ -999,66 +1185,55 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         }
     }
 
-    /// Re-request a failed Detail's document in place (the error state's retry
-    /// button, or Return while it shows). The state claim flips the level back
-    /// to loading and refuses anything but a failed Detail; the shared
-    /// `resolveDetail` lands the result under the same navigation generation.
     private func retryDetail() {
         guard let request = state?.retryDetail() else { return }
         resolveDetail(
             sourceKey: request.sourceKey, rowID: request.rowID,
-            title: request.title, generation: request.generation)
+            title: request.title, generation: request.generation, session: presentationID)
     }
 
-    /// Fetch the next Detail chunk when the user scrolls to the bottom sentinel.
-    /// The state's `beginDetailMore` is the single gate (loaded Detail + cursor +
-    /// no fetch in flight), so a sentinel that fires repeatedly cannot stack
-    /// requests; the generation token keys the append to this exact drill-in.
     private func loadMoreDetail() {
         guard let state, let request = state.beginDetailMore() else { return }
         guard let source = CommandPaletteExtensions.shared.rowSource(for: request.sourceKey) else {
             state.failDetailMore(generation: request.generation, document: request.document)
             return
         }
+        let session = presentationID
         Task { @MainActor [weak self] in
             let result = await source.loadDetail(id: request.rowID, cursor: request.cursor)
-            guard let self, let state = self.state, self.window?.isVisible == true else { return }
+            guard let self, self.presentationID == session,
+                  let state = self.state, self.window?.isVisible == true else { return }
             switch result {
             case .markdown(let markdown, let more, _):
-                // An appended chunk's actions are ignored: the footer bar
-                // belongs to the full document, not to a page of it.
                 state.appendDetailChunk(
                     markdown, more: more,
                     generation: request.generation, document: request.document)
             case .failure, nil:
-                // Keep what is already rendered; stop paginating quietly.
                 state.failDetailMore(generation: request.generation, document: request.document)
             }
         }
     }
 
-    /// Push a plugin row's searchable second-level list: show the loading level
-    /// immediately, then build the rows off the row source and update in place.
-    /// Guards re-check that the same list is still visible after the await, so a
-    /// dismissed palette or a mid-flight uninstall can neither hang nor resurface;
-    /// the generation token keys a slow result to the exact drill-in that asked
-    /// for it (list A -> back -> list B). Mirrors `pushPluginDetail`.
     private func pushPluginList(sourceKey: PluginRowSourceKey, listID: String, title: String) {
         let generation = state?.enterList(sourceKey: sourceKey, listID: listID, title: title)
         guard let generation else { return }
-        resolveList(sourceKey: sourceKey, listID: listID, generation: generation)
+        resolveList(sourceKey: sourceKey, listID: listID, generation: generation, session: presentationID)
     }
 
-    /// Build a pushed list's rows and land them under `generation`. Shared by
-    /// the drill-in push and the resume repair, mirroring `resolveDetail`.
-    private func resolveList(sourceKey: PluginRowSourceKey, listID: String, generation: Int) {
+    private func resolveList(
+        sourceKey: PluginRowSourceKey,
+        listID: String,
+        generation: Int,
+        session: UInt64
+    ) {
         guard let source = CommandPaletteExtensions.shared.rowSource(for: sourceKey) else {
             state?.updateList(.failed(L(.commandPalettePluginRowError)), generation: generation)
             return
         }
         Task { @MainActor [weak self] in
             let result = await source.loadList(id: listID, query: "", cursor: nil)
-            guard let self, let state = self.state, self.window?.isVisible == true else { return }
+            guard let self, self.presentationID == session,
+                  let state = self.state, self.window?.isVisible == true else { return }
             switch result {
             case .rows(let rows, let more):
                 state.updateList(.loaded(rows), more: more, generation: generation)
@@ -1070,34 +1245,29 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         }
     }
 
-    /// Re-request a failed pushed list's rows in place. Mirrors `retryDetail`.
     private func retryList() {
         guard let request = state?.retryList() else { return }
         resolveList(
             sourceKey: request.sourceKey, listID: request.listID,
-            generation: request.generation)
+            generation: request.generation, session: presentationID)
     }
 
-    /// Fetch the next list page when the user scrolls to the bottom sentinel.
-    /// The state's `beginListMore` is the single gate (loaded list + cursor +
-    /// no fetch in flight), so a sentinel that fires repeatedly cannot stack
-    /// requests; the generation token keys the append to this exact drill-in.
-    /// Mirrors `loadMoreDetail`.
     private func loadMoreList() {
         guard let state, let request = state.beginListMore() else { return }
         guard let source = CommandPaletteExtensions.shared.rowSource(for: request.sourceKey) else {
             state.failListMore(generation: request.generation)
             return
         }
+        let session = presentationID
         Task { @MainActor [weak self] in
             let result = await source.loadList(
                 id: request.listID, query: "", cursor: request.cursor)
-            guard let self, let state = self.state, self.window?.isVisible == true else { return }
+            guard let self, self.presentationID == session,
+                  let state = self.state, self.window?.isVisible == true else { return }
             switch result {
             case .rows(let rows, let more):
                 state.appendListRows(rows, more: more, generation: request.generation)
             case .failure, nil:
-                // Keep what is already shown; stop paginating quietly.
                 state.failListMore(generation: request.generation)
             }
         }
@@ -1144,22 +1314,20 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         if restoresFocusOnClose { restoreFocusToPreviousApp() }
         previousApp = nil
         restoresFocusOnClose = true
-        super.close()
+        window?.orderOut(nil)
+        if !hasResumablePage, let state {
+            state.resetToRoot()
+            syncSearchFieldText("")
+            if let searchField, searchField.isHidden {
+                searchField.isHidden = false
+            }
+        }
         isClosing = false
     }
 
-    /// Hands activation back to whoever the palette took it from. Plain
-    /// `NSRunningApplication.activate()` is silently ignored on macOS 14+ when
-    /// the caller is the active app, so use the handoff API meant for it, and
-    /// fall back to hiding AnyDoor — which yields activation to the app behind
-    /// it — when even that is refused.
     private func restoreFocusToPreviousApp() {
         guard let previousApp, !previousApp.isTerminated else { return }
         _ = previousApp.activate(from: .current)
-        // The handoff reports success even when the system defers it, and an
-        // accessory app that keeps activation this way stays frontmost with no
-        // windows at all. Hiding is what actually yields it — safe here only
-        // while nothing else of ours is on screen.
         let hasOtherWindows = NSApp.windows.contains {
             $0.isVisible && $0 !== window
         }
@@ -1167,18 +1335,22 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
     }
 
     private func resetPresentation() {
-        // Keep browsing pages, but reset root searches and argument inputs.
-        // A nil state on windowWillClose re-entry leaves the slot untouched.
+        guard isPresented else { return }
+        isPresented = false
+        presentationID &+= 1
+        activePerf?.cancel()
+        activePerf = nil
         if let state {
-            retainedState = state.isResumablePage ? state : nil
+            hasResumablePage = state.isResumablePage
+            if state.isConfirming {
+                state.cancelConfirmation()
+            }
         }
         activationGate.cancel()
         removeKeyMonitor()
-        searchCoordinator.onChange = { _ in }
-        searchAnchor?.onLayout = nil
-        searchField = nil
-        searchAnchor = nil
-        state = nil
+        if let window, window.firstResponder !== window {
+            window.makeFirstResponder(nil)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {

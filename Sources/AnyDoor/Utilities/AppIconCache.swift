@@ -45,6 +45,8 @@ enum AppIconCache {
 
     private static var cache: [Key: NSImage] = [:]
     private static var inflight: [Key: Task<SendableImage, Never>] = [:]
+    private static var prewarmQueued: Set<Key> = []
+    private static let prewarmBatchSize = 12
     // A second cache keyed by bundle identifier. Clipboard cards know only the
     // source app's bundle ID; resolving its on-disk URL via
     // `urlForApplication(withBundleIdentifier:)` is itself a (cheap) lookup that
@@ -126,14 +128,56 @@ enum AppIconCache {
         return image
     }
 
-    /// Resolves icons for known paths ahead of time so the first scroll into a
-    /// list of app rows finds warm cache entries instead of cold-cache disk
-    /// hits. Fire-and-forget; skips paths already cached or in flight.
     static func prewarm(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        let appearance = NSApplication.shared.effectiveAppearance.name
+        var pending: [String] = []
+        pending.reserveCapacity(paths.count)
         for path in paths {
-            let key = key(path)
-            guard cache[key] == nil, inflight[key] == nil else { continue }
-            Task { _ = await icon(for: path) }
+            let key = Key(path: path, appearance: appearance)
+            guard cache[key] == nil, inflight[key] == nil, !prewarmQueued.contains(key) else { continue }
+            prewarmQueued.insert(key)
+            pending.append(path)
+        }
+        guard !pending.isEmpty else { return }
+        let resolve = resolveIcon
+        schedulePrewarmChunk(paths: pending, offset: 0, appearance: appearance, resolve: resolve)
+    }
+
+    private static func schedulePrewarmChunk(
+        paths: [String],
+        offset: Int,
+        appearance: NSAppearance.Name,
+        resolve: @escaping @Sendable (String) -> NSImage
+    ) {
+        guard offset < paths.count else { return }
+        let end = min(offset + prewarmBatchSize, paths.count)
+        let slice = Array(paths[offset..<end])
+        lookupQueue.async {
+            var results: [(String, SendableImage)] = []
+            results.reserveCapacity(slice.count)
+            for path in slice {
+                let image = rendered(resolve(path), appearance: appearance)
+                results.append((path, SendableImage(image: image)))
+            }
+            let batch = results
+            Task { @MainActor in
+                for (path, sendable) in batch {
+                    let key = Key(path: path, appearance: appearance)
+                    if cache[key] == nil {
+                        cache[key] = sendable.image
+                    }
+                    prewarmQueued.remove(key)
+                }
+                if end < paths.count {
+                    schedulePrewarmChunk(
+                        paths: paths,
+                        offset: end,
+                        appearance: appearance,
+                        resolve: resolve
+                    )
+                }
+            }
         }
     }
 
