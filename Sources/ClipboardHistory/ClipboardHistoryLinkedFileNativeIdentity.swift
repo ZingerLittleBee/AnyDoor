@@ -135,7 +135,7 @@ enum ClipboardLinkedIdentityResolution {
             try? URL(resolvingBookmarkData: $0, options: [.withoutUI, .withoutMounting],
                 relativeTo: nil, bookmarkDataIsStale: &stale)
         }
-        let candidates = [path.map(URL.init(fileURLWithPath:)), bookmarkURL, lookup.candidate].compactMap { $0 }
+        let candidates = [path.map { URL(fileURLWithPath: $0) }, bookmarkURL, lookup.candidate].compactMap { $0 }
         var visited = Set<String>()
         for candidate in candidates where visited.insert(candidate.path).inserted {
             var status = stat()

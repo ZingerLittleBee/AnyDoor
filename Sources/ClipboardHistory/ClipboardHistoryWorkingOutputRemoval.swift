@@ -115,7 +115,7 @@ enum ClipboardWorkingOutputRemoval {
                     guard ClipboardSyncFileSnapshot(currentDirectory) == parentProof.snapshot else { throw ClipboardWorkingOutputChanged() }
                 }
                 var chmodOriginalMode: mode_t?
-                if let parentProof, currentDirectory.st_mode & mode_t(S_IWUSR) == 0 {
+                if parentProof != nil, currentDirectory.st_mode & mode_t(S_IWUSR) == 0 {
                     let originalMode = currentDirectory.st_mode & mode_t(0o7777)
                     guard fchmod(directory, originalMode | mode_t(S_IWUSR)) == 0 else {
                         throw ClipboardHistoryStorageError.fileOperationFailed(errno)

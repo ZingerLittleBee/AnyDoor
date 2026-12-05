@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GRDB
 
@@ -243,8 +244,10 @@ extension ClipboardHistoryModule {
             let localPath: String = row["local_path"]
             if hasApplicationColumn {
                 let localURL = URL(fileURLWithPath: localPath)
-                let isApplication = (try? !ClipboardApplicationPackage.applicationURLs(in: localURL).isEmpty)
-                    ?? (localURL.pathExtension.lowercased() == "app")
+                var status = stat()
+                let isApplication = lstat(localURL.path, &status) == 0
+                    ? ClipboardApplicationPackage.requiresExplicitUpdate(localURL)
+                    : localURL.pathExtension.lowercased() == "app"
                 try database.execute(sql: """
                     INSERT OR IGNORE INTO clipboard_sync_linked_locations
                         (id, account_id, epoch, object_id, path, bookmark, identity, kind,
