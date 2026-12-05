@@ -14,7 +14,8 @@ struct ClipboardApplicationUpdateSheet: View {
                 Text(L(plan.state.applicationUpdateMessageKey))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let notice = presentation.applicationUpdateNotice {
+            if let notice = presentation.applicationUpdateNotice,
+               shouldDisplayNotice(notice, for: presentation.applicationUpdatePlan) {
                 Text(L(notice.messageKey)).fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.updatesFrequently)
             }
@@ -51,6 +52,14 @@ struct ClipboardApplicationUpdateSheet: View {
         }
         .padding(20)
         .frame(width: 460)
+    }
+
+    private func shouldDisplayNotice(
+        _ notice: ClipboardApplicationUpdateNotice,
+        for plan: ClipboardHistoryApplicationUpdatePlan?
+    ) -> Bool {
+        guard let plan else { return true }
+        return notice != .blocked(plan.state)
     }
 }
 
