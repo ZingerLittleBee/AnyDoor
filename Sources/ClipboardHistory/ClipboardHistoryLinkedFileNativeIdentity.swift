@@ -111,10 +111,45 @@ enum ClipboardLinkedIdentityResolution {
                   expected.lookup().mounted else { return false }
             var status = stat()
             guard lstat(path, &status) == 0,
+                  [mode_t(S_IFREG), mode_t(S_IFDIR)].contains(status.st_mode & mode_t(S_IFMT)),
                   let current = try? ClipboardLinkedNativeIdentity.read(URL(fileURLWithPath: path), status: status),
                   expected.provesContinuity(with: current) else { return false }
+            return access(path, R_OK) == 0
         }
         return access(path, R_OK) == 0 && ClipboardSyncFileIO.isAvailable(path: path, identity: identity)
+    }
+
+    static func resolveURL(path: String?, bookmark: Data?, identity: Data?, nativeIdentity: Data?) -> URL? {
+        if let bookmark, let identity,
+           let resolved = try? ClipboardSyncFileIO.resolve(bookmark: bookmark, identity: identity) {
+            return resolved
+        }
+        guard let nativeIdentity,
+              let expected = try? JSONDecoder().decode(ClipboardLinkedNativeIdentity.self, from: nativeIdentity) else {
+            return nil
+        }
+        let lookup = expected.lookup()
+        guard lookup.mounted else { return nil }
+        var stale = false
+        let bookmarkURL = bookmark.flatMap {
+            try? URL(resolvingBookmarkData: $0, options: [.withoutUI, .withoutMounting],
+                relativeTo: nil, bookmarkDataIsStale: &stale)
+        }
+        let candidates = [path.map(URL.init(fileURLWithPath:)), bookmarkURL, lookup.candidate].compactMap { $0 }
+        var visited = Set<String>()
+        for candidate in candidates where visited.insert(candidate.path).inserted {
+            var status = stat()
+            guard lstat(candidate.path, &status) == 0,
+                  [mode_t(S_IFREG), mode_t(S_IFDIR)].contains(status.st_mode & mode_t(S_IFMT)),
+                  access(candidate.path, R_OK) == 0,
+                  let current = try? ClipboardLinkedNativeIdentity.read(candidate, status: status),
+                  expected.provesContinuity(with: current) else { continue }
+            var relationship: FileManager.URLRelationship = .other
+            _ = try? FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: [], toItemAt: candidate)
+            guard relationship != .contains && relationship != .same else { continue }
+            return candidate
+        }
+        return nil
     }
 
     static func inspect(_ source: ClipboardLinkedLocationSource, event: ClipboardLinkedFileIdentityEvent? = nil,
@@ -140,7 +175,7 @@ enum ClipboardLinkedIdentityResolution {
                 throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE)
             }
             var relationship: FileManager.URLRelationship = .other
-            try FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: [], toItemAt: proof.url)
+            _ = try? FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: [], toItemAt: proof.url)
             guard relationship != .contains && relationship != .same else { throw ClipboardLinkedIdentityFailure.removed }
             return proof
         }

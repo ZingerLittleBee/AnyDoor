@@ -218,10 +218,13 @@ extension ClipboardHistoryModule {
             let descriptor = try JSONDecoder().decode(ClipboardSyncFileDescriptor.self, from: row["descriptor"])
             let linked = try database.read { try Self.usableLinkedFileReference(objectID: descriptor.objectID,
                 accountID: row["account_id"], epoch: row["epoch"], in: $0) }
+            let path: String? = linked.exists ? linked.reference?.path : row["local_path"]
             let bookmark: Data? = linked.exists ? linked.reference?.bookmark : row["local_bookmark"]
             let identity: Data? = linked.exists ? linked.reference?.identity : row["local_identity"]
-            guard let bookmark, let identity,
-                  let url = try? ClipboardSyncFileIO.resolve(bookmark: bookmark, identity: identity) else {
+            let nativeIdentity: Data? = linked.exists ? linked.reference?.nativeIdentity : nil
+            guard let url = ClipboardLinkedIdentityResolution.resolveURL(
+                path: path, bookmark: bookmark, identity: identity, nativeIdentity: nativeIdentity
+            ) else {
                 missingCount += 1
                 continue
             }
@@ -234,7 +237,7 @@ extension ClipboardHistoryModule {
     }
 
     private static func usableLinkedFileReference(objectID: UUID, accountID: String, epoch: String,
-        in database: Database) throws -> (exists: Bool, reference: (path: String, bookmark: Data, identity: Data, versionID: UUID)?) {
+        in database: Database) throws -> (exists: Bool, reference: (path: String, bookmark: Data, identity: Data, nativeIdentity: Data?, versionID: UUID)?) {
         var facts = ClipboardHistoryFileDisplayFacts()
         return try usableLinkedFileReference(linkedDisplayReferences(objectID: objectID, accountID: accountID, epoch: epoch,
             in: database), facts: &facts)
@@ -255,12 +258,12 @@ extension ClipboardHistoryModule {
     }
 
     private static func usableLinkedFileReference(_ references: [LinkedDisplayReference],
-        facts: inout ClipboardHistoryFileDisplayFacts) -> (exists: Bool, reference: (path: String, bookmark: Data, identity: Data, versionID: UUID)?) {
+        facts: inout ClipboardHistoryFileDisplayFacts) -> (exists: Bool, reference: (path: String, bookmark: Data, identity: Data, nativeIdentity: Data?, versionID: UUID)?) {
         for reference in references where reference.isSupported
             && !["unavailable", "detached", "identityUncertain"].contains(reference.state) {
             if facts.isAvailable(path: reference.path, identity: reference.identity, nativeIdentity: reference.nativeIdentity),
                let versionID = reference.versionID {
-                return (true, (reference.path, reference.bookmark, reference.identity, versionID))
+                return (true, (reference.path, reference.bookmark, reference.identity, reference.nativeIdentity, versionID))
             }
         }
         return (!references.isEmpty, nil)
