@@ -45,6 +45,7 @@ extension ClipboardHistoryModule {
         let control = basis.control
         try await admitSyncFilePublication(generation, account: account, control: control, services: services)
         var journal: ClipboardSyncFileResolutionJournal
+        let alreadyPreparing: Bool
         if let existing = try linkedRead({ try Row.fetchOne($0, sql: "SELECT phase, journal FROM clipboard_sync_file_resolutions WHERE plan_id = ?",
             arguments: [planID.uuidString]) }) {
             journal = try JSONDecoder().decode(ClipboardSyncFileResolutionJournal.self, from: existing["journal"])
@@ -52,23 +53,14 @@ extension ClipboardHistoryModule {
             let phase: String = existing["phase"]
             if phase == "staged" || phase == "complete" { return journal.resultID }
             guard phase == "preparing" else { throw ClipboardHistoryFileConflictError.stalePlan }
+            alreadyPreparing = true
         } else {
             try Self.validateConflictBasis(basis, snapshot: snapshot)
             journal = .init(choice: choice, resultID: UUID(), publicationID: UUID(),
                 branches: snapshot.locations.filter { $0.savedDigest != nil && $0.savedDigest != $0.baseDigest }
                     .map { .init(locationID: $0.id, versionID: UUID(), publicationID: UUID()) },
                 inheritedPlans: basis.retainedPlanIDs, prepared: basis.versions.compactMap(\.prepared))
-            try syncWrite { database in
-                try Self.validateConflictBasis(try fileConflictBasis(entryID: entryID, objectID: snapshot.objectID, in: database), snapshot: snapshot)
-                try database.execute(sql: """
-                    INSERT INTO clipboard_sync_file_resolutions(plan_id, account_id, epoch, object_id, phase, journal)
-                    VALUES (?, ?, ?, ?, 'preparing', ?)
-                    """, arguments: [planID.uuidString, account.identifier, control.epoch.uuidString,
-                        snapshot.objectID.uuidString, try JSONEncoder().encode(journal)])
-                for version in Set(snapshot.heads + snapshot.locations.map(\.baseVersionID) + journal.branches.map(\.versionID) + [journal.resultID]) {
-                    try Self.pinFileConflictVersion(version, planID: planID, snapshot: snapshot, in: database)
-                }
-            }
+            alreadyPreparing = false
         }
         var candidateToDiscard: ClipboardSyncFileCandidate?
         do {
@@ -79,21 +71,22 @@ extension ClipboardHistoryModule {
             }
             try await admitSyncFilePublication(generation, account: account, control: control, services: services)
             let initialProofs = try await inspectConflictLocations(snapshot)
-            let selected: ClipboardLinkedFileProof
-            switch choice {
-            case .localLocation(let id):
-                guard journal.branches.contains(where: { $0.locationID == id }), let proof = initialProofs[id] else {
-                    throw ClipboardHistoryFileConflictError.candidateUnavailable
+            let selected = try await validateConflictChoice(choice, branches: journal.branches,
+                snapshot: snapshot, basis: basis, initialProofs: initialProofs)
+            if !alreadyPreparing {
+                try await admitSyncFilePublication(generation, account: account, control: control, services: services)
+                guard storeEpoch == store else { throw CancellationError() }
+                try syncWrite { database in
+                    try Self.validateConflictBasis(try fileConflictBasis(entryID: entryID, objectID: snapshot.objectID, in: database), snapshot: snapshot)
+                    try database.execute(sql: """
+                        INSERT INTO clipboard_sync_file_resolutions(plan_id, account_id, epoch, object_id, phase, journal)
+                        VALUES (?, ?, ?, ?, 'preparing', ?)
+                        """, arguments: [planID.uuidString, account.identifier, control.epoch.uuidString,
+                            snapshot.objectID.uuidString, try JSONEncoder().encode(journal)])
+                    for version in Set(snapshot.heads + snapshot.locations.map(\.baseVersionID) + journal.branches.map(\.versionID) + [journal.resultID]) {
+                        try Self.pinFileConflictVersion(version, planID: planID, snapshot: snapshot, in: database)
+                    }
                 }
-                selected = proof
-            case .version(let id):
-                guard snapshot.heads.contains(id), let version = basis.versions.first(where: { $0.descriptor.versionID == id }),
-                      version.descriptor.state == .available else { throw ClipboardHistoryFileConflictError.candidateUnavailable }
-                guard let path = version.path, let identity = version.identity else { throw ClipboardHistoryFileConflictError.downloadRequired(id) }
-                let inspection = Task.detached { try? ClipboardLinkedFileIO.inspect(URL(fileURLWithPath: path), expectedIdentity: identity) }
-                guard let proof = await inspection.value, proof.digest == version.descriptor.contentDigest,
-                      proof.byteCount == version.descriptor.originalByteCount else { throw ClipboardHistoryFileConflictError.downloadRequired(id) }
-                selected = proof
             }
             for branch in journal.branches where !journal.prepared.contains(where: { $0.descriptor.versionID == branch.versionID }) {
                 guard let location = snapshot.locations.first(where: { $0.id == branch.locationID }),
@@ -198,10 +191,46 @@ extension ClipboardHistoryModule {
             if let candidateToDiscard { await ClipboardSyncFilePublication.discard(candidateToDiscard) }
             if error is ClipboardHistoryFileConflictError {
                 try? syncWrite { database in
-                    try database.execute(sql: "UPDATE clipboard_sync_file_resolutions SET phase = 'needsReview' WHERE plan_id = ? AND phase = 'preparing'", arguments: [planID.uuidString])
+                    try Self.retirePreparingFileConflictResolution(planID: planID, in: database)
                 }
             }
             throw error
+        }
+    }
+
+    private func validateConflictChoice(_ choice: ClipboardHistoryFileConflictChoice,
+        branches: [ClipboardSyncFileResolutionBranch], snapshot: ClipboardSyncFileConflictSnapshot,
+        basis: ClipboardSyncFileConflictBasis, initialProofs: [UUID: ClipboardLinkedFileProof]) async throws -> ClipboardLinkedFileProof {
+        switch choice {
+        case .localLocation(let id):
+            guard branches.contains(where: { $0.locationID == id }), let proof = initialProofs[id] else {
+                throw ClipboardHistoryFileConflictError.candidateUnavailable
+            }
+            return proof
+        case .version(let id):
+            guard snapshot.heads.contains(id), let version = basis.versions.first(where: { $0.descriptor.versionID == id }),
+                  version.descriptor.state == .available else { throw ClipboardHistoryFileConflictError.candidateUnavailable }
+            guard let path = version.path, let identity = version.identity else { throw ClipboardHistoryFileConflictError.downloadRequired(id) }
+            let inspection = Task.detached { try? ClipboardLinkedFileIO.inspect(URL(fileURLWithPath: path), expectedIdentity: identity) }
+            guard let proof = await inspection.value, proof.digest == version.descriptor.contentDigest,
+                  proof.byteCount == version.descriptor.originalByteCount else { throw ClipboardHistoryFileConflictError.downloadRequired(id) }
+            return proof
+        }
+    }
+
+    private static func retirePreparingFileConflictResolution(planID: UUID, in database: Database) throws {
+        guard let data = try Data.fetchOne(database, sql: """
+            SELECT journal FROM clipboard_sync_file_resolutions WHERE plan_id = ? AND phase = 'preparing'
+            """, arguments: [planID.uuidString]) else { return }
+        let journal = try JSONDecoder().decode(ClipboardSyncFileResolutionJournal.self, from: data)
+        if journal.prepared.isEmpty {
+            try database.execute(sql: "DELETE FROM clipboard_sync_file_resolutions WHERE plan_id = ? AND phase = 'preparing'",
+                arguments: [planID.uuidString])
+            try database.execute(sql: "DELETE FROM clipboard_sync_file_conflict_pins WHERE plan_id = ? AND download_requested = 0",
+                arguments: [planID.uuidString])
+        } else {
+            try database.execute(sql: "UPDATE clipboard_sync_file_resolutions SET phase = 'needsReview' WHERE plan_id = ? AND phase = 'preparing'",
+                arguments: [planID.uuidString])
         }
     }
 
@@ -248,12 +277,8 @@ extension ClipboardHistoryModule {
             do { _ = try await executeFileConflictResolution(planID: id, choice: journal.choice) }
             catch is ClipboardHistoryFileConflictError { continue }
             catch ClipboardHistoryModuleError.operationUnavailable {
-                // Deletion or withdrawal can revoke a recorded choice while
-                // its encrypted inputs still require retention accounting.
-                // Do not revive it or fail unrelated synchronization work.
                 try syncWrite { database in
-                    try database.execute(sql: "UPDATE clipboard_sync_file_resolutions SET phase = 'needsReview' WHERE plan_id = ? AND phase = 'preparing'",
-                        arguments: [id.uuidString])
+                    try Self.retirePreparingFileConflictResolution(planID: id, in: database)
                 }
             }
         }

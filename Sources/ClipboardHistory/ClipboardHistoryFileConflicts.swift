@@ -166,9 +166,19 @@ extension ClipboardHistoryModule {
             return .init(id: id, parents: Set(try JSONDecoder().decode([UUID].self, from: row["parents"])))
         }
         if ClipboardSyncVersionGraph.heads(nodes).count > 1 || !ClipboardSyncVersionGraph.isComplete(nodes) { return true }
-        return try Bool.fetchOne(database, sql: """
+        if try Bool.fetchOne(database, sql: """
             SELECT EXISTS(SELECT 1 FROM clipboard_sync_linked_locations WHERE account_id = ? AND epoch = ? AND object_id = ? AND state = 'conflict')
-              OR EXISTS(SELECT 1 FROM clipboard_sync_file_resolutions WHERE account_id = ? AND epoch = ? AND object_id = ? AND phase = 'needsReview')
-            """, arguments: [accountID, epoch, objectID.uuidString, accountID, epoch, objectID.uuidString]) ?? false
+            """, arguments: [accountID, epoch, objectID.uuidString]) == true { return true }
+        let known = Set(nodes.map(\.id))
+        for data in try Data.fetchAll(database, sql: """
+            SELECT journal FROM clipboard_sync_file_resolutions
+            WHERE account_id = ? AND epoch = ? AND object_id = ? AND phase = 'needsReview'
+            """, arguments: [accountID, epoch, objectID.uuidString]) {
+            let journal = try JSONDecoder().decode(ClipboardSyncFileResolutionJournal.self, from: data)
+            if journal.prepared.contains(where: { $0.descriptor.versionID != journal.resultID && !known.contains($0.descriptor.versionID) }) {
+                return true
+            }
+        }
+        return false
     }
 }
