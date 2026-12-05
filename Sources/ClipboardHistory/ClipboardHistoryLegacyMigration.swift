@@ -81,6 +81,7 @@ extension ClipboardHistoryModule {
         }
 
         monitoringEnabled = false
+        await suspendSync()
         await captureMonitor?.setEnabled(false)
         await stopMaintenanceTask()
         await stopDerivedJobScheduler()

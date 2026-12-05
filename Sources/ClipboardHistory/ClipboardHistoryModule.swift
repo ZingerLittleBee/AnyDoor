@@ -409,6 +409,7 @@ public actor ClipboardHistoryModule {
         legacyTagImportStoreTransitions += 1
         defer { legacyTagImportStoreTransitions -= 1 }
         await stopLegacyTagImport()
+        await suspendSync()
         await stopMaintenanceTask()
         await stopDerivedJobScheduler()
         _ = await searchIndexRebuildTask?.value
@@ -416,6 +417,9 @@ public actor ClipboardHistoryModule {
         if let database {
             try? database.close()
         }
+        database = nil
+        storeEpoch += 1
+        derivedKeys = nil
         let resolution = Self.relocateAndResolveStore(
             relocation: relocation,
             at: storeRoot,
@@ -436,9 +440,12 @@ public actor ClipboardHistoryModule {
         if availability != .ready {
             monitoringEnabled = false
             await captureMonitor?.setEnabled(false)
-        } else if monitoringRequested {
-            monitoringEnabled = true
-            await captureMonitor?.setEnabled(true)
+        } else {
+            try? await recoverWorkingOutputs()
+            if availability == .ready, monitoringRequested {
+                monitoringEnabled = true
+                await captureMonitor?.setEnabled(true)
+            }
         }
         startMaintenanceTaskIfNeeded()
         startDerivedJobSchedulerIfNeeded()
