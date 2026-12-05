@@ -51,6 +51,9 @@ struct ClipboardHistoryActionFailureNotice: Equatable {
                 restoreDetails.append(.unavailable(count: unavailableCount))
             }
             details = restoreDetails
+        case .invalidTagDefinition:
+            titleKey = .clipboardToastTagUpdateFailed
+            details = []
         default:
             titleKey = .clipboardToastCopyFailed
             details = []

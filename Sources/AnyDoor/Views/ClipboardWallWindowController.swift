@@ -1190,14 +1190,13 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
     private func commitTagDialog() {
         guard let dialog = state.tagDialog else { return }
         let name = state.tagDialogText
-        if case .create = dialog,
-            name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-            return
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .create = dialog {
+            guard !trimmedName.isEmpty else { return }
+            let matchingTags = state.presentation.tags.filter { $0.displayName == trimmedName }
+            guard matchingTags.count <= 1 else { return }
         }
-        if case .rename = dialog,
-            name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
+        if case .rename = dialog, trimmedName.isEmpty {
             return
         }
         Task {
