@@ -5,7 +5,7 @@ enum ClipboardSyncFileErrors {
     /// Native errors from one file operation do not establish a database or
     /// authority failure, even when the destination volume is unavailable.
     static func isLocalOperationFailure(_ error: Error) -> Bool {
-        let codes = [EEXIST, EROFS, ENAMETOOLONG, ENOSPC, EDQUOT]
+        let codes = [EEXIST, EROFS, ENAMETOOLONG, ENOSPC, EDQUOT, ENOTSUP, EXDEV]
         if case .fileOperationFailed(let code) = error as? ClipboardHistoryStorageError {
             return codes.contains(code)
         }
