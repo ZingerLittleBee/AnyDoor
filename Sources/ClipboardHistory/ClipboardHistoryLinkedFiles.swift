@@ -134,9 +134,32 @@ extension ClipboardHistoryModule {
         return try linkedFileLocationPlans(entryIDs: [entryID], in: database)[entryID]?.map { $0.resolve(&facts) } ?? []
     }
 
+    static func syncFileAccountScope(in database: Database) throws -> (accountID: String?, activeEpoch: String?, hasAccountRecord: Bool) {
+        guard let accountID = try String.fetchOne(database, sql: "SELECT account_id FROM clipboard_sync_settings WHERE id = 1") else {
+            return (nil, nil, false)
+        }
+        guard let encoded = try Data.fetchOne(database, sql: "SELECT state FROM clipboard_sync_accounts WHERE id = ?", arguments: [accountID]) else {
+            return (accountID, nil, false)
+        }
+        let state = try JSONDecoder().decode(ClipboardSyncAccountState.self, from: encoded)
+        let activeEpoch = state.control.flatMap { $0.phase == "active" ? $0.epoch.uuidString : nil }
+        return (accountID, activeEpoch, true)
+    }
+
     static func linkedFileLocationPlans(entryIDs: [String],
         in database: Database) throws -> [String: [ClipboardHistoryFileDisplayPlan<ClipboardHistoryLinkedFileLocation>]] {
         guard !entryIDs.isEmpty else { return [:] }
+        let scope = try syncFileAccountScope(in: database)
+        guard let accountID = scope.accountID else { return [:] }
+        let epochFilter: String
+        var arguments = entryIDs + [accountID]
+        if scope.hasAccountRecord {
+            guard let epoch = scope.activeEpoch else { return [:] }
+            epochFilter = " AND location.epoch = ?"
+            arguments.append(epoch)
+        } else {
+            epochFilter = ""
+        }
         let placeholders = Array(repeating: "?", count: entryIDs.count).joined(separator: ",")
         let rows = try Row.fetchAll(database, sql: """
                 SELECT DISTINCT member.entry_id, location.*, choice.current_version_id AS application_update_version
@@ -147,9 +170,9 @@ extension ClipboardHistoryModule {
                 LEFT JOIN clipboard_sync_file_selections AS choice ON choice.account_id = location.account_id
                   AND choice.epoch = location.epoch AND choice.object_id = location.object_id
                 WHERE member.entry_id IN (\(placeholders)) AND \(Self.liveSyncFileMember)
-                  AND location.account_id = (SELECT account_id FROM clipboard_sync_settings WHERE id = 1)
+                  AND location.account_id = ?\(epochFilter)
                 ORDER BY member.entry_id, location.kind, location.path, location.id
-                """, arguments: StatementArguments(entryIDs))
+                """, arguments: StatementArguments(arguments))
         var result: [String: [ClipboardHistoryFileDisplayPlan<ClipboardHistoryLinkedFileLocation>]] = [:]
         var locations: [String: ClipboardHistoryFileDisplayPlan<ClipboardHistoryLinkedFileLocation>] = [:]
         for row in rows {
@@ -262,7 +285,8 @@ extension ClipboardHistoryModule {
     private static func linkedObjectBase(
         _ request: ClipboardHistoryFileLocationAssociation, in database: Database
     ) throws -> (accountID: String, epoch: String, descriptor: ClipboardSyncFileDescriptor) {
-        guard let accountID = try String.fetchOne(database, sql: "SELECT account_id FROM clipboard_sync_settings WHERE id = 1"),
+        let scope = try syncFileAccountScope(in: database)
+        guard let accountID = scope.accountID, let epoch = scope.activeEpoch,
               let row = try Row.fetchOne(database, SQLRequest<Row>(literal: """
                 SELECT member.epoch, version.descriptor FROM clipboard_sync_file_members AS member
                 JOIN clipboard_entries AS entry ON entry.id = member.entry_id
@@ -271,7 +295,8 @@ extension ClipboardHistoryModule {
                   AND version.epoch = member.epoch AND version.object_id = member.object_id
                   AND version.version_id = choice.complete_version_id
                 WHERE member.entry_id = \(request.entryID.value.uuidString.lowercased())
-                  AND member.object_id = \(request.objectID.uuidString) AND member.account_id = \(accountID)
+                  AND member.object_id = \(request.objectID.uuidString)
+                  AND member.account_id = \(accountID) AND member.epoch = \(epoch)
                   AND version.transfer_state = 'complete' AND \(SQL(sql: liveSyncFileMember))
                   AND (\(syncEntryPublicationAuthority(accountID: accountID)))
                 """)) else { throw ClipboardHistoryModuleError.operationUnavailable }
