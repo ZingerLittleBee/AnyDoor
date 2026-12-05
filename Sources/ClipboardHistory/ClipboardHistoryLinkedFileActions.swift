@@ -5,8 +5,11 @@ extension ClipboardHistoryModule {
     public func reassociateFileLocation(_ request: ClipboardHistoryFileLocationReassociation) async throws -> ClipboardHistoryLinkedFileLocation {
         let generation = syncGeneration
         let baseline = try linkedRead { try Self.linkedFileActionRow(request.selection, in: $0) }
-        let inspection = Task.detached(priority: .userInitiated) { try ClipboardLinkedFileIO.inspect(request.url) }
-        let proof = try await withTaskCancellationHandler { try await inspection.value } onCancel: { inspection.cancel() }
+        let inspection = Task.detached(priority: .userInitiated) {
+            let proof = try ClipboardLinkedFileIO.inspect(request.url)
+            return (proof, ClipboardApplicationPackage.requiresExplicitUpdate(proof.url))
+        }
+        let (proof, isApplication) = try await withTaskCancellationHandler { try await inspection.value } onCancel: { inspection.cancel() }
         try Task.checkCancellation()
         try await waitForWriteTurn()
         guard generation == syncGeneration, proof.stamp.matches(proof.url) else { throw ClipboardHistoryModuleError.operationUnavailable }
@@ -38,10 +41,10 @@ extension ClipboardHistoryModule {
             // authenticated base without inferring where an exchange happened.
             try database.execute(sql: """
                 UPDATE clipboard_sync_linked_locations SET path = ?, bookmark = ?, identity = ?, native_identity = ?,
-                  base_version_id = ?, base_digest = ?, observed_digest = ?, state = ?, pending_version_id = NULL, revision = revision + 1,
+                  base_version_id = ?, base_digest = ?, observed_digest = ?, state = ?, is_application = ?, pending_version_id = NULL, revision = revision + 1,
                   applying_version_id = NULL, applying_digest = NULL, replacement_path = NULL, replacement_identity = NULL WHERE id = ?
                 """, arguments: [proof.url.path, proof.bookmark, proof.identity, try proof.nativeIdentity?.encoded(),
-                    base, digest, proof.digest, proof.digest == digest ? "current" : "localChanges", request.selection.locationID.uuidString])
+                    base, digest, proof.digest, proof.digest == digest ? "current" : "localChanges", isApplication, request.selection.locationID.uuidString])
             try Self.completeLinkedSyncFileWork(request.selection.locationID, in: database)
             try Self.bumpHistoryRevision(in: database)
             guard let row = try Row.fetchOne(database, sql: "SELECT * FROM clipboard_sync_linked_locations WHERE id = ?",

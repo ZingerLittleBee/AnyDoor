@@ -75,9 +75,10 @@ extension ClipboardHistoryModule {
         let generation = syncGeneration
         let base = try linkedRead { try Self.linkedObjectBase(request, in: $0) }
         let inspection = Task.detached(priority: .userInitiated) {
-            try ClipboardLinkedFileIO.inspect(request.url)
+            let proof = try ClipboardLinkedFileIO.inspect(request.url)
+            return (proof, ClipboardApplicationPackage.requiresExplicitUpdate(proof.url))
         }
-        let proof = try await withTaskCancellationHandler {
+        let (proof, isApplication) = try await withTaskCancellationHandler {
             try await inspection.value
         } onCancel: { inspection.cancel() }
         try Task.checkCancellation()
@@ -107,14 +108,21 @@ extension ClipboardHistoryModule {
             try database.execute(sql: """
                 INSERT INTO clipboard_sync_linked_locations
                     (id, account_id, epoch, object_id, path, bookmark, identity, kind,
-                     base_version_id, base_digest, state, observed_digest, native_identity)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'associated', ?, ?, ?, ?, ?)
+                     base_version_id, base_digest, state, observed_digest, native_identity, is_application)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'associated', ?, ?, ?, ?, ?, ?)
                 """, arguments: [id.uuidString, base.accountID, base.epoch, request.objectID.uuidString,
                     proof.url.path, proof.bookmark, proof.identity, base.descriptor.versionID.uuidString,
-                    base.descriptor.contentDigest, state.rawValue, proof.digest, try proof.nativeIdentity?.encoded()])
+                    base.descriptor.contentDigest, state.rawValue, proof.digest, try proof.nativeIdentity?.encoded(), isApplication])
             try Self.bumpHistoryRevision(in: database)
+            let applicationUpdateVersionID: UUID? = isApplication ? try String.fetchOne(database, sql: """
+                SELECT current_version_id FROM clipboard_sync_file_selections
+                WHERE account_id = ? AND epoch = ? AND object_id = ?
+                """, arguments: [base.accountID, base.epoch, request.objectID.uuidString])
+                .flatMap(UUID.init(uuidString:))
+                .flatMap { $0 == base.descriptor.versionID ? nil : $0 } : nil
             return ClipboardHistoryLinkedFileLocation(id: id, objectID: request.objectID,
-                baseVersionID: base.descriptor.versionID, url: proof.url, kind: .associated, state: state)
+                baseVersionID: base.descriptor.versionID, url: proof.url, kind: .associated, state: state,
+                applicationUpdateVersionID: applicationUpdateVersionID)
         }
         publishMutation()
         if !syncSuspended { await retrySync() }
@@ -226,21 +234,41 @@ extension ClipboardHistoryModule {
                 WHERE location.account_id = member.account_id AND location.epoch = member.epoch
                   AND location.object_id = member.object_id AND location.kind IN ('original', 'workingCopy'))
             """)
+        let hasApplicationColumn = try database.columns(in: "clipboard_sync_linked_locations")
+            .contains { $0.name == "is_application" }
         for row in rows {
             let descriptor = try JSONDecoder().decode(ClipboardSyncFileDescriptor.self, from: row["descriptor"])
             guard let digest = descriptor.contentDigest else { continue }
             let origin: String = row["origin"]
-            try database.execute(sql: """
-                INSERT OR IGNORE INTO clipboard_sync_linked_locations
-                    (id, account_id, epoch, object_id, path, bookmark, identity, kind,
-                     base_version_id, base_digest, state)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'current')
-                """, arguments: [UUID().uuidString, row["account_id"] as String, row["epoch"] as String,
-                    row["object_id"] as String, row["local_path"] as String, row["local_bookmark"] as Data,
-                    row["local_identity"] as Data,
-                    origin == "local" ? ClipboardHistoryLinkedFileLocationKind.original.rawValue
-                        : ClipboardHistoryLinkedFileLocationKind.workingCopy.rawValue,
-                    descriptor.versionID.uuidString, digest])
+            let localPath: String = row["local_path"]
+            if hasApplicationColumn {
+                let localURL = URL(fileURLWithPath: localPath)
+                let isApplication = (try? !ClipboardApplicationPackage.applicationURLs(in: localURL).isEmpty)
+                    ?? (localURL.pathExtension.lowercased() == "app")
+                try database.execute(sql: """
+                    INSERT OR IGNORE INTO clipboard_sync_linked_locations
+                        (id, account_id, epoch, object_id, path, bookmark, identity, kind,
+                         base_version_id, base_digest, state, is_application)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'current', ?)
+                    """, arguments: [UUID().uuidString, row["account_id"] as String, row["epoch"] as String,
+                        row["object_id"] as String, localPath, row["local_bookmark"] as Data,
+                        row["local_identity"] as Data,
+                        origin == "local" ? ClipboardHistoryLinkedFileLocationKind.original.rawValue
+                            : ClipboardHistoryLinkedFileLocationKind.workingCopy.rawValue,
+                        descriptor.versionID.uuidString, digest, isApplication])
+            } else {
+                try database.execute(sql: """
+                    INSERT OR IGNORE INTO clipboard_sync_linked_locations
+                        (id, account_id, epoch, object_id, path, bookmark, identity, kind,
+                         base_version_id, base_digest, state)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'current')
+                    """, arguments: [UUID().uuidString, row["account_id"] as String, row["epoch"] as String,
+                        row["object_id"] as String, localPath, row["local_bookmark"] as Data,
+                        row["local_identity"] as Data,
+                        origin == "local" ? ClipboardHistoryLinkedFileLocationKind.original.rawValue
+                            : ClipboardHistoryLinkedFileLocationKind.workingCopy.rawValue,
+                        descriptor.versionID.uuidString, digest])
+            }
         }
     }
 

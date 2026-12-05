@@ -65,8 +65,12 @@ extension ClipboardHistoryModule {
             guard !activeApplicationUpdates.contains(source.id),
                   try linkedSourceIsCurrent(source, account: account, control: control) else { continue }
             if isApplication, !source.isApplication {
-                try syncWrite { try $0.execute(sql: "UPDATE clipboard_sync_linked_locations SET is_application = 1 WHERE id = ?",
-                    arguments: [source.id.uuidString]) }
+                try syncWrite { database in
+                    try database.execute(sql: "UPDATE clipboard_sync_linked_locations SET is_application = 1 WHERE id = ?",
+                        arguments: [source.id.uuidString])
+                    try Self.bumpHistoryRevision(in: database)
+                }
+                publishMutation()
             }
             if source.state == .conflict {
                 guard proof.digest == source.baseDigest, !selection.hasConflict,
