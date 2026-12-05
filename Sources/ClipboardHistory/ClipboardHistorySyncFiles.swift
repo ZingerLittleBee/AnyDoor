@@ -67,12 +67,50 @@ extension ClipboardHistoryModule {
         }
     }
 
+    private struct FileMemberSlot: Hashable {
+        let entryID: String
+        let itemIndex: Int
+        let representationIndex: Int
+    }
+
+    private static func selectAuthoritativeSyncFileRows(_ rows: [Row],
+        scope: (accountID: String?, activeEpoch: String?, hasAccountRecord: Bool)) -> [Row] {
+        var orderedSlots: [FileMemberSlot] = []
+        var seenSlots = Set<FileMemberSlot>()
+        var activeBySlot: [FileMemberSlot: Row] = [:]
+        var remoteFallbackBySlot: [FileMemberSlot: Row] = [:]
+        for row in rows {
+            let slot = FileMemberSlot(entryID: row["entry_id"], itemIndex: row["item_index"],
+                representationIndex: row["representation_index"])
+            if seenSlots.insert(slot).inserted { orderedSlots.append(slot) }
+            let accountID: String = row["account_id"]
+            let epoch: String = row["epoch"]
+            let isActive = scope.accountID == accountID && (scope.hasAccountRecord ? scope.activeEpoch == epoch : true)
+            if isActive {
+                if activeBySlot[slot] == nil { activeBySlot[slot] = row }
+            } else if (row["origin"] as String) == "remote" {
+                if let existing = remoteFallbackBySlot[slot] {
+                    let existingComplete = (existing["transfer_state"] as String?) == "complete"
+                    let candidateComplete = (row["transfer_state"] as String?) == "complete"
+                    if candidateComplete && !existingComplete {
+                        remoteFallbackBySlot[slot] = row
+                    }
+                } else {
+                    remoteFallbackBySlot[slot] = row
+                }
+            }
+        }
+        return orderedSlots.compactMap { activeBySlot[$0] ?? remoteFallbackBySlot[$0] }
+    }
+
     static func syncFileSummaryPlans(entryIDs: [String],
         in database: Database) throws -> [String: [ClipboardHistoryFileDisplayPlan<ClipboardHistorySyncFileSummary>]] {
         guard !entryIDs.isEmpty else { return [:] }
+        let scope = try syncFileAccountScope(in: database)
         let placeholders = Array(repeating: "?", count: entryIDs.count).joined(separator: ",")
-        let rows = try Row.fetchAll(database, sql: """
-            SELECT member.entry_id, member.object_id, member.account_id, member.epoch, version.descriptor,
+        let allRows = try Row.fetchAll(database, sql: """
+            SELECT member.entry_id, member.item_index, member.representation_index, member.origin,
+                   member.object_id, member.account_id, member.epoch, version.descriptor,
                    version.version_id, COALESCE(source.display_name, entry.preview_text, member.object_id) AS display_name,
                    completed.version_id AS complete_version_id,
                    completed.transfer_state, completed.local_path, completed.local_identity,
@@ -88,8 +126,9 @@ extension ClipboardHistoryModule {
             LEFT JOIN clipboard_sync_file_versions AS completed ON completed.account_id = member.account_id
               AND completed.epoch = member.epoch AND completed.object_id = member.object_id AND completed.version_id = choice.complete_version_id
             WHERE member.entry_id IN (\(placeholders)) AND \(liveSyncFileMember)
-            ORDER BY member.entry_id, member.item_index, member.representation_index
+            ORDER BY member.entry_id, member.item_index, member.representation_index, member.account_id, member.epoch, member.object_id
             """, arguments: StatementArguments(entryIDs))
+        let rows = selectAuthoritativeSyncFileRows(allRows, scope: scope)
         var result: [String: [ClipboardHistoryFileDisplayPlan<ClipboardHistorySyncFileSummary>]] = [:]
         var objects: [FileSummaryObject: FileSummaryFacts] = [:]
         var unavailable: [FileSummaryObject: ClipboardHistorySyncFileSummary] = [:]
@@ -149,9 +188,11 @@ extension ClipboardHistoryModule {
     func materializeSyncFileReferences(
         for entryID: ClipboardHistoryEntryID, in database: DatabasePool
     ) throws -> [Int: ClipboardHistoryMaterializedFileReference] {
-        let rows = try database.read { database in
-            try Row.fetchAll(database, sql: """
-                SELECT member.item_index, member.account_id, member.epoch, version.descriptor, version.transfer_state,
+        let rows = try database.read { database -> [Row] in
+            let scope = try Self.syncFileAccountScope(in: database)
+            let allRows = try Row.fetchAll(database, sql: """
+                SELECT member.entry_id, member.item_index, member.representation_index, member.origin,
+                       member.account_id, member.epoch, version.descriptor, version.transfer_state,
                        COALESCE(location.path, version.local_path) AS local_path,
                        COALESCE(location.bookmark, version.local_bookmark) AS local_bookmark,
                        COALESCE(location.identity, version.local_identity) AS local_identity
@@ -165,8 +206,9 @@ extension ClipboardHistoryModule {
                   WHERE linked.account_id = member.account_id AND linked.epoch = member.epoch AND linked.object_id = member.object_id
                   ORDER BY CASE linked.kind WHEN 'original' THEN 0 WHEN 'workingCopy' THEN 1 ELSE 2 END, linked.id LIMIT 1)
                 WHERE member.entry_id = ? AND (member.origin = 'remote' OR location.id IS NOT NULL) AND \(Self.liveSyncFileMember)
-                ORDER BY member.item_index, member.representation_index
+                ORDER BY member.item_index, member.representation_index, member.account_id, member.epoch, member.object_id
                 """, arguments: [entryID.value.uuidString.lowercased()])
+            return Self.selectAuthoritativeSyncFileRows(allRows, scope: scope)
         }
         let pendingCount = rows.count { ($0["transfer_state"] as String) != "complete" }
         guard pendingCount == 0 else { throw ClipboardHistoryModuleError.syncFilesPending(entryID, count: pendingCount) }
@@ -176,10 +218,13 @@ extension ClipboardHistoryModule {
             let descriptor = try JSONDecoder().decode(ClipboardSyncFileDescriptor.self, from: row["descriptor"])
             let linked = try database.read { try Self.usableLinkedFileReference(objectID: descriptor.objectID,
                 accountID: row["account_id"], epoch: row["epoch"], in: $0) }
+            let path: String? = linked.exists ? linked.reference?.path : row["local_path"]
             let bookmark: Data? = linked.exists ? linked.reference?.bookmark : row["local_bookmark"]
             let identity: Data? = linked.exists ? linked.reference?.identity : row["local_identity"]
-            guard let bookmark, let identity,
-                  let url = try? ClipboardSyncFileIO.resolve(bookmark: bookmark, identity: identity) else {
+            let nativeIdentity: Data? = linked.exists ? linked.reference?.nativeIdentity : nil
+            guard let url = ClipboardLinkedIdentityResolution.resolveURL(
+                path: path, bookmark: bookmark, identity: identity, nativeIdentity: nativeIdentity
+            ) else {
                 missingCount += 1
                 continue
             }
@@ -192,7 +237,7 @@ extension ClipboardHistoryModule {
     }
 
     private static func usableLinkedFileReference(objectID: UUID, accountID: String, epoch: String,
-        in database: Database) throws -> (exists: Bool, reference: (path: String, bookmark: Data, identity: Data, versionID: UUID)?) {
+        in database: Database) throws -> (exists: Bool, reference: (path: String, bookmark: Data, identity: Data, nativeIdentity: Data?, versionID: UUID)?) {
         var facts = ClipboardHistoryFileDisplayFacts()
         return try usableLinkedFileReference(linkedDisplayReferences(objectID: objectID, accountID: accountID, epoch: epoch,
             in: database), facts: &facts)
@@ -213,12 +258,12 @@ extension ClipboardHistoryModule {
     }
 
     private static func usableLinkedFileReference(_ references: [LinkedDisplayReference],
-        facts: inout ClipboardHistoryFileDisplayFacts) -> (exists: Bool, reference: (path: String, bookmark: Data, identity: Data, versionID: UUID)?) {
+        facts: inout ClipboardHistoryFileDisplayFacts) -> (exists: Bool, reference: (path: String, bookmark: Data, identity: Data, nativeIdentity: Data?, versionID: UUID)?) {
         for reference in references where reference.isSupported
             && !["unavailable", "detached", "identityUncertain"].contains(reference.state) {
             if facts.isAvailable(path: reference.path, identity: reference.identity, nativeIdentity: reference.nativeIdentity),
                let versionID = reference.versionID {
-                return (true, (reference.path, reference.bookmark, reference.identity, versionID))
+                return (true, (reference.path, reference.bookmark, reference.identity, reference.nativeIdentity, versionID))
             }
         }
         return (!references.isEmpty, nil)

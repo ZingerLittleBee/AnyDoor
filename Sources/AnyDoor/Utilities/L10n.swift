@@ -258,6 +258,7 @@ enum L10n {
         case clipboardToastSearchRebuildFailed =
             "clipboard.toast.searchRebuildFailed"
         case clipboardToastSourceIgnored = "clipboard.toast.sourceIgnored"
+        case clipboardToastTagUpdateFailed = "clipboard.toast.tagUpdateFailed"
         case clipboardToastUnavailableCount = "clipboard.toast.unavailableCount"
         case clipboardRestoreFile = "clipboard.restore.file"
         case clipboardRestoreFiles = "clipboard.restore.files"

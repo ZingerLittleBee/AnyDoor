@@ -113,7 +113,7 @@ struct ClipboardHistoryPresentationOperations: Sendable {
         applicationUpdatePlan = { try await module.applicationUpdatePlan($0) }
         requestApplicationUpdateDownload = { try await module.requestApplicationUpdateDownload($0) }
         applyApplicationUpdate = { try await module.applyApplicationUpdate($0) }
-        retrySyncFileTransfer = { await module.retrySync() }
+        retrySyncFileTransfer = { await module.retrySync(waitForSync: false) }
         exportFiles = { entryID, destinations in
             try await module.exportFiles(entryID, to: destinations)
         }
@@ -693,8 +693,10 @@ final class ClipboardHistoryPresentationModel {
             guard generation == applicationUpdateGeneration else { return }
             await loadApplicationUpdate(generation: generation)
             guard generation == applicationUpdateGeneration else { return }
-            applicationUpdateNotice = (error as? ClipboardHistoryApplicationUpdateError) == .stalePlan
-                || (error as? ClipboardHistoryModuleError) == .operationUnavailable ? .changed : .downloadFailed
+            if applicationUpdatePlan != nil {
+                applicationUpdateNotice = (error as? ClipboardHistoryApplicationUpdateError) == .stalePlan
+                    || (error as? ClipboardHistoryModuleError) == .operationUnavailable ? .changed : .downloadFailed
+            }
         }
         isPerformingApplicationUpdateAction = false
     }
@@ -715,14 +717,16 @@ final class ClipboardHistoryPresentationModel {
             guard generation == applicationUpdateGeneration else { return }
             await loadApplicationUpdate(generation: generation)
             guard generation == applicationUpdateGeneration else { return }
-            switch error as? ClipboardHistoryApplicationUpdateError {
-            case .stalePlan: applicationUpdateNotice = .changed
-            case .running: applicationUpdateNotice = .blocked(.running)
-            case .identityUncertain: applicationUpdateNotice = .blocked(.identityUncertain)
-            case .localChanges: applicationUpdateNotice = .blocked(.localChanges)
-            case nil where (error as? ClipboardHistoryModuleError) == .operationUnavailable:
-                applicationUpdateNotice = .changed
-            default: applicationUpdateNotice = .applyFailed
+            if applicationUpdatePlan != nil {
+                switch error as? ClipboardHistoryApplicationUpdateError {
+                case .stalePlan: applicationUpdateNotice = .changed
+                case .running: applicationUpdateNotice = .blocked(.running)
+                case .identityUncertain: applicationUpdateNotice = .blocked(.identityUncertain)
+                case .localChanges: applicationUpdateNotice = .blocked(.localChanges)
+                case nil where (error as? ClipboardHistoryModuleError) == .operationUnavailable:
+                    applicationUpdateNotice = .changed
+                default: applicationUpdateNotice = .applyFailed
+                }
             }
         }
         guard generation == applicationUpdateGeneration else { return }
@@ -773,7 +777,9 @@ final class ClipboardHistoryPresentationModel {
             guard fileConflictGeneration == generation else { return }
             await loadFileConflict(generation: generation)
             guard fileConflictGeneration == generation else { return }
-            fileConflictNotice = (error as? ClipboardHistoryFileConflictError) == .stalePlan ? .changed : .resolutionFailed
+            if fileConflictPlan != nil {
+                fileConflictNotice = (error as? ClipboardHistoryFileConflictError) == .stalePlan ? .changed : .resolutionFailed
+            }
         }
         isPerformingFileConflictAction = false
     }
@@ -797,7 +803,9 @@ final class ClipboardHistoryPresentationModel {
             guard fileConflictGeneration == generation else { return }
             await loadFileConflict(generation: generation)
             guard fileConflictGeneration == generation else { return }
-            fileConflictNotice = (error as? ClipboardHistoryFileConflictError) == .stalePlan ? .changed : .downloadFailed
+            if fileConflictPlan != nil {
+                fileConflictNotice = (error as? ClipboardHistoryFileConflictError) == .stalePlan ? .changed : .downloadFailed
+            }
         }
         isPerformingFileConflictAction = false
     }

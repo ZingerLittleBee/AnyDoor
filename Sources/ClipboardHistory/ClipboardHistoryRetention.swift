@@ -128,6 +128,11 @@ extension ClipboardHistoryModule {
                             """,
                         arguments: [storedEntryID, definition.id]
                     )
+                    try authorizeAssignedSyncTags(
+                        [definition.id],
+                        forEntryID: storedEntryID,
+                        in: database
+                    )
                     _ = try recomputeProtection(
                         for: storedEntryID,
                         in: database
@@ -867,13 +872,11 @@ extension ClipboardHistoryModule {
                     )
                 }
                 try recordSyncWithdrawals(in: database)
-                if let accountID = try syncSettings(in: database).accountID {
-                    let selected = Set(try selectedSyncTags(accountID: accountID, in: database).map(\.id))
-                    for tagID in tagIDs.subtracting(currentTagIDs).intersection(selected) {
-                        try authorizeSyncRejoin(tagID: tagID, revision: nextSyncTagRevision(in: database),
-                            localEntryID: storedID, in: database)
-                    }
-                }
+                try authorizeAssignedSyncTags(
+                    tagIDs.subtracting(currentTagIDs),
+                    forEntryID: storedID,
+                    in: database
+                )
                 let isProtected = try recomputeProtection(
                     for: storedID,
                     in: database
@@ -890,6 +893,40 @@ extension ClipboardHistoryModule {
                 return try Self.entryMutationResult(from: requiredEntryRow(storedID, in: database),
                     in: database, didMutate: true)
             }
+        }
+    }
+
+    private func authorizeAssignedSyncTags(
+        _ addedTagIDs: Set<String>,
+        forEntryID storedEntryID: String,
+        in database: Database
+    ) throws {
+        guard !addedTagIDs.isEmpty,
+              let accountID = try syncSettings(in: database).accountID else { return }
+        let selected = Set(try selectedSyncTags(accountID: accountID, in: database).map(\.id))
+        let matched = addedTagIDs.intersection(selected)
+        guard !matched.isEmpty else { return }
+        try database.execute(
+            sql: """
+                DELETE FROM clipboard_sync_reset_exclusions
+                WHERE account_id = ? AND local_entry_id = ?
+                """,
+            arguments: [accountID, storedEntryID]
+        )
+        try database.execute(
+            sql: """
+                DELETE FROM clipboard_sync_tag_blocked_entries
+                WHERE account_id = ? AND local_entry_id = ?
+                """,
+            arguments: [accountID, storedEntryID]
+        )
+        for tagID in matched.sorted() {
+            try authorizeSyncRejoin(
+                tagID: tagID,
+                revision: nextSyncTagRevision(in: database),
+                localEntryID: storedEntryID,
+                in: database
+            )
         }
     }
 

@@ -34,8 +34,10 @@ extension ClipboardHistoryModule {
         guard try currentSyncAccountID() == confirmation.account.identifier else { throw ClipboardSyncServiceError.accountChanged }
         let generation = await stopSyncTasks()
         guard generation == syncGeneration else { return }
+        var completed = false
+        defer { if !completed { restoreSyncSuspensionIfNeeded(generation: generation) } }
         _ = try await writableDatabase()
-        guard generation == syncGeneration else { return }
+        guard generation == syncGeneration else { completed = true; return }
         guard try currentSyncAccountID() == confirmation.account.identifier else { throw ClipboardSyncServiceError.accountChanged }
         let existing = try currentCloudReset()
         let journal: ClipboardSyncResetJournal
@@ -50,6 +52,7 @@ extension ClipboardHistoryModule {
             try database.execute(sql: "UPDATE clipboard_sync_reset SET activation_authorized = 0 WHERE id = 1")
             try saveCloudReset(journal, in: database)
         }
+        completed = true
         syncSuspended = false
         publishSyncStatus()
         await retrySync()

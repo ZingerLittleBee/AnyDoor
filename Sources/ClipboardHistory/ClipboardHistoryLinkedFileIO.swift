@@ -54,7 +54,7 @@ enum ClipboardLinkedFileIO {
         let url = destination.deletingLastPathComponent().appendingPathComponent(
             destination.lastPathComponent + " (AnyDoor update " + UUID().uuidString + ")")
         var keep = false
-        defer { if !keep { try? FileManager.default.removeItem(at: url) } }
+        defer { if !keep { removeTemporaryReplacement(at: url) } }
         if version.descriptor.bodyFormat == .treeSegmentsV1 {
             try FileManager.default.copyItem(at: version.url, to: url)
             let proof = try inspect(url)
@@ -94,6 +94,31 @@ enum ClipboardLinkedFileIO {
         }
         keep = true
         return proof
+    }
+
+    static func removeTemporaryReplacement(at url: URL) {
+        var status = stat()
+        guard lstat(url.path, &status) == 0 else { return }
+        if status.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) {
+            if status.st_mode & mode_t(S_IWUSR | S_IXUSR) != mode_t(S_IWUSR | S_IXUSR) {
+                _ = chmod(url.path, (status.st_mode & mode_t(0o7777)) | mode_t(S_IWUSR | S_IXUSR))
+            }
+            if let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil) {
+                for case let child as URL in enumerator {
+                    var childStatus = stat()
+                    guard lstat(child.path, &childStatus) == 0 else { continue }
+                    if childStatus.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK) {
+                        enumerator.skipDescendants()
+                        continue
+                    }
+                    if childStatus.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
+                       childStatus.st_mode & mode_t(S_IWUSR | S_IXUSR) != mode_t(S_IWUSR | S_IXUSR) {
+                        _ = chmod(child.path, (childStatus.st_mode & mode_t(0o7777)) | mode_t(S_IWUSR | S_IXUSR))
+                    }
+                }
+            }
+        }
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// Exchange names atomically so the previous bytes survive until checked.

@@ -41,11 +41,27 @@ extension ClipboardHistoryModule {
             """, arguments: [tagID, accountID]) ?? false
     }
 
+    static func activeSyncScope(in database: Database) throws -> (accountID: String, epoch: String)? {
+        guard let accountID = try String.fetchOne(database, sql: "SELECT account_id FROM clipboard_sync_settings WHERE id = 1"),
+              let epoch = try activeSyncEpoch(accountID: accountID, in: database) else { return nil }
+        return (accountID, epoch)
+    }
+
+    static func activeSyncEpoch(accountID: String, in database: Database) throws -> String? {
+        guard let data = try Data.fetchOne(database, sql: "SELECT state FROM clipboard_sync_accounts WHERE id = ?", arguments: [accountID]) else {
+            return nil
+        }
+        let state = try JSONDecoder().decode(ClipboardSyncAccountState.self, from: data)
+        guard let control = state.control, control.phase == "active" else { return nil }
+        return control.epoch.uuidString
+    }
+
     private func syncTagWithdrawalCount(_ tagID: String, accountID: String, in database: Database) throws -> Int {
-        try Int.fetchOne(database, SQLRequest<Int>(literal: """
+        guard let epoch = try Self.activeSyncEpoch(accountID: accountID, in: database) else { return 0 }
+        return try Int.fetchOne(database, SQLRequest<Int>(literal: """
             SELECT COUNT(*) FROM clipboard_entries AS entry
             WHERE (\(Self.syncEntryPublicationAuthority(accountID: accountID)))
-              AND EXISTS (SELECT 1 FROM clipboard_sync_entries WHERE local_entry_id = entry.id AND account_id = \(accountID))
+              AND EXISTS (SELECT 1 FROM clipboard_sync_entries WHERE local_entry_id = entry.id AND account_id = \(accountID) AND epoch = \(epoch))
               AND EXISTS (SELECT 1 FROM clipboard_entry_tags WHERE entry_id = entry.id AND tag_id = \(tagID))
               AND NOT EXISTS (SELECT 1 FROM clipboard_entry_tags AS other
                 JOIN clipboard_sync_tags AS selected ON selected.tag_id = other.tag_id
@@ -55,16 +71,17 @@ extension ClipboardHistoryModule {
     }
 
     func syncWithdrawnCount(tagID: String? = nil, accountID: String, in database: Database) throws -> Int {
-        try Int.fetchOne(database, sql: """
+        guard let epoch = try Self.activeSyncEpoch(accountID: accountID, in: database) else { return 0 }
+        return try Int.fetchOne(database, sql: """
             SELECT COUNT(DISTINCT entry.id) FROM clipboard_entries AS entry
             JOIN clipboard_sync_entries AS shared ON shared.local_entry_id = entry.id
             JOIN clipboard_sync_withdrawals AS withdrawal ON withdrawal.account_id = shared.account_id
                 AND withdrawal.epoch = shared.epoch AND withdrawal.shared_id = shared.shared_id
-            WHERE shared.account_id = ? AND withdrawal.withdrawn = 1
+            WHERE shared.account_id = ? AND shared.epoch = ? AND withdrawal.withdrawn = 1
               AND (? IS NULL OR EXISTS (SELECT 1 FROM clipboard_entry_tags WHERE entry_id = entry.id AND tag_id = ?))
               AND NOT EXISTS (SELECT 1 FROM clipboard_sync_deletions AS deleted WHERE deleted.account_id = shared.account_id
                   AND deleted.epoch = shared.epoch AND deleted.shared_id = shared.shared_id)
-            """, arguments: [accountID, tagID, tagID]) ?? 0
+            """, arguments: [accountID, epoch, tagID, tagID]) ?? 0
     }
 
     /// Publication authority for the fixed `entry` SQL alias. Values remain
@@ -75,11 +92,24 @@ extension ClipboardHistoryModule {
         AND (\(includingWithdrawn) OR NOT EXISTS (SELECT 1 FROM clipboard_sync_entries AS shared
             JOIN clipboard_sync_withdrawals AS withdrawal ON withdrawal.account_id = shared.account_id
                 AND withdrawal.epoch = shared.epoch AND withdrawal.shared_id = shared.shared_id
-            WHERE shared.local_entry_id = entry.id AND shared.account_id = \(accountID) AND withdrawal.withdrawn = 1))
+            WHERE shared.local_entry_id = entry.id AND shared.account_id = \(accountID)
+              AND shared.epoch = (
+                SELECT json_extract(CAST(account.state AS TEXT), '$.control.epoch')
+                FROM clipboard_sync_accounts AS account
+                WHERE account.id = \(accountID)
+                  AND json_extract(CAST(account.state AS TEXT), '$.control.phase') = 'active'
+              )
+              AND withdrawal.withdrawn = 1))
         AND NOT EXISTS (SELECT 1 FROM clipboard_sync_entries AS shared
             JOIN clipboard_sync_deletions AS deleted ON deleted.account_id = shared.account_id
                 AND deleted.epoch = shared.epoch AND deleted.shared_id = shared.shared_id
-            WHERE shared.local_entry_id = entry.id AND shared.account_id = \(accountID))
+            WHERE shared.local_entry_id = entry.id AND shared.account_id = \(accountID)
+              AND shared.epoch = (
+                SELECT json_extract(CAST(account.state AS TEXT), '$.control.epoch')
+                FROM clipboard_sync_accounts AS account
+                WHERE account.id = \(accountID)
+                  AND json_extract(CAST(account.state AS TEXT), '$.control.phase') = 'active'
+              ))
         AND NOT EXISTS (SELECT 1 FROM clipboard_sync_reset_exclusions AS retired
                     WHERE retired.account_id = \(accountID) AND retired.local_entry_id = entry.id)
         AND NOT EXISTS (SELECT 1 FROM clipboard_sync_tag_blocked_entries AS blocked

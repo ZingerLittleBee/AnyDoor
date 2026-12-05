@@ -4615,6 +4615,23 @@
         }
       }
     },
+    "clipboard.toast.tagUpdateFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not update tag"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法更新标签"
+          }
+        }
+      }
+    },
     "clipboard.toast.unavailableCount": {
       "extractionState": "manual",
       "localizations": {

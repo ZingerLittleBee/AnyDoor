@@ -49,9 +49,13 @@ final class ClipboardSyncSettingsModel {
     }
 
     func setEnabled(_ enabled: Bool) async {
-        // Stopping must remain available while an account request or transfer
-        // is suspended. The module cancels that work before persisting Off.
         guard !enabled || !isPerformingAction else { return }
+        if !enabled {
+            resetConfirmation = nil
+            mergePreview = nil
+            missingCollectionConfirmation = nil
+            replacedCollectionConfirmation = nil
+        }
         await performAction {
             try await module.setSyncEnabled(enabled, waitForSync: false)
         }
@@ -69,8 +73,10 @@ final class ClipboardSyncSettingsModel {
     func prepareMerge(sourceID: String, targetID: String) async {
         guard canSelectTag else { return }
         mergePreview = nil
-        await performAction {
-            mergePreview = try await module.prepareSyncTagMerge(sourceID: sourceID, targetID: targetID)
+        await performAction({
+            try await module.prepareSyncTagMerge(sourceID: sourceID, targetID: targetID)
+        }) { preview in
+            mergePreview = preview
         }
     }
     func confirmMerge(_ confirmedPreview: ClipboardHistorySyncTagMergePreview? = nil) async {
@@ -112,7 +118,12 @@ final class ClipboardSyncSettingsModel {
 
     func prepareReset() async {
         guard !isPerformingAction else { return }
-        await performAction { resetConfirmation = try await module.prepareCloudReset() }
+        resetConfirmation = nil
+        await performAction({
+            try await module.prepareCloudReset()
+        }) { confirmation in
+            resetConfirmation = confirmation
+        }
     }
 
     func cancelResetConfirmation() { resetConfirmation = nil }
@@ -121,8 +132,10 @@ final class ClipboardSyncSettingsModel {
         guard !isPerformingAction, status.canRecoverMissingCloudCollection else { return }
         missingCollectionConfirmation = nil
         didRecoverMissingCollection = false
-        await performAction {
-            missingCollectionConfirmation = try await module.prepareMissingCloudCollectionRecovery()
+        await performAction({
+            try await module.prepareMissingCloudCollectionRecovery()
+        }) { confirmation in
+            missingCollectionConfirmation = confirmation
         }
     }
 
@@ -132,8 +145,9 @@ final class ClipboardSyncSettingsModel {
         guard !isPerformingAction else { return }
         missingCollectionConfirmation = nil
         didRecoverMissingCollection = false
-        await performAction {
+        await performAction({
             try await module.recoverMissingCloudCollection(confirmation)
+        }) { _ in
             didRecoverMissingCollection = true
         }
     }
@@ -142,8 +156,10 @@ final class ClipboardSyncSettingsModel {
         guard !isPerformingAction, status.canRecoverReplacedCloudCollection else { return }
         replacedCollectionConfirmation = nil
         didRecoverReplacedCollection = false
-        await performAction {
-            replacedCollectionConfirmation = try await module.prepareReplacedCloudCollectionRecovery()
+        await performAction({
+            try await module.prepareReplacedCloudCollectionRecovery()
+        }) { confirmation in
+            replacedCollectionConfirmation = confirmation
         }
     }
 
@@ -153,8 +169,9 @@ final class ClipboardSyncSettingsModel {
         guard !isPerformingAction else { return }
         replacedCollectionConfirmation = nil
         didRecoverReplacedCollection = false
-        await performAction {
+        await performAction({
             try await module.recoverReplacedCloudCollection(confirmation)
+        }) { _ in
             didRecoverReplacedCollection = true
         }
     }
@@ -165,7 +182,7 @@ final class ClipboardSyncSettingsModel {
         await performAction { try await module.clearCloudDataAndStopSync(confirmation) }
     }
 
-    func refresh() async {
+    func refresh(clearingOperationFailure: Bool = false) async {
         refreshGeneration += 1
         let generation = refreshGeneration
         let currentStatus = await module.syncStatus()
@@ -184,7 +201,9 @@ final class ClipboardSyncSettingsModel {
             tags = currentTags
             preservedEdits = currentPreservedEdits
             workingOutputRecoveries = currentWorkingOutputRecoveries
-            operationFailed = false
+            if clearingOperationFailure {
+                operationFailed = false
+            }
         } catch {
             guard generation == refreshGeneration, !Task.isCancelled else {
                 return
@@ -206,6 +225,13 @@ final class ClipboardSyncSettingsModel {
     }
 
     private func performAction(_ action: () async throws -> Void) async {
+        await performAction(action) { _ in }
+    }
+
+    private func performAction<Result>(
+        _ action: () async throws -> Result,
+        commit: (Result) -> Void
+    ) async {
         actionGeneration += 1
         let generation = actionGeneration
         isPerformingAction = true
@@ -214,12 +240,13 @@ final class ClipboardSyncSettingsModel {
             if generation == actionGeneration { isPerformingAction = false }
         }
         do {
-            try await action()
+            let result = try await action()
             guard generation == actionGeneration else { return }
-            await refresh()
+            commit(result)
+            await refresh(clearingOperationFailure: true)
         } catch {
             guard generation == actionGeneration else { return }
-            await refresh()
+            await refresh(clearingOperationFailure: false)
             if generation == actionGeneration { operationFailed = true }
         }
     }

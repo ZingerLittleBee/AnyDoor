@@ -87,6 +87,17 @@ final class ClipboardSyncHostAcceptanceTests: XCTestCase {
 
         XCTAssertEqual(chmod(source.path, 0o600), 0)
         await presentation.transferSyncFile(unavailable, entryID: captured.entryID)
+        var uploaded = false
+        for _ in 0..<1_000 {
+            let entry = try await fixture.sender.page(.init()).entries.first { $0.id == captured.entryID }
+            let status = await fixture.sender.syncStatus()
+            uploaded = status.phase == .upToDate && entry?.syncFiles.contains {
+                $0.id == unavailable.id && $0.versionID != unavailable.versionID && $0.state == .complete && !$0.uploadPending
+            } == true
+            if uploaded { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(uploaded, "Retried upload must complete without another sync command")
         await fixture.receiver.retrySync()
 
         XCTAssertNil(presentation.actionFailure)

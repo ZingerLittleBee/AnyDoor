@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GRDB
 import UniformTypeIdentifiers
@@ -157,10 +158,9 @@ extension ClipboardHistoryModule {
                             }
                             return verified
                         }.value
+                    } catch is CancellationError {
+                        throw CancellationError()
                     } catch {
-                        // The visible artifact may now be the user's independent
-                        // moved/edited file. Recover only the recorded bytes,
-                        // into a new location, without touching that artifact.
                         let replacement = destination.deletingLastPathComponent()
                             .appendingPathComponent("Recovery " + UUID().uuidString, isDirectory: true)
                             .appendingPathComponent(destination.lastPathComponent)
@@ -170,20 +170,26 @@ extension ClipboardHistoryModule {
                 } else {
                     proof = try await preparePreservedSyncFile(source, destination: destination)
                 }
-                if let proof {
-                    let artifact = ClipboardSyncPreservedFileArtifact(url: proof.url, identity: proof.identity,
-                        digest: proof.digest, byteCount: proof.byteCount)
-                    try await waitForWriteTurn()
-                    guard storeEpoch == epoch else { throw ClipboardHistoryModuleError.operationUnavailable }
-                    try syncWrite { database in
-                        try database.execute(sql: "UPDATE clipboard_sync_file_preservations SET artifact = ? WHERE id = ? AND completed = 0",
-                            arguments: [try JSONEncoder().encode(artifact), id])
-                    }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as DatabaseError {
+                throw error
+            } catch {
+                guard storeEpoch == epoch else { throw ClipboardHistoryModuleError.operationUnavailable }
+                continue
+            }
+            if let proof {
+                let artifact = ClipboardSyncPreservedFileArtifact(url: proof.url, identity: proof.identity,
+                    digest: proof.digest, byteCount: proof.byteCount)
+                try await waitForWriteTurn()
+                guard storeEpoch == epoch else { throw ClipboardHistoryModuleError.operationUnavailable }
+                try syncWrite { database in
+                    try database.execute(sql: "UPDATE clipboard_sync_file_preservations SET artifact = ? WHERE id = ? AND completed = 0",
+                        arguments: [try JSONEncoder().encode(artifact), id])
                 }
             }
-            catch { continue } // Inaccessible or changing saved work stays durable and retryable.
             try faultInjector.check(.syncFilePreservationAfterCopy)
-            let resourceType = try proof?.url.resourceValues(forKeys: [.contentTypeKey]).contentType?.identifier
+            let resourceType = proof.flatMap { try? $0.url.resourceValues(forKeys: [.contentTypeKey]).contentType?.identifier }
             try await waitForWriteTurn()
             guard storeEpoch == epoch else { throw ClipboardHistoryModuleError.operationUnavailable }
             try syncWrite { database in
@@ -279,21 +285,43 @@ extension ClipboardHistoryModule {
 
 extension ClipboardLinkedFileIO {
     static func preserveIndependent(_ source: ClipboardLinkedFileProof, at destination: URL) throws -> ClipboardLinkedFileProof {
-        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if FileManager.default.fileExists(atPath: destination.path) {
-            let existing = try inspect(destination)
-            if existing.digest == source.digest, existing.byteCount == source.byteCount { return existing }
-            // A crash before recording the verified output, or a later user
-            // edit of that visible output, must not cause an overwrite or a
-            // permanently stuck retry. Keep it and publish a fresh copy.
-            return try preserveIndependent(source, at: destination.deletingLastPathComponent()
+        let parent = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        var existingStatus = stat()
+        if lstat(destination.path, &existingStatus) == 0 {
+            if let existing = try? inspect(destination),
+               existing.digest == source.digest, existing.byteCount == source.byteCount {
+                return existing
+            }
+            return try preserveIndependent(source, at: parent
                 .appendingPathComponent(destination.lastPathComponent + " (Recovered " + UUID().uuidString + ")"))
         }
-        try FileManager.default.copyItem(at: source.url, to: destination)
-        let copy = try inspect(destination)
+        guard errno == ENOENT else { throw ClipboardHistoryStorageError.fileOperationFailed(errno) }
+        let temporary = parent.appendingPathComponent(".\(destination.lastPathComponent).preserving-\(UUID().uuidString)")
+        var published = false
+        defer { if !published { removeTemporaryReplacement(at: temporary) } }
+        try FileManager.default.copyItem(at: source.url, to: temporary)
+        let copy = try inspect(temporary)
         guard source.stamp.matches(source.url), copy.digest == source.digest, copy.byteCount == source.byteCount else {
             throw ClipboardHistoryModuleError.operationUnavailable
         }
-        return copy
+        if renamex_np(temporary.path, destination.path, UInt32(RENAME_EXCL)) != 0 {
+            let failure = errno
+            if failure == EEXIST {
+                return try preserveIndependent(source, at: parent
+                    .appendingPathComponent(destination.lastPathComponent + " (Recovered " + UUID().uuidString + ")"))
+            }
+            if failure == ENOTSUP {
+                try FileManager.default.moveItem(at: temporary, to: destination)
+            } else {
+                throw ClipboardHistoryStorageError.fileOperationFailed(failure)
+            }
+        }
+        published = true
+        let finalProof = try inspect(destination, expectedIdentity: copy.identity)
+        guard finalProof.digest == source.digest, finalProof.byteCount == source.byteCount else {
+            throw ClipboardHistoryModuleError.operationUnavailable
+        }
+        return finalProof
     }
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GRDB
 
@@ -75,9 +76,10 @@ extension ClipboardHistoryModule {
         let generation = syncGeneration
         let base = try linkedRead { try Self.linkedObjectBase(request, in: $0) }
         let inspection = Task.detached(priority: .userInitiated) {
-            try ClipboardLinkedFileIO.inspect(request.url)
+            let proof = try ClipboardLinkedFileIO.inspect(request.url)
+            return (proof, ClipboardApplicationPackage.requiresExplicitUpdate(proof.url))
         }
-        let proof = try await withTaskCancellationHandler {
+        let (proof, isApplication) = try await withTaskCancellationHandler {
             try await inspection.value
         } onCancel: { inspection.cancel() }
         try Task.checkCancellation()
@@ -107,14 +109,21 @@ extension ClipboardHistoryModule {
             try database.execute(sql: """
                 INSERT INTO clipboard_sync_linked_locations
                     (id, account_id, epoch, object_id, path, bookmark, identity, kind,
-                     base_version_id, base_digest, state, observed_digest, native_identity)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'associated', ?, ?, ?, ?, ?)
+                     base_version_id, base_digest, state, observed_digest, native_identity, is_application)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'associated', ?, ?, ?, ?, ?, ?)
                 """, arguments: [id.uuidString, base.accountID, base.epoch, request.objectID.uuidString,
                     proof.url.path, proof.bookmark, proof.identity, base.descriptor.versionID.uuidString,
-                    base.descriptor.contentDigest, state.rawValue, proof.digest, try proof.nativeIdentity?.encoded()])
+                    base.descriptor.contentDigest, state.rawValue, proof.digest, try proof.nativeIdentity?.encoded(), isApplication])
             try Self.bumpHistoryRevision(in: database)
+            let applicationUpdateVersionID: UUID? = isApplication ? try String.fetchOne(database, sql: """
+                SELECT current_version_id FROM clipboard_sync_file_selections
+                WHERE account_id = ? AND epoch = ? AND object_id = ?
+                """, arguments: [base.accountID, base.epoch, request.objectID.uuidString])
+                .flatMap(UUID.init(uuidString:))
+                .flatMap { $0 == base.descriptor.versionID ? nil : $0 } : nil
             return ClipboardHistoryLinkedFileLocation(id: id, objectID: request.objectID,
-                baseVersionID: base.descriptor.versionID, url: proof.url, kind: .associated, state: state)
+                baseVersionID: base.descriptor.versionID, url: proof.url, kind: .associated, state: state,
+                applicationUpdateVersionID: applicationUpdateVersionID)
         }
         publishMutation()
         if !syncSuspended { await retrySync() }
@@ -134,9 +143,32 @@ extension ClipboardHistoryModule {
         return try linkedFileLocationPlans(entryIDs: [entryID], in: database)[entryID]?.map { $0.resolve(&facts) } ?? []
     }
 
+    static func syncFileAccountScope(in database: Database) throws -> (accountID: String?, activeEpoch: String?, hasAccountRecord: Bool) {
+        guard let accountID = try String.fetchOne(database, sql: "SELECT account_id FROM clipboard_sync_settings WHERE id = 1") else {
+            return (nil, nil, false)
+        }
+        guard let encoded = try Data.fetchOne(database, sql: "SELECT state FROM clipboard_sync_accounts WHERE id = ?", arguments: [accountID]) else {
+            return (accountID, nil, false)
+        }
+        let state = try JSONDecoder().decode(ClipboardSyncAccountState.self, from: encoded)
+        let activeEpoch = state.control.flatMap { $0.phase == "active" ? $0.epoch.uuidString : nil }
+        return (accountID, activeEpoch, true)
+    }
+
     static func linkedFileLocationPlans(entryIDs: [String],
         in database: Database) throws -> [String: [ClipboardHistoryFileDisplayPlan<ClipboardHistoryLinkedFileLocation>]] {
         guard !entryIDs.isEmpty else { return [:] }
+        let scope = try syncFileAccountScope(in: database)
+        guard let accountID = scope.accountID else { return [:] }
+        let epochFilter: String
+        var arguments = entryIDs + [accountID]
+        if scope.hasAccountRecord {
+            guard let epoch = scope.activeEpoch else { return [:] }
+            epochFilter = " AND location.epoch = ?"
+            arguments.append(epoch)
+        } else {
+            epochFilter = ""
+        }
         let placeholders = Array(repeating: "?", count: entryIDs.count).joined(separator: ",")
         let rows = try Row.fetchAll(database, sql: """
                 SELECT DISTINCT member.entry_id, location.*, choice.current_version_id AS application_update_version
@@ -147,9 +179,9 @@ extension ClipboardHistoryModule {
                 LEFT JOIN clipboard_sync_file_selections AS choice ON choice.account_id = location.account_id
                   AND choice.epoch = location.epoch AND choice.object_id = location.object_id
                 WHERE member.entry_id IN (\(placeholders)) AND \(Self.liveSyncFileMember)
-                  AND location.account_id = (SELECT account_id FROM clipboard_sync_settings WHERE id = 1)
+                  AND location.account_id = ?\(epochFilter)
                 ORDER BY member.entry_id, location.kind, location.path, location.id
-                """, arguments: StatementArguments(entryIDs))
+                """, arguments: StatementArguments(arguments))
         var result: [String: [ClipboardHistoryFileDisplayPlan<ClipboardHistoryLinkedFileLocation>]] = [:]
         var locations: [String: ClipboardHistoryFileDisplayPlan<ClipboardHistoryLinkedFileLocation>] = [:]
         for row in rows {
@@ -203,21 +235,43 @@ extension ClipboardHistoryModule {
                 WHERE location.account_id = member.account_id AND location.epoch = member.epoch
                   AND location.object_id = member.object_id AND location.kind IN ('original', 'workingCopy'))
             """)
+        let hasApplicationColumn = try database.columns(in: "clipboard_sync_linked_locations")
+            .contains { $0.name == "is_application" }
         for row in rows {
             let descriptor = try JSONDecoder().decode(ClipboardSyncFileDescriptor.self, from: row["descriptor"])
             guard let digest = descriptor.contentDigest else { continue }
             let origin: String = row["origin"]
-            try database.execute(sql: """
-                INSERT OR IGNORE INTO clipboard_sync_linked_locations
-                    (id, account_id, epoch, object_id, path, bookmark, identity, kind,
-                     base_version_id, base_digest, state)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'current')
-                """, arguments: [UUID().uuidString, row["account_id"] as String, row["epoch"] as String,
-                    row["object_id"] as String, row["local_path"] as String, row["local_bookmark"] as Data,
-                    row["local_identity"] as Data,
-                    origin == "local" ? ClipboardHistoryLinkedFileLocationKind.original.rawValue
-                        : ClipboardHistoryLinkedFileLocationKind.workingCopy.rawValue,
-                    descriptor.versionID.uuidString, digest])
+            let localPath: String = row["local_path"]
+            if hasApplicationColumn {
+                let localURL = URL(fileURLWithPath: localPath)
+                var status = stat()
+                let isApplication = lstat(localURL.path, &status) == 0
+                    ? ClipboardApplicationPackage.requiresExplicitUpdate(localURL)
+                    : localURL.pathExtension.lowercased() == "app"
+                try database.execute(sql: """
+                    INSERT OR IGNORE INTO clipboard_sync_linked_locations
+                        (id, account_id, epoch, object_id, path, bookmark, identity, kind,
+                         base_version_id, base_digest, state, is_application)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'current', ?)
+                    """, arguments: [UUID().uuidString, row["account_id"] as String, row["epoch"] as String,
+                        row["object_id"] as String, localPath, row["local_bookmark"] as Data,
+                        row["local_identity"] as Data,
+                        origin == "local" ? ClipboardHistoryLinkedFileLocationKind.original.rawValue
+                            : ClipboardHistoryLinkedFileLocationKind.workingCopy.rawValue,
+                        descriptor.versionID.uuidString, digest, isApplication])
+            } else {
+                try database.execute(sql: """
+                    INSERT OR IGNORE INTO clipboard_sync_linked_locations
+                        (id, account_id, epoch, object_id, path, bookmark, identity, kind,
+                         base_version_id, base_digest, state)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'current')
+                    """, arguments: [UUID().uuidString, row["account_id"] as String, row["epoch"] as String,
+                        row["object_id"] as String, localPath, row["local_bookmark"] as Data,
+                        row["local_identity"] as Data,
+                        origin == "local" ? ClipboardHistoryLinkedFileLocationKind.original.rawValue
+                            : ClipboardHistoryLinkedFileLocationKind.workingCopy.rawValue,
+                        descriptor.versionID.uuidString, digest])
+            }
         }
     }
 
@@ -262,7 +316,8 @@ extension ClipboardHistoryModule {
     private static func linkedObjectBase(
         _ request: ClipboardHistoryFileLocationAssociation, in database: Database
     ) throws -> (accountID: String, epoch: String, descriptor: ClipboardSyncFileDescriptor) {
-        guard let accountID = try String.fetchOne(database, sql: "SELECT account_id FROM clipboard_sync_settings WHERE id = 1"),
+        let scope = try syncFileAccountScope(in: database)
+        guard let accountID = scope.accountID, let epoch = scope.activeEpoch,
               let row = try Row.fetchOne(database, SQLRequest<Row>(literal: """
                 SELECT member.epoch, version.descriptor FROM clipboard_sync_file_members AS member
                 JOIN clipboard_entries AS entry ON entry.id = member.entry_id
@@ -271,7 +326,8 @@ extension ClipboardHistoryModule {
                   AND version.epoch = member.epoch AND version.object_id = member.object_id
                   AND version.version_id = choice.complete_version_id
                 WHERE member.entry_id = \(request.entryID.value.uuidString.lowercased())
-                  AND member.object_id = \(request.objectID.uuidString) AND member.account_id = \(accountID)
+                  AND member.object_id = \(request.objectID.uuidString)
+                  AND member.account_id = \(accountID) AND member.epoch = \(epoch)
                   AND version.transfer_state = 'complete' AND \(SQL(sql: liveSyncFileMember))
                   AND (\(syncEntryPublicationAuthority(accountID: accountID)))
                 """)) else { throw ClipboardHistoryModuleError.operationUnavailable }

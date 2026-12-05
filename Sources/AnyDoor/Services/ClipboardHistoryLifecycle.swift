@@ -439,12 +439,14 @@ final class ClipboardHistoryLifecycle {
                 case .ready:
                     guard probe() == false else { continue }
                     state = .paused(.keychainLocked)
+                    await operations.suspendSync()
                     _ = await operations.setMonitoring(
                         .stop,
                         ClipboardPreferences.monitoringConfiguration(
                             from: defaults
                         )
                     )
+                    guard !Task.isCancelled else { return }
                     updateKeychainUnlockWatch()
                 case .paused(.keychainLocked):
                     guard probe() == true else { continue }

@@ -22,11 +22,19 @@ extension ClipboardHistoryModule {
                         canRecoverMissingCloudCollection: state?.control != nil && state?.missingControl == true,
                         canRecoverReplacedCloudCollection: state?.recoverableReplacementControl != nil)
                 }
-                let uploaded = try Int.fetchOne(database, sql: """
-                    SELECT COUNT(DISTINCT subject_id) FROM clipboard_sync_outbox WHERE account_id = ? AND kind = 'entry' AND acknowledged = 1
-                    """, arguments: [accountID]) ?? 0
-                let received = try Int.fetchOne(database, sql: "SELECT COUNT(*) FROM clipboard_sync_entries WHERE account_id = ? AND origin = 'remote'",
-                    arguments: [accountID]) ?? 0
+                let activeEpoch = state?.control?.phase == "active" ? state?.control?.epoch.uuidString : nil
+                let uploaded: Int
+                let received: Int
+                if let activeEpoch {
+                    uploaded = try Int.fetchOne(database, sql: """
+                        SELECT COUNT(DISTINCT subject_id) FROM clipboard_sync_outbox WHERE account_id = ? AND epoch = ? AND kind = 'entry' AND acknowledged = 1
+                        """, arguments: [accountID, activeEpoch]) ?? 0
+                    received = try Int.fetchOne(database, sql: "SELECT COUNT(*) FROM clipboard_sync_entries WHERE account_id = ? AND epoch = ? AND origin = 'remote'",
+                        arguments: [accountID, activeEpoch]) ?? 0
+                } else {
+                    uploaded = 0
+                    received = 0
+                }
                 return ClipboardHistorySyncStatus(isEnabled: true,
                     phase: phase,
                     uploadedEntryCount: uploaded, receivedEntryCount: received,
@@ -44,14 +52,17 @@ extension ClipboardHistoryModule {
     public func setSyncEnabled(_ enabled: Bool, waitForSync: Bool = true) async throws {
         let generation = await stopSyncTasks()
         guard generation == syncGeneration else { return }
+        var completed = false
+        defer { if !completed { restoreSyncSuspensionIfNeeded(generation: generation) } }
         _ = try await writableDatabase()
-        guard generation == syncGeneration else { return }
+        guard generation == syncGeneration else { completed = true; return }
         if enabled, let reset = try currentCloudReset(), reset.status.isPending {
             guard let services = syncServices else { throw ClipboardSyncServiceError.capabilityUnavailable }
             let account = try await services.transport.account()
             try await waitForWriteTurn()
-            guard generation == syncGeneration else { return }
+            guard generation == syncGeneration else { completed = true; return }
             if account == reset.account {
+                completed = true
                 syncSuspended = false
                 await retrySync(waitForSync: waitForSync)
                 return
@@ -62,12 +73,22 @@ extension ClipboardHistoryModule {
             try database.execute(sql: "UPDATE clipboard_sync_settings SET enabled = ? WHERE id = 1", arguments: [enabled])
             try database.execute(sql: "UPDATE clipboard_sync_recovery SET phase = NULL WHERE id = 1")
         }
+        completed = true
         setSyncPhase(enabled ? .connecting : .disabled)
         let pendingReset = (try? hasPendingCloudResets()) ?? false
         guard enabled || pendingReset else { return }
         syncSuspended = false
         if waitForSync { await runSync(allowAccountBinding: enabled, explicitRetry: true) }
         else { scheduleImmediateSync(allowAccountBinding: enabled, explicitRetry: true) }
+    }
+
+    func restoreSyncSuspensionIfNeeded(generation: UInt64) {
+        guard generation == syncGeneration, syncSuspended, availability == .ready else { return }
+        let enabled = (try? requiredDatabase().read { try syncSettings(in: $0).enabled }) ?? false
+        let pendingReset = (try? hasPendingCloudResets()) ?? false
+        guard enabled || pendingReset else { return }
+        syncSuspended = false
+        scheduleSync()
     }
 
     /// Passing false returns after the selection is durable, before transfer.
@@ -288,6 +309,9 @@ extension ClipboardHistoryModule {
                     let chunks = try await services.transport.download(record, for: account)
                     try await admitSync(generation, account: account, services: services)
                     content = try ClipboardSyncCodec.open(record, chunks: chunks, account: account, control: control, key: key)
+                    try await waitForWriteTurn()
+                    try admitSync(generation)
+                    try importSyncContent(content, record: record, account: account)
                 }
                 catch ClipboardSyncServiceError.recordUnavailable {
                     unavailableContent = true
@@ -299,9 +323,6 @@ extension ClipboardHistoryModule {
                     corruptContent = true
                     continue
                 }
-                try await waitForWriteTurn()
-                try admitSync(generation)
-                try importSyncContent(content, record: record, account: account)
                 if case .deletion = content { try await resumeSyncFilePreservations() }
             }
             // An unreadable envelope may contain deletion or sharing authority.

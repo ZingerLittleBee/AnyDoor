@@ -159,7 +159,7 @@ struct ClipboardSyncSettingsView: View {
                     Button(L(.settingsClipboardSyncPreservedDismiss)) {
                         Task { await model.dismissPreservedEdits() }
                     }
-                    .disabled(model.isPerformingAction)
+                    .disabled(!isStoreReady || model.isPerformingAction)
                 }
             }
 
@@ -255,7 +255,7 @@ struct ClipboardSyncSettingsView: View {
             LocalizedText(.settingsClipboardSyncResetExplanation)
         }
         .task(id: isStoreReady) {
-            await model.refresh()
+            await model.refresh(clearingOperationFailure: isStoreReady)
         }
         .onReceive(
             NotificationCenter.default.publisher(for: .clipboardHistorySyncDidChange)
@@ -286,17 +286,6 @@ struct ClipboardSyncSettingsView: View {
         } message: { _ in
             LocalizedText(.settingsClipboardSyncNewCollectionExplanation)
         }
-    }
-
-    @ViewBuilder
-    private var replacedCollectionControls: some View {
-        LocalizedText(.settingsClipboardSyncReplacedCollection)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        Button(L(.settingsClipboardSyncReplacedCollectionAction)) {
-            Task { await model.prepareReplacedCollectionRecovery() }
-        }
-        .disabled(!isStoreReady || model.isPerformingAction)
         .alert(L(.settingsClipboardSyncReplacedCollectionAction), isPresented: Binding(
             get: { model.replacedCollectionConfirmation != nil },
             set: { if !$0 { model.cancelReplacedCollectionRecovery() } }
@@ -308,6 +297,17 @@ struct ClipboardSyncSettingsView: View {
         } message: { _ in
             LocalizedText(.settingsClipboardSyncReplacedCollectionExplanation)
         }
+    }
+
+    @ViewBuilder
+    private var replacedCollectionControls: some View {
+        LocalizedText(.settingsClipboardSyncReplacedCollection)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        Button(L(.settingsClipboardSyncReplacedCollectionAction)) {
+            Task { await model.prepareReplacedCollectionRecovery() }
+        }
+        .disabled(!isStoreReady || model.isPerformingAction)
     }
 
     private var isTransferring: Bool {

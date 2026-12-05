@@ -34,6 +34,13 @@ versioning.
 
 ### Fixed
 
+- Harden Clipboard Sync, linked-file sync, and Clipboard History UI: scope sync
+  and file queries to the active store epoch, suspend and recover sync across
+  Keychain lock, migration, and permanent or corrupt-record errors, preserve
+  linked-file identities and atomic cleanup across volumes and read-only
+  directories, keep file action sheets, modal panels, transfer retries, and sync
+  settings state consistent, and block ambiguous tag creation on Return with
+  localized error notices.
 - App shortcut toggles (including Hyper Key combos) now fall back to
   Accessibility hiding when `NSRunningApplication.hide()` is ignored by apps
   launched hidden as background services (such as ego lite), and check all

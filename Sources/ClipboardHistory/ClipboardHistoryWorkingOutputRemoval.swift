@@ -114,11 +114,24 @@ enum ClipboardWorkingOutputRemoval {
                     guard fstat(directory, &currentDirectory) == 0 else { throw ClipboardHistoryStorageError.fileOperationFailed(errno) }
                     guard ClipboardSyncFileSnapshot(currentDirectory) == parentProof.snapshot else { throw ClipboardWorkingOutputChanged() }
                 }
-                if unlinkat(directory, leaf, isDirectory ? AT_REMOVEDIR : 0) == 0 { break }
-                let failure = errno
-                if failure == EINTR { continue } // Reprove the exact name before retrying.
-                // A new unowned child is never in the manifest and is never
-                // unlinked. rmdir is the final atomic empty-directory check.
+                var chmodOriginalMode: mode_t?
+                if parentProof != nil, currentDirectory.st_mode & mode_t(S_IWUSR) == 0 {
+                    let originalMode = currentDirectory.st_mode & mode_t(0o7777)
+                    guard fchmod(directory, originalMode | mode_t(S_IWUSR)) == 0 else {
+                        throw ClipboardHistoryStorageError.fileOperationFailed(errno)
+                    }
+                    chmodOriginalMode = originalMode
+                }
+                let unlinked = unlinkat(directory, leaf, isDirectory ? AT_REMOVEDIR : 0) == 0
+                let failure = unlinked ? 0 : errno
+                if let originalMode = chmodOriginalMode {
+                    let restored = fchmod(directory, originalMode) == 0
+                    if unlinked && !restored {
+                        throw ClipboardHistoryStorageError.fileOperationFailed(errno)
+                    }
+                }
+                if unlinked { break }
+                if failure == EINTR { continue }
                 if isDirectory, failure == ENOTEMPTY || failure == EEXIST { throw ClipboardWorkingOutputChanged() }
                 throw ClipboardHistoryStorageError.fileOperationFailed(failure)
             }

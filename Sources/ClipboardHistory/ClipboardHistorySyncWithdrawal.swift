@@ -66,21 +66,20 @@ extension ClipboardHistoryModule {
     /// Losing sharing eligibility does not delete the local copy or its tags.
     /// The durable marker, rather than absence of a cloud record, fences replay.
     func recordSyncWithdrawals(in database: Database) throws {
-        guard let accountID = try syncSettings(in: database).accountID else { return }
+        guard let scope = try Self.activeSyncScope(in: database) else { return }
         for row in try Row.fetchAll(database, sql: """
-            SELECT shared.epoch, shared.shared_id FROM clipboard_sync_entries AS shared
+            SELECT shared.shared_id FROM clipboard_sync_entries AS shared
             JOIN clipboard_entries AS entry ON entry.id = shared.local_entry_id
-            WHERE shared.account_id = ? AND NOT EXISTS (
+            WHERE shared.account_id = ? AND shared.epoch = ? AND NOT EXISTS (
                 SELECT 1 FROM clipboard_entry_tags AS membership
                 JOIN clipboard_sync_tags AS selected ON selected.tag_id = membership.tag_id
                 WHERE membership.entry_id = shared.local_entry_id AND selected.account_id = shared.account_id AND selected.selected = 1)
-            """, arguments: [accountID]) {
+            """, arguments: [scope.accountID, scope.epoch]) {
             let sharedID: String = row["shared_id"]
-            let epoch: String = row["epoch"]
-            guard try !Self.isSyncWithdrawn(sharedID, accountID: accountID, epoch: epoch, in: database),
-                  try !Self.isSyncDeleted(sharedID, accountID: accountID, epoch: epoch, in: database) else { continue }
+            guard try !Self.isSyncWithdrawn(sharedID, accountID: scope.accountID, epoch: scope.epoch, in: database),
+                  try !Self.isSyncDeleted(sharedID, accountID: scope.accountID, epoch: scope.epoch, in: database) else { continue }
             try saveSyncWithdrawal(.init(sharedID: sharedID, withdrawn: true, revision: nextSyncTagRevision(in: database)),
-                accountID: accountID, epoch: epoch, recordID: nil, pending: true, in: database)
+                accountID: scope.accountID, epoch: scope.epoch, recordID: nil, pending: true, in: database)
         }
     }
 
@@ -138,20 +137,20 @@ extension ClipboardHistoryModule {
     }
 
     func authorizeSyncRejoin(tagID: String, revision: ClipboardSyncTagRevision, localEntryID: String? = nil, in database: Database) throws {
-        guard let accountID = try syncSettings(in: database).accountID else { return }
+        guard let scope = try Self.activeSyncScope(in: database) else { return }
         let rows = try Row.fetchAll(database, SQLRequest<Row>(literal: """
-            SELECT shared.shared_id, shared.epoch FROM clipboard_sync_entries AS shared
+            SELECT shared.shared_id FROM clipboard_sync_entries AS shared
             JOIN clipboard_entries AS entry ON entry.id = shared.local_entry_id
             JOIN clipboard_sync_withdrawals AS withdrawal ON withdrawal.account_id = shared.account_id
                 AND withdrawal.epoch = shared.epoch AND withdrawal.shared_id = shared.shared_id
-            WHERE shared.account_id = \(accountID) AND withdrawal.withdrawn = 1
+            WHERE shared.account_id = \(scope.accountID) AND shared.epoch = \(scope.epoch) AND withdrawal.withdrawn = 1
               AND (\(localEntryID) IS NULL OR entry.id = \(localEntryID))
               AND EXISTS (SELECT 1 FROM clipboard_entry_tags WHERE entry_id = entry.id AND tag_id = \(tagID))
-              AND (\(Self.syncEntryPublicationAuthority(accountID: accountID, includingWithdrawn: true)))
+              AND (\(Self.syncEntryPublicationAuthority(accountID: scope.accountID, includingWithdrawn: true)))
             """))
         for row in rows {
             try saveSyncWithdrawal(.init(sharedID: row["shared_id"], withdrawn: false, revision: revision),
-                accountID: accountID, epoch: row["epoch"], recordID: nil, pending: true, in: database)
+                accountID: scope.accountID, epoch: scope.epoch, recordID: nil, pending: true, in: database)
         }
     }
 

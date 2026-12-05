@@ -192,6 +192,18 @@ struct ClipboardWallView: View {
             if !sources.isEmpty { sourceMenuRequested = true }
         }
         .overlay { if state.tagDialog != nil { tagDialogOverlay } }
+        .sheet(isPresented: Binding(
+            get: { state.presentation.fileConflictEntryID != nil },
+            set: { if !$0 { state.presentation.dismissFileConflict() } }
+        )) {
+            ClipboardFileConflictSheet(presentation: state.presentation)
+        }
+        .sheet(isPresented: Binding(
+            get: { state.presentation.applicationUpdateSelection != nil },
+            set: { if !$0 { state.presentation.dismissApplicationUpdate() } }
+        )) {
+            ClipboardApplicationUpdateSheet(presentation: state.presentation)
+        }
         .focusEffectDisabled()
     }
 
