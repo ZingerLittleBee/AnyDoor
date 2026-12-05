@@ -96,7 +96,7 @@ enum ClipboardLinkedFileIO {
         return proof
     }
 
-    private static func removeTemporaryReplacement(at url: URL) {
+    static func removeTemporaryReplacement(at url: URL) {
         var status = stat()
         guard lstat(url.path, &status) == 0 else { return }
         if status.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) {

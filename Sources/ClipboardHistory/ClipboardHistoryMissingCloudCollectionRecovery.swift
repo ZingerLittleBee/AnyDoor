@@ -54,7 +54,10 @@ extension ClipboardHistoryModule {
         retired = true
         setSyncPhase(.disabled)
         publishMutation()
-        try await resumeSyncFilePreservations()
+        do { try await resumeSyncFilePreservations() }
+        catch is CancellationError { throw CancellationError() }
+        catch let error as DatabaseError { throw error }
+        catch {}
     }
 
     func retireRecoveredCloudCollection(account: ClipboardSyncAccount, previous: ClipboardSyncControl, in database: Database) throws {
