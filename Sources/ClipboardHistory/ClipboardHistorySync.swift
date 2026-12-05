@@ -52,14 +52,17 @@ extension ClipboardHistoryModule {
     public func setSyncEnabled(_ enabled: Bool, waitForSync: Bool = true) async throws {
         let generation = await stopSyncTasks()
         guard generation == syncGeneration else { return }
+        var completed = false
+        defer { if !completed { restoreSyncSuspensionIfNeeded(generation: generation) } }
         _ = try await writableDatabase()
-        guard generation == syncGeneration else { return }
+        guard generation == syncGeneration else { completed = true; return }
         if enabled, let reset = try currentCloudReset(), reset.status.isPending {
             guard let services = syncServices else { throw ClipboardSyncServiceError.capabilityUnavailable }
             let account = try await services.transport.account()
             try await waitForWriteTurn()
-            guard generation == syncGeneration else { return }
+            guard generation == syncGeneration else { completed = true; return }
             if account == reset.account {
+                completed = true
                 syncSuspended = false
                 await retrySync(waitForSync: waitForSync)
                 return
@@ -70,12 +73,22 @@ extension ClipboardHistoryModule {
             try database.execute(sql: "UPDATE clipboard_sync_settings SET enabled = ? WHERE id = 1", arguments: [enabled])
             try database.execute(sql: "UPDATE clipboard_sync_recovery SET phase = NULL WHERE id = 1")
         }
+        completed = true
         setSyncPhase(enabled ? .connecting : .disabled)
         let pendingReset = (try? hasPendingCloudResets()) ?? false
         guard enabled || pendingReset else { return }
         syncSuspended = false
         if waitForSync { await runSync(allowAccountBinding: enabled, explicitRetry: true) }
         else { scheduleImmediateSync(allowAccountBinding: enabled, explicitRetry: true) }
+    }
+
+    func restoreSyncSuspensionIfNeeded(generation: UInt64) {
+        guard generation == syncGeneration, syncSuspended, availability == .ready else { return }
+        let enabled = (try? requiredDatabase().read { try syncSettings(in: $0).enabled }) ?? false
+        let pendingReset = (try? hasPendingCloudResets()) ?? false
+        guard enabled || pendingReset else { return }
+        syncSuspended = false
+        scheduleSync()
     }
 
     /// Passing false returns after the selection is durable, before transfer.
