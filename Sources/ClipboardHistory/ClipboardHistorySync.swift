@@ -309,6 +309,9 @@ extension ClipboardHistoryModule {
                     let chunks = try await services.transport.download(record, for: account)
                     try await admitSync(generation, account: account, services: services)
                     content = try ClipboardSyncCodec.open(record, chunks: chunks, account: account, control: control, key: key)
+                    try await waitForWriteTurn()
+                    try admitSync(generation)
+                    try importSyncContent(content, record: record, account: account)
                 }
                 catch ClipboardSyncServiceError.recordUnavailable {
                     unavailableContent = true
@@ -320,9 +323,6 @@ extension ClipboardHistoryModule {
                     corruptContent = true
                     continue
                 }
-                try await waitForWriteTurn()
-                try admitSync(generation)
-                try importSyncContent(content, record: record, account: account)
                 if case .deletion = content { try await resumeSyncFilePreservations() }
             }
             // An unreadable envelope may contain deletion or sharing authority.
