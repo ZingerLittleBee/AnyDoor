@@ -95,22 +95,6 @@ struct ClipboardSyncFileControls: View {
                 .controlSize(.small)
             }
         }
-        .sheet(isPresented: Binding(
-            get: { presentation.fileConflictEntryID == entry.id },
-            set: { if !$0 && presentation.fileConflictEntryID == entry.id { presentation.dismissFileConflict() } }
-        )) {
-            ClipboardFileConflictSheet(presentation: presentation)
-        }
-        .sheet(isPresented: Binding(
-            get: { presentation.applicationUpdateSelection?.entryID == entry.id },
-            set: { if !$0 && presentation.applicationUpdateSelection?.entryID == entry.id { presentation.dismissApplicationUpdate() } }
-        )) {
-            ClipboardApplicationUpdateSheet(presentation: presentation)
-        }
-        .onDisappear {
-            if presentation.fileConflictEntryID == entry.id { presentation.dismissFileConflict() }
-            if presentation.applicationUpdateSelection?.entryID == entry.id { presentation.dismissApplicationUpdate() }
-        }
     }
 
     private func failureText(_ failure: ClipboardHistorySyncFileFailure) -> String {

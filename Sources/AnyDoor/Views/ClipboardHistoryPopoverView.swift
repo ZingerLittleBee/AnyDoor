@@ -48,18 +48,40 @@ struct ClipboardHistoryPopoverView: View {
         )
         .background(.regularMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .onHoverSafe(perform: onHoverChange)
-        // The menu bar reuses one hosting view and swaps its root for every
-        // history row, so this view keeps its identity across mounts. Keying
-        // the load to the model re-runs it for each freshly created one.
+        .onHoverSafe { hovering in
+            guard hovering || !presentation.hasFileActionSheet else { return }
+            onHoverChange(hovering)
+        }
         .task(id: ObjectIdentifier(presentation)) {
+            let changes = NotificationCenter.default.notifications(
+                named: .clipboardHistoryV2DidMutate
+            )
             await presentation.setQuery(
                 ClipboardHistoryQuery(facet: facet)
             )
             selection.replaceItems(entries.map(\.id))
+            for await _ in changes {
+                await presentation.refreshForStoreChange()
+            }
         }
         .onChange(of: entries.map(\.id)) { _, ids in
             selection.replaceItems(ids)
+        }
+        .sheet(isPresented: Binding(
+            get: { presentation.fileConflictEntryID != nil },
+            set: { if !$0 { presentation.dismissFileConflict() } }
+        )) {
+            ClipboardFileConflictSheet(presentation: presentation)
+        }
+        .sheet(isPresented: Binding(
+            get: { presentation.applicationUpdateSelection != nil },
+            set: { if !$0 { presentation.dismissApplicationUpdate() } }
+        )) {
+            ClipboardApplicationUpdateSheet(presentation: presentation)
+        }
+        .onDisappear {
+            presentation.dismissFileConflict()
+            presentation.dismissApplicationUpdate()
         }
         .background(
             KeyboardMonitor(
