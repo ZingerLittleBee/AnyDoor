@@ -348,8 +348,10 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
             return result
         } catch {
             try checkCancellation(generation)
-            // An immutable manifest is the receipt. Another writer may have
-            // advanced control after our successful but unacknowledged commit.
+            let mapped = Self.failure(error)
+            if Self.blocksCompletedCommitRecovery(mapped) {
+                throw mapped
+            }
             if let completed = try? await completedCommit(
                 upload.record, account: account, database: database
             ) {
@@ -357,7 +359,7 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
                 return completed
             }
             try checkCancellation(generation)
-            throw Self.failure(error)
+            throw mapped
         }
     }
 
@@ -590,11 +592,18 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
             return completed
         } catch {
             try checkCancellation(generation)
+            let mapped = Self.failure(error)
+            if Self.blocksCompletedCommitRecovery(mapped) {
+                throw mapped
+            }
             if let completed = try? await completedCommit(upload.record, account: account, database: database) {
+                try checkCancellation(generation)
+                try await progress(upload.record.encryptedByteCount)
                 try checkCancellation(generation)
                 return completed
             }
-            throw Self.failure(error)
+            try checkCancellation(generation)
+            throw mapped
         }
     }
 
@@ -870,6 +879,15 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
             throw ClipboardSyncServiceError.corruptData
         }
         return try decodeControl(authoritative, account: account)
+    }
+
+    private nonisolated static func blocksCompletedCommitRecovery(_ error: Error) -> Bool {
+        switch error as? ClipboardSyncServiceError {
+        case .accountChanged, .corruptData, .unsupportedVersion, .providerRejected:
+            return true
+        default:
+            return false
+        }
     }
 
     private func completedCommit(
