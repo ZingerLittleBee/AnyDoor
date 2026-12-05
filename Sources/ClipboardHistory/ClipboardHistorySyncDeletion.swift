@@ -47,36 +47,43 @@ extension ClipboardHistoryModule {
     }
 
     static func syncDeletionScope(entryIDs: [String], in database: Database) throws -> [String] {
+        guard let scope = try activeSyncScope(in: database) else { return [] }
         var identities = Set<String>()
         for id in entryIDs {
             for row in try Row.fetchAll(database, sql: """
-                SELECT account_id, epoch, shared_id FROM clipboard_sync_entries AS shared WHERE local_entry_id = ?
+                SELECT shared_id FROM clipboard_sync_entries AS shared
+                WHERE local_entry_id = ? AND account_id = ? AND epoch = ?
                   AND NOT EXISTS (SELECT 1 FROM clipboard_sync_deletions AS deleted
                     WHERE deleted.account_id = shared.account_id AND deleted.epoch = shared.epoch AND deleted.shared_id = shared.shared_id)
-                """, arguments: [id]) {
-                let fields: [String] = [row["account_id"], row["epoch"], row["shared_id"]]
-                identities.insert(fields.joined(separator: "/"))
+                """, arguments: [id, scope.accountID, scope.epoch]) {
+                let sharedID: String = row["shared_id"]
+                identities.insert([scope.accountID, scope.epoch, sharedID].joined(separator: "/"))
             }
         }
         return identities.sorted()
     }
 
     static func sharedDeletionCount(entryIDs: [String], in database: Database) throws -> Int {
-        try entryIDs.reduce(0) { count, id in
+        guard let scope = try activeSyncScope(in: database) else { return 0 }
+        return try entryIDs.reduce(0) { count, id in
             let shared = try Bool.fetchOne(database, sql: """
-                SELECT EXISTS (SELECT 1 FROM clipboard_sync_entries AS shared WHERE local_entry_id = ?
-                    AND NOT EXISTS (SELECT 1 FROM clipboard_sync_deletions AS deleted
-                        WHERE deleted.account_id = shared.account_id AND deleted.epoch = shared.epoch AND deleted.shared_id = shared.shared_id))
-                """, arguments: [id]) ?? false
+                SELECT EXISTS (SELECT 1 FROM clipboard_sync_entries AS shared
+                    WHERE local_entry_id = ? AND account_id = ? AND epoch = ?
+                      AND NOT EXISTS (SELECT 1 FROM clipboard_sync_deletions AS deleted
+                          WHERE deleted.account_id = shared.account_id AND deleted.epoch = shared.epoch AND deleted.shared_id = shared.shared_id))
+                """, arguments: [id, scope.accountID, scope.epoch]) ?? false
             return count + (shared ? 1 : 0)
         }
     }
 
     static func recordExplicitSyncDeletion(entryIDs: [String], in database: Database) throws {
+        guard let scope = try activeSyncScope(in: database) else { return }
         for localID in entryIDs {
-            for row in try Row.fetchAll(database, sql: "SELECT account_id, epoch, shared_id FROM clipboard_sync_entries WHERE local_entry_id = ?",
-                arguments: [localID]) {
-                try recordSyncDeletion(row["shared_id"], accountID: row["account_id"], epoch: row["epoch"],
+            for row in try Row.fetchAll(database, sql: """
+                SELECT shared_id FROM clipboard_sync_entries
+                WHERE local_entry_id = ? AND account_id = ? AND epoch = ?
+                """, arguments: [localID, scope.accountID, scope.epoch]) {
+                try recordSyncDeletion(row["shared_id"], accountID: scope.accountID, epoch: scope.epoch,
                     recordID: nil, origin: "local", in: database)
             }
         }

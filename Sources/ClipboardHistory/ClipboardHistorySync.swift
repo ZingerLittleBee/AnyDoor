@@ -22,11 +22,19 @@ extension ClipboardHistoryModule {
                         canRecoverMissingCloudCollection: state?.control != nil && state?.missingControl == true,
                         canRecoverReplacedCloudCollection: state?.recoverableReplacementControl != nil)
                 }
-                let uploaded = try Int.fetchOne(database, sql: """
-                    SELECT COUNT(DISTINCT subject_id) FROM clipboard_sync_outbox WHERE account_id = ? AND kind = 'entry' AND acknowledged = 1
-                    """, arguments: [accountID]) ?? 0
-                let received = try Int.fetchOne(database, sql: "SELECT COUNT(*) FROM clipboard_sync_entries WHERE account_id = ? AND origin = 'remote'",
-                    arguments: [accountID]) ?? 0
+                let activeEpoch = state?.control?.phase == "active" ? state?.control?.epoch.uuidString : nil
+                let uploaded: Int
+                let received: Int
+                if let activeEpoch {
+                    uploaded = try Int.fetchOne(database, sql: """
+                        SELECT COUNT(DISTINCT subject_id) FROM clipboard_sync_outbox WHERE account_id = ? AND epoch = ? AND kind = 'entry' AND acknowledged = 1
+                        """, arguments: [accountID, activeEpoch]) ?? 0
+                    received = try Int.fetchOne(database, sql: "SELECT COUNT(*) FROM clipboard_sync_entries WHERE account_id = ? AND epoch = ? AND origin = 'remote'",
+                        arguments: [accountID, activeEpoch]) ?? 0
+                } else {
+                    uploaded = 0
+                    received = 0
+                }
                 return ClipboardHistorySyncStatus(isEnabled: true,
                     phase: phase,
                     uploadedEntryCount: uploaded, receivedEntryCount: received,
