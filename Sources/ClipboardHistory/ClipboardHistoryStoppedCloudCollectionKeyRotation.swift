@@ -183,8 +183,9 @@ extension ClipboardHistoryModule {
             guard phase != .failed(.accountChanged) else {
                 throw ClipboardSyncServiceError.accountChanged
             }
+            let isWaitingForKey = phase == .waitingForKey || (phase == .connecting && recovery.phase == .waitingForKey)
             guard settings.enabled,
-                  phase == .waitingForKey,
+                  isWaitingForKey,
                   let accountID = settings.accountID,
                   try cloudReset(in: database, accountID: accountID)?.status.isPending != true,
                   let data = try Data.fetchOne(database, sql: "SELECT state FROM clipboard_sync_accounts WHERE id = ?", arguments: [accountID]) else {

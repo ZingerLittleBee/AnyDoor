@@ -16335,7 +16335,7 @@
     "settings.clipboard.sync.recoveryKey.authReason": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Authenticate to view your Clipboard Sync recovery key." } },
+        "en": { "stringUnit": { "state": "translated", "value": "authenticate to view your Clipboard Sync recovery key" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "验证身份以查看剪贴板同步恢复密钥。" } }
       }
     },

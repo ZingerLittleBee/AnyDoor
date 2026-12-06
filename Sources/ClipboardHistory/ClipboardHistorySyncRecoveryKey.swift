@@ -300,8 +300,11 @@ extension ClipboardHistoryModule {
                 throw ClipboardHistorySyncRecoveryKeyError.operationUnavailable
             }
             let state = try JSONDecoder().decode(ClipboardSyncAccountState.self, from: data)
+            let effectivePhase = (phase == .connecting && recovery.phase == .waitingForKey)
+                ? ClipboardHistorySyncPhase.waitingForKey
+                : phase
             guard state.account.identifier == accountID,
-                  let waiting = state.importableWaitingControl(phase: phase) else {
+                  let waiting = state.importableWaitingControl(phase: effectivePhase) else {
                 throw ClipboardHistorySyncRecoveryKeyError.operationUnavailable
             }
             return (state, waiting)

@@ -396,10 +396,11 @@ final class ClipboardSyncSettingsModel {
                     recoveryKeyExportErrorKey = nil
                 }
             }
-            if !status.canImportSyncRecoveryKey && !isPerformingAction && isPresentingRecoveryKeyImport {
+            let isTransientlySyncing = status.isEnabled && (status.phase == .connecting || status.phase == .transferring)
+            if !status.canImportSyncRecoveryKey && !isPerformingAction && !isTransientlySyncing && isPresentingRecoveryKeyImport {
                 cancelRecoveryKeyImport()
             }
-            if !status.canRotateStoppedCloudCollectionKey && !isPerformingAction {
+            if !status.canRotateStoppedCloudCollectionKey && !isPerformingAction && !isTransientlySyncing {
                 stoppedCollectionKeyRotationConfirmation = nil
             }
             tags = currentTags

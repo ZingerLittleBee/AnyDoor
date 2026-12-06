@@ -54,9 +54,12 @@ extension ClipboardHistoryModule {
                 default:
                     true
                 }
-                let canRotate = !hasPendingReset && phase == .waitingForKey && state?.rotatableStoppedControl != nil
+                let waitingForKeyPhase = (phase == .waitingForKey || (phase == .connecting && recovery.phase == .waitingForKey))
+                    ? ClipboardHistorySyncPhase.waitingForKey
+                    : phase
+                let canRotate = !hasPendingReset && waitingForKeyPhase == .waitingForKey && state?.rotatableStoppedControl != nil
                 let canExport = !hasPendingReset && keyHealthyForExport && state?.hasVerifiedActiveKey == true
-                let canImport = !hasPendingReset && state?.importableWaitingControl(phase: phase) != nil
+                let canImport = !hasPendingReset && state?.importableWaitingControl(phase: waitingForKeyPhase) != nil
                 return ClipboardHistorySyncStatus(
                     isEnabled: true,
                     phase: phase,
