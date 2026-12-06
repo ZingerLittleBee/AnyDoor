@@ -180,12 +180,13 @@ struct ClipboardSettingsView: View {
                 InstalledAppsScanner.scan()
             }.value
         }
-        .onReceive(
-            NotificationCenter.default.publisher(
-                for: .clipboardHistoryV2DidMutate
+        .task {
+            let mutations = NotificationCenter.default.notifications(
+                named: .clipboardHistoryV2DidMutate
             )
-        ) { _ in
-            Task { await model.refreshStorageUsage() }
+            for await _ in mutations {
+                await model.refreshStorageUsage()
+            }
         }
         .sheet(
             isPresented: Binding(

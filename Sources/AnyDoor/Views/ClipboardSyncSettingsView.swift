@@ -257,15 +257,21 @@ struct ClipboardSyncSettingsView: View {
         .task(id: isStoreReady) {
             await model.refresh(clearingOperationFailure: isStoreReady)
         }
-        .onReceive(
-            NotificationCenter.default.publisher(for: .clipboardHistorySyncDidChange)
-        ) { _ in
-            Task { await model.refresh() }
+        .task {
+            let changes = NotificationCenter.default.notifications(
+                named: .clipboardHistorySyncDidChange
+            )
+            for await _ in changes {
+                await model.refresh()
+            }
         }
-        .onReceive(
-            NotificationCenter.default.publisher(for: .clipboardHistoryV2DidMutate)
-        ) { _ in
-            Task { await model.refresh() }
+        .task {
+            let mutations = NotificationCenter.default.notifications(
+                named: .clipboardHistoryV2DidMutate
+            )
+            for await _ in mutations {
+                await model.refresh()
+            }
         }
         .alert(L(.settingsClipboardSyncMergeTitle), isPresented: Binding(
             get: { model.mergePreview != nil }, set: { if !$0 { model.cancelMerge() } }
