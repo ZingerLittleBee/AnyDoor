@@ -92,38 +92,46 @@ FEED_URL="$(release_conf FEED_URL)"
 LEGACY_UNSIGNED_FEED_TAG="$(release_conf_optional LEGACY_UNSIGNED_FEED_TAG)"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/anydoor-seed.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+LIVE_PID=""
+cleanup() {
+  if [[ -n "$LIVE_PID" ]]; then
+    kill "$LIVE_PID" 2>/dev/null || true
+    wait "$LIVE_PID" 2>/dev/null || true
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 SEED="$WORK/seed/appcast.xml"
 LIVE="$WORK/live.xml"
 mkdir -p "$WORK/seed"
 
 fetch_live() {
-  # no-cache: the edge must revalidate so we compare against what clients get.
   curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 \
     -H 'Cache-Control: no-cache' "$FEED_URL" -o "$LIVE"
 }
 
-# release_json FIELD: one field of the previous Release.
-release_json() {
-  gh release view "$PREVIOUS_TAG" --repo "$REPOSITORY" --json "$1" --jq ".$1"
-}
-
 seed_from_release() {
-  local is_draft is_immutable
-  is_draft="$(release_json isDraft)" || return 1
+  local release_meta is_draft is_immutable
+  release_meta="$(gh release view "$PREVIOUS_TAG" --repo "$REPOSITORY" \
+    --json isDraft,isImmutable --jq '[.isDraft, .isImmutable] | @tsv')" || return 1
+  IFS=$'\t' read -r is_draft is_immutable <<<"$release_meta"
   [[ "$is_draft" == "false" ]] || die "Release $PREVIOUS_TAG is not published (isDraft=$is_draft)"
+  [[ "$is_immutable" == "true" || "$is_immutable" == "false" ]] \
+    || die "cannot read isImmutable of Release $PREVIOUS_TAG"
   if ! gh release download "$PREVIOUS_TAG" --repo "$REPOSITORY" --pattern appcast.xml \
        --dir "$WORK/seed" >/dev/null; then
     return 1
   fi
   [[ -f "$SEED" ]] || return 1
-  is_immutable="$(release_json isImmutable)" || die "cannot read isImmutable of Release $PREVIOUS_TAG"
   if [[ "$is_immutable" == "true" ]]; then
     gh release verify-asset "$PREVIOUS_TAG" "$SEED" --repo "$REPOSITORY" >&2 \
       || die "appcast.xml of $PREVIOUS_TAG fails release attestation verification"
     log "appcast.xml of immutable Release $PREVIOUS_TAG matches its attestation"
   fi
 }
+
+fetch_live &
+LIVE_PID=$!
 
 SOURCE=""
 if [[ -n "$FROM_GIT" ]]; then
@@ -140,7 +148,13 @@ elif [[ -n "$PREVIOUS_TAG" ]]; then
   fi
 fi
 
-if fetch_live; then
+LIVE_OK=0
+if wait "$LIVE_PID"; then
+  LIVE_OK=1
+fi
+LIVE_PID=""
+
+if [[ "$LIVE_OK" -eq 1 ]]; then
   if [[ -z "$SOURCE" ]]; then
     cp "$LIVE" "$SEED"
     SOURCE="live feed $FEED_URL"
@@ -177,7 +191,7 @@ auth_failure() {
 }
 
 verify_signatures() {
-  uv run --quiet --locked --project "$RELEASE_DIR" python "$RELEASE_DIR/verify_sparkle_signatures.py" \
+  release_py "$RELEASE_DIR/verify_sparkle_signatures.py" \
     --appcast "$SEED" --public-key "$PUBLIC_KEY" "$@" >&2
 }
 

@@ -24,11 +24,15 @@ COMMIT = "1" * 40
 TAG_OBJECT = "2" * 40
 
 FAKE_GH = r'''
-import hashlib, json, os, sys
+import fcntl, hashlib, json, os, sys, time
 from urllib.parse import parse_qs, urlparse
 
 args = sys.argv[1:]
 state_path = os.environ["FAKE_GH_STATE"]
+lock_path = state_path + ".lock"
+lock_file = open(lock_path, "a+")
+fcntl.flock(lock_file, fcntl.LOCK_EX)
+
 state = json.load(open(state_path))
 with open(os.environ["FAKE_GH_LOG"], "a") as log:
     log.write(json.dumps(args) + "\n")
@@ -71,6 +75,19 @@ def find(release_id):
 parsed = urlparse(path)
 parts = parsed.path.strip("/").split("/")
 if parsed.netloc == "uploads.github.com":
+    delay = float(os.environ.get("FAKE_UPLOAD_DELAY", "0"))
+    if delay > 0:
+        state["active_uploads"] = state.get("active_uploads", 0) + 1
+        state["max_concurrent_uploads"] = max(
+            state.get("max_concurrent_uploads", 0), state["active_uploads"]
+        )
+        save()
+        fcntl.flock(lock_file, fcntl.LOCK_UN)
+        time.sleep(delay)
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        state = json.load(open(state_path))
+        state["active_uploads"] = max(0, state.get("active_uploads", 1) - 1)
+        save()
     key = "upload"
     fail_if_planned(key, False)
     release = find(int(parts[4]))
@@ -349,6 +366,33 @@ class PublishReleaseTests(unittest.TestCase):
                                   "--assets", str(self.assets))
         self.assertEqual(result.returncode, 1)
         self.assertIn("not v4.2.9", result.stderr)
+
+    def test_upload_runs_concurrently_and_dedupes_release_reads(self) -> None:
+        self.assertEqual(self.create().returncode, 0)
+        release_id = self.bound_id()
+        self.log_path.write_text("")
+        env = {**self.env, "FAKE_UPLOAD_DELAY": "0.15"}
+        uploaded = subprocess.run(
+            [sys.executable, str(PUBLISH), "--retry-delay", "0",
+             "upload", "--release-id", str(release_id), "--tag", TAG, "--assets", str(self.assets)],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(uploaded.returncode, 0, uploaded.stderr)
+        self.assertGreaterEqual(self.state().get("max_concurrent_uploads", 0), 2)
+        upload_gets = [
+            json.loads(line) for line in self.log_path.read_text().splitlines()
+            if json.loads(line)[2] == "GET" and json.loads(line)[3] == f"repos/{REPO}/releases/{release_id}"
+        ]
+        self.assertEqual(len(upload_gets), 2)
+
+        self.log_path.write_text("")
+        published = self.by_id("publish", release_id)
+        self.assertEqual(published.returncode, 0, published.stderr)
+        publish_gets = [
+            json.loads(line) for line in self.log_path.read_text().splitlines()
+            if json.loads(line)[2] == "GET" and json.loads(line)[3] == f"repos/{REPO}/releases/{release_id}"
+        ]
+        self.assertEqual(len(publish_gets), 1)
 
     def test_argument_validation(self) -> None:
         cases = [

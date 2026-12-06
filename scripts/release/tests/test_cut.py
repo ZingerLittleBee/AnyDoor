@@ -422,6 +422,45 @@ class PreflightTests(FixtureTestCase):
         self.repo.set_state(ci_head_runs=[ci_run(head, conclusion="failure", run_id=1), ci_run(head, run_id=2)])
         self.assertEqual(self.repo.cut("--dry-run").returncode, 0)
 
+    def test_skipped_ci_run_defers_to_successful_release_run_for_head(self) -> None:
+        head = self.repo.head()
+        self.repo.set_state(
+            ci_head_runs=[ci_run(head, conclusion="skipped", run_id=1)],
+            release_runs=[ci_run(head, conclusion="success", run_id=2)],
+        )
+        result = self.repo.cut("--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("release.yml run for HEAD", result.stdout)
+
+    def test_skipped_ci_run_is_ignored_when_non_skipped_ci_exists(self) -> None:
+        head = self.repo.head()
+        self.repo.set_state(
+            ci_head_runs=[ci_run(head, conclusion="success", run_id=1), ci_run(head, conclusion="skipped", run_id=2)],
+            release_runs=[],
+        )
+        result = self.repo.cut("--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ci.yml run for HEAD", result.stdout)
+
+    def test_non_success_release_run_blocks_when_ci_is_skipped(self) -> None:
+        head = self.repo.head()
+        for status, conclusion, message in (
+            ("completed", "failure", "concluded failure"),
+            ("completed", "cancelled", "concluded cancelled"),
+            ("in_progress", "", "still in_progress"),
+        ):
+            with self.subTest(status=status, conclusion=conclusion):
+                self.repo.set_state(
+                    ci_head_runs=[ci_run(head, conclusion="skipped", run_id=1)],
+                    release_runs=[ci_run(head, status=status, conclusion=conclusion, run_id=2)],
+                )
+                self.assertFails(self.repo.cut("--dry-run"), message)
+
+    def test_skipped_ci_without_release_run_fails(self) -> None:
+        head = self.repo.head()
+        self.repo.set_state(ci_head_runs=[ci_run(head, conclusion="skipped", run_id=1)], release_runs=[])
+        self.assertFails(self.repo.cut("--dry-run"), "no ci.yml run on main vouches for HEAD")
+
     def test_docs_only_commits_are_vouched_for_by_an_ancestor_run(self) -> None:
         vouching = self.repo.head()
         (self.repo.work / "docs").mkdir()

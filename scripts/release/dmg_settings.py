@@ -22,9 +22,8 @@ if not _app:
 _app = _app.rstrip("/")
 _app_name = os.path.basename(_app)
 
-# Image: UDZO with zlib level 9 on HFS+, as create-dmg produced.
 format = "UDZO"
-compression_level = 9
+compression_level = 6
 filesystem = "HFS+"
 
 files = [_app]
