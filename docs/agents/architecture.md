@@ -1349,20 +1349,28 @@ up/down are hidden hotkeys (`HotkeyAction.brightnessUp/Down`).
 ### Clear Notifications dismisses through Notification Center's own actions
 
 `ClearNotificationsProvider` runs `SystemNotificationDismisser`, whose
-`AccessibilitySystemNotificationSurface` performs the AX custom actions Notification Center itself
-offers on its banners, alerts, and stacks, matched by the labels in its localized string table for
-the language it runs in (`AXPreferredLanguage`, else the global `AppleLanguages`). No API reaches
-another app's notifications, and once a banner leaves the screen it exists only in Notification
-Center's panel, which closes whenever focus moves (so it is never open when the run starts from
-AnyDoor's panel or palette). `NotificationCenterPanelPresenter` therefore opens the panel with a
-synthesized Globe+N (a full keystroke ending in the Globe release, so Globe is not latched), waits
-for the application element's `AXExpanded` to turn true (it does so only after the list is in the
-tree), and closes it after the run only when it opened it; when the panel cannot be opened and
-nothing on screen was dismissed, the run reports that instead of "nothing to clear". A dismissed
-panel item stays in the AX tree for about half a second while it animates out, so the dismisser
-neither retries nor counts an element within `dismissalWait` of acting on it. Nothing in it
-picks an action by position, goes through System Events, or reads notification text, and a run
-reports success only from a complete read of the tree.
+`AccessibilitySystemNotificationSurface` clears Notification Center's panel and banners using
+localized controls matched against Notification Center's own string table for the language it runs
+in (`AXPreferredLanguage`, else the global `AppleLanguages`). No API reaches another app's
+notifications, and once a banner leaves the screen it exists only in Notification Center's panel,
+which closes whenever focus moves (so it is never open when the run starts from AnyDoor's panel or
+palette). `NotificationCenterPanelPresenter` therefore opens the panel with a synthesized Globe+N
+(a full keystroke ending in the Globe release, so Globe is not latched), waits for the application
+element's `AXExpanded` to turn true (it does so only after the list is in the tree), and closes it
+after the run only when it opened it; when the panel cannot be opened and nothing on screen was
+dismissed, the run reports that instead of "nothing to clear".
+
+When notifications are present, the dismisser first targets Notification Center's localized
+clear-all controls (`AXButton`, `AXMenuButton`, `AXMenuItem` outside widget and notification
+subtrees) and waits for them to clear the list before trying any other control; if no clear-all
+control is available or items remain after `dismissalWait` (1.5 s), it falls back to performing
+Notification Center's per-notification AX custom dismiss actions within a 15 s / 100-action budget.
+Dismissed panel items remain in the AX tree for roughly 1 s while animating out and virtualized
+panel lists refill visible slots from queued notifications, so the dismisser ignores in-flight
+`leaving` items for stall detection and counts vanished acted-on elements whose surviving siblings
+shift position as confirmed progress. Nothing in it picks an action by position, goes through
+System Events, or reads notification text, and a run reports success only from a complete read of
+the tree.
 
 ### Scheduled Shutdown
 

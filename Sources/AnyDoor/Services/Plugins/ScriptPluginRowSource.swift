@@ -44,6 +44,7 @@ final class ScriptPluginRowSource: PluginRowSource {
     private let surfacesErrorDetail: Bool
     private var cachedRows: [PluginRowDescriptor] = []
     private var currentLoadState: PluginRowLoadState = .loading
+    private var inflightReloadTask: Task<Void, Never>?
     /// Nudges a visible palette to recompute its rows once an async fetch lands.
     private let onRowsChanged: @MainActor () -> Void
     /// Presents a failure toast when a committed row action throws.
@@ -68,15 +69,16 @@ final class ScriptPluginRowSource: PluginRowSource {
     var loadState: PluginRowLoadState { currentLoadState }
 
     func reload() {
-        Task { [weak self] in await self?.refresh() }
+        guard inflightReloadTask == nil else { return }
+        inflightReloadTask = Task { [weak self] in
+            defer { self?.inflightReloadTask = nil }
+            await self?.refresh()
+        }
     }
 
-    /// Fetch the plugin's rows and cache them, updating the load state. Exposed
-    /// (beyond the fire-and-forget `reload()`) so tests can await the fetch
-    /// deterministically instead of racing the background task. A successful
-    /// fetch clears any prior error; a failure leaves the cache empty and
-    /// records the failure so the palette shows an inline error row.
     func refresh() async {
+        let previousRows = cachedRows
+        let previousState = currentLoadState
         do {
             cachedRows = try await runtime.buildRows(pluginID: scriptID, query: "")
             currentLoadState = .ready
@@ -88,21 +90,23 @@ final class ScriptPluginRowSource: PluginRowSource {
                 generic: L(.commandPalettePluginRowError)
             ))
         }
-        onRowsChanged()
+        if cachedRows != previousRows || currentLoadState != previousState {
+            onRowsChanged()
+        }
     }
 
     func rows() -> [PluginRowDescriptor] {
         cachedRows
     }
 
-    /// Force the source into a failed state with a caller-supplied message, used
-    /// when a Dev Plugin reload refuses at the manifest boundary (before any
-    /// runtime invocation can report it). Clears the cached rows and nudges the
-    /// visible palette to redraw.
     func reportLoadFailure(_ message: String) {
+        let previousRows = cachedRows
+        let previousState = currentLoadState
         cachedRows = []
         currentLoadState = .failed(message)
-        onRowsChanged()
+        if cachedRows != previousRows || currentLoadState != previousState {
+            onRowsChanged()
+        }
     }
 
     func loadDetail(id: String, cursor: String?) async -> PluginRowDetailResult? {

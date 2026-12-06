@@ -25,21 +25,65 @@ enum SymbolOpticalCentering {
         let size: CGSize
     }
 
-    private static var cache: [String: Ink] = [:]
+    private struct CacheKey: Hashable {
+        let symbol: String
+        let pointSize: CGFloat
+    }
+
+    private struct BalancedKey: Hashable {
+        let symbol: String
+        let pointSize: CGFloat
+        let side: CGFloat
+        let maxSide: CGFloat
+    }
+
+    private static var cache: [CacheKey: Ink] = [:]
+    private static var balancedCache: [BalancedKey: CGFloat] = [:]
 
     static func correction(symbol: String, pointSize: CGFloat) -> CGSize {
         ink(symbol: symbol, pointSize: pointSize).offset
     }
 
-    /// The point size, at most `pointSize`, that evens out how large `symbol`
-    /// reads inside a fixed tile. SF Symbols are balanced against text, not
-    /// against a square tile, so at one point size a tall clipboard or a wide
-    /// pair of windows looks a size larger than a square grid beside it.
     static func balancedPointSize(symbol: String, pointSize: CGFloat, side: CGFloat, maxSide: CGFloat) -> CGFloat {
+        let key = BalancedKey(symbol: symbol, pointSize: pointSize, side: side, maxSide: maxSide)
+        if let hit = balancedCache[key] { return hit }
         let size = ink(symbol: symbol, pointSize: pointSize).size
         let scale = balancedScale(inkSize: size, side: side, maxSide: maxSide)
-        // Half-point steps keep the per-size measurement cache small.
-        return (pointSize * scale * 2).rounded() / 2
+        let balanced = (pointSize * scale * 2).rounded() / 2
+        balancedCache[key] = balanced
+        return balanced
+    }
+
+    static func prewarm(symbols: [String], pointSizes: [CGFloat]) {
+        var seen = Set<String>()
+        for symbol in symbols where seen.insert(symbol).inserted {
+            for pointSize in pointSizes {
+                _ = ink(symbol: symbol, pointSize: pointSize)
+            }
+        }
+    }
+
+    static func prewarmPaletteSymbols(_ symbols: [String], batchSize: Int = 6) async {
+        var seen = Set<String>()
+        let unique = symbols.filter { seen.insert($0).inserted }
+        var index = 0
+        while index < unique.count {
+            if Task.isCancelled { return }
+            let end = min(index + batchSize, unique.count)
+            for symbol in unique[index..<end] {
+                let balanced = balancedPointSize(
+                    symbol: symbol,
+                    pointSize: 14,
+                    side: 13.5,
+                    maxSide: 16
+                )
+                _ = correction(symbol: symbol, pointSize: balanced)
+            }
+            index = end
+            if index < unique.count {
+                await Task.yield()
+            }
+        }
     }
 
     /// The scale for an ink box of `inkSize` that goes halfway (geometrically)
@@ -55,7 +99,7 @@ enum SymbolOpticalCentering {
     }
 
     private static func ink(symbol: String, pointSize: CGFloat) -> Ink {
-        let key = "\(symbol)@\(pointSize)"
+        let key = CacheKey(symbol: symbol, pointSize: pointSize)
         if let hit = cache[key] { return hit }
         let ink = measure(symbol: symbol, pointSize: pointSize)
         cache[key] = ink

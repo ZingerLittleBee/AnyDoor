@@ -1,8 +1,11 @@
+import CoreData
+import Darwin
 import Foundation
 import PluginInterface
 import SwiftData
 import OSLog
 import Observation
+import os
 
 private let logger = Logger(subsystem: "dev.bybee.AnyDoor", category: "hosts")
 
@@ -18,11 +21,27 @@ enum HostsManagerError: Error {
 /// Persisted state always equals what was successfully applied to the system.
 @Observable @MainActor
 final class HostsManager {
+    struct LiveFileSignature: Equatable {
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+        let inode: UInt64
+
+        static func statPath(_ path: String) -> LiveFileSignature? {
+            var st = stat()
+            guard fstatat(AT_FDCWD, path, &st, 0) == 0 else { return nil }
+            return LiveFileSignature(
+                mtimeSec: st.st_mtimespec.tv_sec,
+                mtimeNsec: st.st_mtimespec.tv_nsec,
+                size: st.st_size,
+                inode: st.st_ino
+            )
+        }
+    }
+
     static func makeDefault(host: PluginHostContext) -> HostsManager {
         HostsManager(
             makeWriter: {
-                // Re-evaluate on every write so the privileged helper is used as soon
-                // as the user approves it — without requiring an app relaunch.
                 if host.helper.readiness() == .enabled {
                     return PrivilegedHostsWriter(host: host)
                 }
@@ -35,6 +54,9 @@ final class HostsManager {
                     encoding: .utf8
                 )
             },
+            liveFileSignature: {
+                LiveFileSignature.statPath("/etc/hosts")
+            },
             host: host
         )
     }
@@ -44,17 +66,20 @@ final class HostsManager {
     private(set) var systemHosts: String = ""
     private(set) var lastError: String?
 
-    // MARK: - Writer factory (re-evaluated per write so helper approval takes effect immediately)
     private let makeWriter: () -> HostsWriter
     private let backup: HostsBackupStore
-    // Throwing: a failed read of `/etc/hosts` must abort composing/applying, never
-    // fall back to an empty string (which would destroy the system's own entries).
     private let readLiveHosts: () throws -> String
+    private let liveFileSignature: (() -> LiveFileSignature?)?
     private let host: PluginHostContext?
     private var modelContainer: ModelContainer?
-    /// The exact file reconciled with the displayed profiles, never a fresh
-    /// baseline silently substituted while an edit or authorization is pending.
     private var liveSnapshot: String?
+    private var parsedLiveSnapshot: String?
+    private var lastLiveSignature: LiveFileSignature?
+    private var hasLoadedOnce = false
+    private var needsLocalReload = false
+    @ObservationIgnored private let externalSaveDirty = OSAllocatedUnfairLock(initialState: false)
+    @ObservationIgnored private let suppressingSaveNotification = OSAllocatedUnfairLock(initialState: false)
+    @ObservationIgnored private var contextSaveObserver: HostsContextSaveObserverToken?
 
     // MARK: - Debounce / serialization state
     private let debounceInterval: Duration
@@ -69,35 +94,50 @@ final class HostsManager {
 
     // MARK: - Init
 
-    /// Designated initialiser. Accepts a factory so the writer can be re-resolved per write.
     init(makeWriter: @escaping () -> HostsWriter,
          backup: HostsBackupStore,
          readLiveHosts: @escaping () throws -> String,
          debounceInterval: Duration = .milliseconds(150),
+         liveFileSignature: (() -> LiveFileSignature?)? = nil,
          host: PluginHostContext? = nil) {
         self.makeWriter = makeWriter
         self.backup = backup
         self.readLiveHosts = readLiveHosts
         self.debounceInterval = debounceInterval
+        self.liveFileSignature = liveFileSignature
         self.host = host
     }
 
-    /// Convenience initialiser for tests that supply a fixed writer.
     convenience init(writer: HostsWriter,
                      backup: HostsBackupStore,
                      readLiveHosts: @escaping () throws -> String,
                      debounceInterval: Duration = .milliseconds(150),
                      host: PluginHostContext? = nil) {
         self.init(makeWriter: { writer }, backup: backup, readLiveHosts: readLiveHosts,
-                  debounceInterval: debounceInterval, host: host)
+                  debounceInterval: debounceInterval, liveFileSignature: nil, host: host)
     }
 
     func bootstrap(modelContainer: ModelContainer) {
-        // Helper registration is an install-time act and lives in
-        // `HostsNativePlugin.activate()` — bootstrap only wires the store.
         self.modelContainer = modelContainer
         acceptsMutations = true
+        installContextSaveObserver()
+        needsLocalReload = true
         reload()
+    }
+
+    private func installContextSaveObserver() {
+        let dirtyFlag = externalSaveDirty
+        let suppressFlag = suppressingSaveNotification
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSManagedObjectContext.didSaveObjectsNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            if !suppressFlag.withLock({ $0 }) {
+                dirtyFlag.withLock { $0 = true }
+            }
+        }
+        contextSaveObserver = HostsContextSaveObserverToken(observer: observer)
     }
 
     /// Stop accepting mutations, cancel work that has not reached the writer,
@@ -117,6 +157,7 @@ final class HostsManager {
 
         if modelContainer?.mainContext.hasChanges == true {
             modelContainer?.mainContext.rollback()
+            needsLocalReload = true
             reload()
         }
     }
@@ -129,60 +170,96 @@ final class HostsManager {
 
     func reload() {
         guard let context = modelContainer?.mainContext else { return }
+        let currentSignature = liveFileSignature?()
+        let hasExternalSave = externalSaveDirty.withLock { $0 }
+        if hasLoadedOnce,
+           !needsLocalReload,
+           !hasExternalSave,
+           lastError == nil,
+           liveSnapshot != nil,
+           parsedLiveSnapshot == liveSnapshot,
+           applyTask == nil,
+           activeDirectOperations == 0,
+           !context.hasChanges,
+           let currentSignature,
+           currentSignature == lastLiveSignature {
+            return
+        }
+        needsLocalReload = false
+        externalSaveDirty.withLock { $0 = false }
         do {
-            profiles = try context.fetch(
+            let fetched = try context.fetch(
                 FetchDescriptor<HostProfile>(sortBy: [SortDescriptor(\.displayOrder)])
             )
-            // A palette refresh during authorization must not undo pending toggles.
+            if !hasLoadedOnce || fetched.map(\.id) != profiles.map(\.id) {
+                profiles = fetched
+            }
             guard applyTask == nil, activeDirectOperations == 0 else { return }
             let live = try readLive()
+            if live == liveSnapshot && parsedLiveSnapshot == live {
+                lastLiveSignature = liveFileSignature?() ?? currentSignature
+                hasLoadedOnce = true
+                return
+            }
             let parsed = HostsFile.parse(live)
             let recovered: [(name: String?, content: String)]
             do {
                 recovered = try HostsFile.managedProfiles(in: live)
             } catch {
-                // Keep every line visible, but refuse to guess which block to own.
-                systemHosts = live
+                if systemHosts != live {
+                    systemHosts = live
+                }
+                parsedLiveSnapshot = nil
                 throw HostsManagerError.unsafeManagedBlock
             }
-            systemHosts = [parsed.prefix, parsed.suffix].filter { !$0.isEmpty }.joined(separator: "\n")
-            guard live != liveSnapshot else { return }
+            let nextSystemHosts = [parsed.prefix, parsed.suffix].filter { !$0.isEmpty }.joined(separator: "\n")
+            if systemHosts != nextSystemHosts {
+                systemHosts = nextSystemHosts
+            }
+            parsedLiveSnapshot = live
+            guard live != liveSnapshot else {
+                lastLiveSignature = liveFileSignature?() ?? currentSignature
+                hasLoadedOnce = true
+                return
+            }
 
             var matched = Set<UUID>()
             var liveOrder: [HostProfile] = []
+            var workingProfiles = fetched
             for entry in recovered {
                 let name = entry.name ?? L(host, .hostsProfileRecoveredName)
                 let content = entry.content.trimmingCharacters(in: .newlines)
                 let profile: HostProfile
-                if let existing = profiles.first(where: {
+                if let existing = workingProfiles.first(where: {
                     !matched.contains($0.id) && ($0.name == name || entry.name == nil)
                         && $0.content.trimmingCharacters(in: .newlines) == content
                 }) {
                     profile = existing
                 } else {
-                    // Never overwrite a saved profile with different content,
-                    // even when an external tool reused its name.
                     profile = HostProfile(
                         name: name, content: content,
-                        displayOrder: (profiles.map(\.displayOrder).max() ?? 0) + 100
+                        displayOrder: (workingProfiles.map(\.displayOrder).max() ?? 0) + 100
                     )
                     context.insert(profile)
-                    profiles.append(profile)
+                    workingProfiles.append(profile)
                 }
                 matched.insert(profile.id)
                 liveOrder.append(profile)
             }
-            // Preserve live ordering: duplicate hostnames can depend on which
-            // mapping appears first, even if the saved display order differs.
-            profiles = liveOrder + profiles.filter { !matched.contains($0.id) }
-            for (index, profile) in profiles.enumerated() {
+            let reordered = liveOrder + workingProfiles.filter { !matched.contains($0.id) }
+            if reordered.map(\.id) != profiles.map(\.id) {
+                profiles = reordered
+            }
+            for (index, profile) in reordered.enumerated() {
                 profile.displayOrder = Double(index + 1) * 100
             }
-            for profile in profiles where !profile.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            for profile in reordered where !profile.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 profile.isActive = matched.contains(profile.id)
             }
             if context.hasChanges {
                 do {
+                    suppressingSaveNotification.withLock { $0 = true }
+                    defer { suppressingSaveNotification.withLock { $0 = false } }
                     try context.save()
                 } catch {
                     context.rollback()
@@ -193,21 +270,27 @@ final class HostsManager {
                 }
             }
             liveSnapshot = live
+            lastLiveSignature = liveFileSignature?() ?? currentSignature
+            hasLoadedOnce = true
         } catch {
             liveSnapshot = nil
+            parsedLiveSnapshot = nil
+            lastLiveSignature = nil
             lastError = message(for: error)
         }
     }
 
-    func refresh() { reload() }
-
-    // MARK: - Mutations
+    func refresh() {
+        needsLocalReload = true
+        reload()
+    }
 
     func createProfile(name: String, content: String = "") {
         guard acceptsMutations, let context = modelContainer?.mainContext else { return }
         let nextOrder = (profiles.map(\.displayOrder).max() ?? 0) + 100
         context.insert(HostProfile(name: name, content: content, displayOrder: nextOrder))
         try? context.save()
+        needsLocalReload = true
         reload()
     }
 
@@ -223,27 +306,17 @@ final class HostsManager {
         )
         context.insert(duplicate)
         try? context.save()
+        needsLocalReload = true
         reload()
         return profiles.first { $0.id == duplicate.id }
     }
 
-    /// Delete a profile. For an active profile the invariant "persisted state
-    /// equals what was applied" must hold: remove its managed block from the
-    /// system first and only drop the DB row once that write succeeds, so a
-    /// failed write leaves the row (and its block) intact instead of orphaning it.
     func deleteProfile(_ profile: HostProfile) async {
         guard acceptsMutations, let context = modelContainer?.mainContext else { return }
         if profile.isActive {
-            // Deactivate in memory and apply; the row is only deleted on success.
             profile.isActive = false
             let applied = await scheduleApply()
             guard acceptsMutations else { return }
-            // scheduleApply coalesces concurrent callers into one task and returns
-            // the shared last-iteration result, so its Bool alone can report a
-            // batch-mate's success — including a no-op retry after a failed write
-            // whose rollback() restored `isActive` to true. Gate the irreversible
-            // delete on the fact that matters: this profile's deactivation was
-            // actually applied and saved (`isActive` stayed false).
             guard applied, !profile.isActive else {
                 if lastError == nil { lastError = L(host, .hostsErrorDeleteFailed) }
                 return
@@ -251,6 +324,7 @@ final class HostsManager {
         }
         context.delete(profile)
         try? context.save()
+        needsLocalReload = true
         reload()
     }
 
@@ -275,6 +349,7 @@ final class HostsManager {
             await scheduleApply()
         } else {
             try? modelContainer?.mainContext.save()
+            needsLocalReload = true
             reload()
         }
     }
@@ -309,10 +384,12 @@ final class HostsManager {
             guard systemHosts == expectedSystemContent else { throw HostsManagerError.liveChanged }
             try await applyContent(composedContent(systemPrefix: newContent))
             lastError = backupError != nil ? L(host, .hostsErrorBackupFailed) : nil
+            needsLocalReload = true
             reload()
         } catch {
             lastError = message(for: error)
             logger.error("System hosts edit failed: \(error)")
+            needsLocalReload = true
             reload()
         }
     }
@@ -335,8 +412,11 @@ final class HostsManager {
             let expected = try readLive()
             try await writer.write(original, replacing: expected)
             liveSnapshot = nil
+            parsedLiveSnapshot = nil
+            lastLiveSignature = nil
             for p in profiles { p.isActive = false }
             try? modelContainer?.mainContext.save()
+            needsLocalReload = true
             reload()
         } catch {
             lastError = String(describing: error)
@@ -355,6 +435,7 @@ final class HostsManager {
             applyTask = Task { @MainActor in
                 defer {
                     self.applyTask = nil
+                    self.needsLocalReload = true
                     self.reload()
                 }
                 do {
@@ -387,6 +468,7 @@ final class HostsManager {
     private func endDirectOperation() {
         activeDirectOperations -= 1
         guard activeDirectOperations == 0 else { return }
+        needsLocalReload = true
         reload()
         let waiters = operationDrainWaiters
         operationDrainWaiters.removeAll()
@@ -426,13 +508,14 @@ final class HostsManager {
             } else {
                 lastError = nil
             }
+            needsLocalReload = true
             reload()
             return true
         } catch {
-            // Discard unsaved in-memory mutations so reload() sees the persisted state.
             modelContainer?.mainContext.rollback()
             lastError = message(for: error)
             logger.error("Apply failed: \(error)")
+            needsLocalReload = true
             reload()
             return false
         }
@@ -469,6 +552,7 @@ final class HostsManager {
         let writer = makeWriter()
         try await writer.write(content, replacing: live)
         liveSnapshot = content
+        lastLiveSignature = nil
     }
 
     /// Read the live `/etc/hosts`, mapping any failure to `liveReadFailed` so
@@ -506,5 +590,17 @@ final class HostsManager {
             return L(host, .hostsErrorHelperApprovalRequired)
         }
         return String(describing: error)
+    }
+}
+
+private final class HostsContextSaveObserverToken: @unchecked Sendable {
+    private let observer: NSObjectProtocol
+
+    init(observer: NSObjectProtocol) {
+        self.observer = observer
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(observer)
     }
 }

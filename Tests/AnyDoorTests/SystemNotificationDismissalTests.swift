@@ -265,6 +265,10 @@ private final class FixtureReader: NotificationTreeReading {
         return application.children.isEmpty ? .empty : .value(application.children)
     }
 
+    func role(of node: FixtureNode) -> NotificationTreeRead<String> {
+        .empty
+    }
+
     func subrole(of node: FixtureNode) -> NotificationTreeRead<String> {
         subroleReads.append(node.id)
         return read(node, .subrole, node.subrole)
@@ -277,6 +281,14 @@ private final class FixtureReader: NotificationTreeReading {
     func title(of window: FixtureNode) -> NotificationTreeRead<String> {
         titleReads.append(window.id)
         return read(window, .title, window.title)
+    }
+
+    func description(of node: FixtureNode) -> NotificationTreeRead<String> {
+        .empty
+    }
+
+    func help(of node: FixtureNode) -> NotificationTreeRead<String> {
+        .empty
     }
 
     func children(of node: FixtureNode) -> NotificationTreeRead<[FixtureNode]> {

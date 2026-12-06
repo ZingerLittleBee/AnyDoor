@@ -3,7 +3,7 @@ import AppKit
 import PluginInterface
 
 /// One labelled group of rows in the command palette.
-struct CommandPaletteSection: Identifiable {
+struct CommandPaletteSection: Identifiable, Equatable {
     /// Raw string-catalog key for the header. Raw (not `L10n.Key`) because
     /// plugin row sources declare their section title as a catalog key
     /// string; Core sections keep the typed convenience initializer.
@@ -676,20 +676,121 @@ final class CommandPaletteState {
         }
     }
 
-    /// Replace the root sections after the off-main installed-apps scan resolves.
-    /// `@Observable` re-renders the picker; `query`/`selectedIndex`/drill-in state
-    /// are intentionally left untouched so a typing/drilling user isn't disturbed.
+    private(set) var scrollResetRevision: UInt64 = 0
+
+    func updateHyperFlags(_ newFlags: Int) {
+        if hyperFlags != newFlags {
+            hyperFlags = newFlags
+        }
+    }
+
+    func resetToRoot(
+        sections: [CommandPaletteSection]? = nil,
+        hyperFlags: Int? = nil,
+        quicklinkTemplateCandidates: [QuicklinkTemplateCandidate]? = nil,
+        pluginRowSources: [CommandPaletteExtensions.RowSourceRegistration]? = nil
+    ) {
+        if let hyperFlags {
+            updateHyperFlags(hyperFlags)
+        }
+        if let sections {
+            updateSections(
+                sections,
+                quicklinkTemplateCandidates: quicklinkTemplateCandidates,
+                pluginRowSources: pluginRowSources
+            )
+        }
+        portRefreshTask?.cancel()
+        portRefreshTask = nil
+        if pendingConfirmation != nil {
+            pendingConfirmation = nil
+        }
+        if level != .root {
+            level = .root
+        }
+        if !navigationStack.isEmpty {
+            navigationStack = []
+        }
+        if activeDevToolScope != nil {
+            activeDevToolScope = nil
+        }
+        if !query.isEmpty {
+            query = ""
+        }
+        if selectedIndex != 0 {
+            selectedIndex = 0
+        }
+        navigationRevision += 1
+        scrollResetRevision &+= 1
+    }
+
+    func enterFreshArgumentInput(
+        quicklinkID: UUID,
+        title: String,
+        link: String,
+        openWithBundleID: String?,
+        hyperFlags: Int? = nil
+    ) {
+        if let hyperFlags {
+            updateHyperFlags(hyperFlags)
+        }
+        portRefreshTask?.cancel()
+        portRefreshTask = nil
+        if pendingConfirmation != nil {
+            pendingConfirmation = nil
+        }
+        level = .root
+        navigationStack = []
+        activeDevToolScope = nil
+        query = ""
+        selectedIndex = 0
+        enterArgumentInput(
+            quicklinkID: quicklinkID,
+            title: title,
+            link: link,
+            openWithBundleID: openWithBundleID
+        )
+    }
+
+    @discardableResult
     func updateSections(
         _ sections: [CommandPaletteSection],
         quicklinkTemplateCandidates: [QuicklinkTemplateCandidate]? = nil,
         pluginRowSources: [CommandPaletteExtensions.RowSourceRegistration]? = nil
-    ) {
-        allSections = sections
-        if let quicklinkTemplateCandidates {
+    ) -> Bool {
+        var changed = false
+        if allSections != sections {
+            allSections = sections
+            changed = true
+        }
+        if let quicklinkTemplateCandidates,
+           self.quicklinkTemplateCandidates != quicklinkTemplateCandidates {
             self.quicklinkTemplateCandidates = quicklinkTemplateCandidates
+            changed = true
         }
         if let pluginRowSources {
-            rowSources = pluginRowSources
+            derivedCache = nil
+            if !Self.rowSourcesEqual(rowSources, pluginRowSources) {
+                rowSources = pluginRowSources
+                changed = true
+            }
+        }
+        if changed {
+            sectionsVersion &+= 1
+            derivedCache = nil
+        }
+        return changed
+    }
+
+    private static func rowSourcesEqual(
+        _ lhs: [CommandPaletteExtensions.RowSourceRegistration],
+        _ rhs: [CommandPaletteExtensions.RowSourceRegistration]
+    ) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).allSatisfy { left, right in
+            left.key == right.key
+                && left.sectionTitleKey == right.sectionTitleKey
+                && ObjectIdentifier(left.source) == ObjectIdentifier(right.source)
         }
     }
 
@@ -767,18 +868,8 @@ final class CommandPaletteState {
         return DevToolScope.allCases.filter { $0.keyword.hasPrefix(needle) }
     }
 
-    /// Whether the bottom toolbar (the "更新汇率" footer) should show — only in a
-    /// currency context: a currency conversion row is visible, or the query is a
-    /// currency-shaped expression with no rate table yet (so the user can refresh
-    /// to recover). Unit / time-zone / plain search keep the toolbar hidden.
     var isCurrencyContext: Bool {
-        guard isAtRoot else { return false }
-        let hasCurrencyRow = flatEntries.contains { entry in
-            if case .conversion(let result) = entry.source { return result.kind == .currency }
-            return false
-        }
-        if hasCurrencyRow { return true }
-        return currencyRatesProvider() == nil && CurrencyConversion.isCurrencyQuery(query)
+        resolvedSnapshot().isCurrencyContext
     }
 
     /// Enter a scope directly (committing a suggestion row), clearing the body so
@@ -840,10 +931,15 @@ final class CommandPaletteState {
         return .poppedToRoot
     }
 
-    /// Option entries filtered by the second-level query.
     var filteredOptionEntries: [PanelEntry] {
-        guard case .options(let optionsLevel) = level else { return [] }
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard case .options = level else { return [] }
+        return resolvedSnapshot().flatEntries
+    }
+
+    private func computeFilteredOptionEntries(
+        _ optionsLevel: OptionsLevel,
+        trimmed: String
+    ) -> [PanelEntry] {
         guard !trimmed.isEmpty else { return optionsLevel.entries }
         return CommandPaletteQueryMatch.ranked(optionsLevel.entries) { entry in
             CommandPaletteQueryMatch.rank(
@@ -854,26 +950,54 @@ final class CommandPaletteState {
         }.map(\.item)
     }
 
-    /// Bumped when an async plugin row source finishes (re)loading, so a visible
-    /// palette recomputes its sections without disturbing query/selection/
-    /// drill-in. Read inside `pluginRowSections` purely to register the
-    /// Observation dependency (the row source object mutates out of band).
     private(set) var pluginRowRevision = 0
 
-    /// Note that a plugin row source's rows or load state changed out of band.
-    func notePluginRowsChanged() { pluginRowRevision += 1 }
+    func notePluginRowsChanged() {
+        derivedCache = nil
+        pluginRowRevision += 1
+    }
 
     private(set) var allSections: [CommandPaletteSection]
     private(set) var quicklinkTemplateCandidates: [QuicklinkTemplateCandidate]
-    let hyperFlags: Int
+    private(set) var hyperFlags: Int
     private let portInventory: PortInventory
     private var portRefreshTask: Task<Void, Never>?
-    /// The plugin row sources searchable at the root (hosts profiles today).
-    /// Injected so the sections are unit-testable without the registry.
     private var rowSources: [CommandPaletteExtensions.RowSourceRegistration]
-    /// Source of the currency rate table for inline currency conversion. Injected
-    /// (like `rowSources`) so conversion tests stay deterministic.
     private let currencyRatesProvider: () -> RateTable?
+
+    @ObservationIgnored private var sectionsVersion: UInt64 = 0
+    @ObservationIgnored private var derivedCache: DerivedCache?
+
+    private struct PluginRowSnapshot: Equatable {
+        let key: PluginRowSourceKey
+        let sectionTitleKey: String
+        let loadState: PluginRowLoadState
+        let rows: [PluginRowDescriptor]
+    }
+
+    private struct DerivedKey: Equatable {
+        let level: Level
+        let query: String
+        let activeDevToolScope: DevToolScope?
+        let sectionsVersion: UInt64
+        let pluginRowRevision: Int
+        let localizationRevision: UInt64
+        let portRecords: [PortRecord]?
+        let currencyRates: RateTable?
+        let pluginRowSnapshots: [PluginRowSnapshot]?
+    }
+
+    private struct DerivedSnapshot {
+        let filteredSections: [CommandPaletteSection]
+        let flattenedItems: [CommandPalettePicker.CommandPaletteListItem]
+        let flatEntries: [PanelEntry]
+        let isCurrencyContext: Bool
+    }
+
+    private struct DerivedCache {
+        let key: DerivedKey
+        let snapshot: DerivedSnapshot
+    }
 
     init(
         sections: [CommandPaletteSection],
@@ -891,54 +1015,177 @@ final class CommandPaletteState {
         self.currencyRatesProvider = currencyRatesProvider
     }
 
-    /// Sections after applying the query filter, with empty sections dropped.
     var filteredSections: [CommandPaletteSection] {
-        guard isAtRoot else { return [] }
-        // Scope mode: the list is exclusive to the badged tool's rows; no app /
-        // command / port search leaks in. An empty body shows an empty list.
-        if let scope = activeDevToolScope {
-            let results = DevTools.results(scope: scope, body: query)
-            return results.isEmpty ? [] : [makeDevToolsSection(from: results)]
-        }
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return allSections }
-        var sections = rankedRootSections(query: trimmed)
-        // Insert dedicated synthetic sections at index 0 in reverse priority
-        // order, so the last inserted ends up on top. Final order: quicklink
-        // argument, dev-tool keyword-completion hint, calc, conversion, ports,
-        // dev tools. Normal plugin root rows rank with Core sections rather
-        // than occupying a reserved slot.
-        if let dev = devToolsSection(matching: trimmed) {
-            sections.insert(dev, at: 0)
-        }
-        if let ports = portSection(matching: trimmed) {
-            sections.insert(ports, at: 0)
-        }
-        if let conversion = conversionSection(matching: trimmed) {
-            sections.insert(conversion, at: 0)
-        }
-        if let calc = calcSection(matching: trimmed) {
-            sections.insert(calc, at: 0)
-        }
-        // Keyword-completion hint sits on top so it is selected by default:
-        // pressing Return enters the scope while the user is still typing.
-        if let suggestions = devToolSuggestionSection(matching: trimmed) {
-            sections.insert(suggestions, at: 0)
-        }
-        if let quicklinkArgument = quicklinkArgumentSection(matching: trimmed) {
-            sections.insert(quicklinkArgument, at: 0)
-        }
-        return sections
+        resolvedSnapshot().filteredSections
     }
 
-    /// Filter Core and plugin root sections, showing each section header at
-    /// most once. Sections are ordered by their best-ranked entry, so the top
-    /// row is always a best match and a plugin section with only `.other`
-    /// hits stays below a Core title prefix; entries rank within their
-    /// section. Equal ranks keep the original section and entry order
-    /// (plugin sources first, then Core `allSections`).
-    private func rankedRootSections(query: String) -> [CommandPaletteSection] {
-        let combined = pluginRowSections(matching: query) + allSections
+    var flattenedItems: [CommandPalettePicker.CommandPaletteListItem] {
+        resolvedSnapshot().flattenedItems
+    }
+
+    private func resolvedSnapshot() -> DerivedSnapshot {
+        let currentLevel = level
+        let currentQuery = query
+        let currentScope = activeDevToolScope
+        _ = allSections
+        _ = quicklinkTemplateCandidates
+        let currentPluginRowRev = pluginRowRevision
+        let currentLocalizationRev = LocalizationManager.shared.revision
+
+        let trimmed = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needsDynamicRootData = currentLevel == .root && currentScope == nil && !trimmed.isEmpty
+        let currentPortRecords: [PortRecord]? =
+            (needsDynamicRootData && Self.portSearchNeedle(from: trimmed) != nil)
+            ? portInventory.records
+            : nil
+        let currentRates: RateTable? = needsDynamicRootData ? currencyRatesProvider() : nil
+        let currentPluginRows: [PluginRowSnapshot]? =
+            (needsDynamicRootData && !rowSources.isEmpty)
+            ? capturePluginRowSnapshots()
+            : nil
+
+        let key = DerivedKey(
+            level: currentLevel,
+            query: currentQuery,
+            activeDevToolScope: currentScope,
+            sectionsVersion: sectionsVersion,
+            pluginRowRevision: currentPluginRowRev,
+            localizationRevision: currentLocalizationRev,
+            portRecords: currentPortRecords,
+            currencyRates: currentRates,
+            pluginRowSnapshots: currentPluginRows
+        )
+        if let cached = derivedCache, cached.key == key {
+            return cached.snapshot
+        }
+
+        let snapshot = computeSnapshot(
+            level: currentLevel,
+            query: currentQuery,
+            trimmed: trimmed,
+            scope: currentScope,
+            rates: currentRates,
+            pluginRowSnapshots: currentPluginRows ?? []
+        )
+        derivedCache = DerivedCache(key: key, snapshot: snapshot)
+        return snapshot
+    }
+
+    private func capturePluginRowSnapshots() -> [PluginRowSnapshot] {
+        rowSources.map { registration in
+            let loadState = registration.source.loadState
+            let rows: [PluginRowDescriptor]
+            if case .ready = loadState {
+                rows = registration.source.rows()
+            } else {
+                rows = []
+            }
+            return PluginRowSnapshot(
+                key: registration.key,
+                sectionTitleKey: registration.sectionTitleKey,
+                loadState: loadState,
+                rows: rows
+            )
+        }
+    }
+
+    private func computeSnapshot(
+        level: Level,
+        query: String,
+        trimmed: String,
+        scope: DevToolScope?,
+        rates: RateTable?,
+        pluginRowSnapshots: [PluginRowSnapshot]
+    ) -> DerivedSnapshot {
+        switch level {
+        case .root:
+            let sections: [CommandPaletteSection]
+            var currencyContext = false
+            if let scope {
+                let results = DevTools.results(scope: scope, body: query)
+                sections = results.isEmpty ? [] : [makeDevToolsSection(from: results)]
+            } else if trimmed.isEmpty {
+                sections = allSections
+            } else {
+                var ranked = rankedRootSections(query: trimmed, pluginRowSnapshots: pluginRowSnapshots)
+                if let dev = devToolsSection(matching: trimmed) {
+                    ranked.insert(dev, at: 0)
+                }
+                if let ports = portSection(matching: trimmed) {
+                    ranked.insert(ports, at: 0)
+                }
+                if let conversion = conversionSection(matching: trimmed, rates: rates) {
+                    ranked.insert(conversion, at: 0)
+                }
+                if let calc = calcSection(matching: trimmed) {
+                    ranked.insert(calc, at: 0)
+                }
+                if let suggestions = devToolSuggestionSection(matching: trimmed) {
+                    ranked.insert(suggestions, at: 0)
+                }
+                if let quicklinkArgument = quicklinkArgumentSection(matching: trimmed) {
+                    ranked.insert(quicklinkArgument, at: 0)
+                }
+                sections = ranked
+            }
+            let flat = sections.flatMap(\.entries)
+            if scope == nil && !trimmed.isEmpty {
+                let hasCurrencyRow = flat.contains { entry in
+                    if case .conversion(let result) = entry.source { return result.kind == .currency }
+                    return false
+                }
+                currencyContext = hasCurrencyRow || (rates == nil && CurrencyConversion.isCurrencyQuery(query))
+            }
+            let items = CommandPalettePicker.CommandPaletteListItem.flatten(sections)
+            return DerivedSnapshot(
+                filteredSections: sections,
+                flattenedItems: items,
+                flatEntries: flat,
+                isCurrencyContext: currencyContext
+            )
+        case .options(let optionsLevel):
+            return DerivedSnapshot(
+                filteredSections: [],
+                flattenedItems: [],
+                flatEntries: computeFilteredOptionEntries(optionsLevel, trimmed: trimmed),
+                isCurrencyContext: false
+            )
+        case .argumentInput:
+            return DerivedSnapshot(
+                filteredSections: [],
+                flattenedItems: [],
+                flatEntries: argumentInputEntry().map { [$0] } ?? [],
+                isCurrencyContext: false
+            )
+        case .pluginArgumentInput:
+            return DerivedSnapshot(
+                filteredSections: [],
+                flattenedItems: [],
+                flatEntries: pluginArgumentInputEntry().map { [$0] } ?? [],
+                isCurrencyContext: false
+            )
+        case .detail:
+            return DerivedSnapshot(
+                filteredSections: [],
+                flattenedItems: [],
+                flatEntries: [],
+                isCurrencyContext: false
+            )
+        case .list(let listLevel):
+            return DerivedSnapshot(
+                filteredSections: [],
+                flattenedItems: [],
+                flatEntries: listEntries(listLevel),
+                isCurrencyContext: false
+            )
+        }
+    }
+
+    private func rankedRootSections(
+        query: String,
+        pluginRowSnapshots: [PluginRowSnapshot]
+    ) -> [CommandPaletteSection] {
+        let combined = pluginRowSections(matching: query, snapshots: pluginRowSnapshots) + allSections
         return CommandPaletteQueryMatch.rankedBySection(combined, items: \.entries) {
             rankedRootRank(of: $0, query: query)
         }.map { section, entries in
@@ -968,36 +1215,28 @@ final class CommandPaletteState {
         )
     }
 
-    /// Builds one section per registered plugin row source, listing every row
-    /// that matches the query — so e.g. a hosts profile is reachable by name
-    /// from the root, and typing a plugin's display name surfaces all of its
-    /// rows (see `filterRootPluginRows`). Committing a row routes back to its
-    /// owning source by the descriptor's declared semantics (ADR-0007).
-    private func pluginRowSections(matching query: String) -> [CommandPaletteSection] {
-        // Establish the Observation dependency: an async source mutates its rows
-        // and load state out of band, so a bump forces this recomputation.
-        _ = pluginRowRevision
+    private func pluginRowSections(
+        matching query: String,
+        snapshots: [PluginRowSnapshot]
+    ) -> [CommandPaletteSection] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        return rowSources.compactMap { registration in
+        return snapshots.compactMap { snapshot in
             let content: PluginRowsContent
-            switch registration.source.loadState {
+            switch snapshot.loadState {
             case .loading:
                 content = .loading
             case .failed(let message):
                 content = .failed(message)
             case .ready:
-                // Match against the section's display title too (the plugin's
-                // name), so typing that name lists every row — resolve the raw
-                // catalog key to what the user actually sees.
-                let sectionTitle = L(raw: registration.sectionTitleKey)
+                let sectionTitle = L(raw: snapshot.sectionTitleKey)
                 content = .rows(Self.filterRootPluginRows(
-                    registration.source.rows(), query: trimmed, sectionTitle: sectionTitle
+                    snapshot.rows, query: trimmed, sectionTitle: sectionTitle
                 ))
             }
-            let entries = Self.pluginContentEntries(sourceKey: registration.key, content: content)
+            let entries = Self.pluginContentEntries(sourceKey: snapshot.key, content: content)
             guard !entries.isEmpty else { return nil }
-            return CommandPaletteSection(rawTitleKey: registration.sectionTitleKey, entries: entries)
+            return CommandPaletteSection(rawTitleKey: snapshot.sectionTitleKey, entries: entries)
         }
     }
 
@@ -1199,13 +1438,10 @@ final class CommandPaletteState {
         return results.isEmpty ? nil : makeDevToolsSection(from: results)
     }
 
-    /// Builds a "Conversion" section from `Conversions.detect` (unit / time-zone /
-    /// currency). Currency rates come from the injected provider; time-zone rows
-    /// use the live clock. Committing a row copies its value.
-    private func conversionSection(matching query: String) -> CommandPaletteSection? {
+    private func conversionSection(matching query: String, rates: RateTable?) -> CommandPaletteSection? {
         let results = Conversions.detect(
             query: query,
-            rates: currencyRatesProvider(),
+            rates: rates,
             now: Date(),
             localZone: .current
         )
@@ -1337,17 +1573,8 @@ final class CommandPaletteState {
         )
     }
 
-    /// Flat list driving keyboard navigation. Sections are conceptual; the
-    /// selection index is global across all visible entries.
     var flatEntries: [PanelEntry] {
-        switch level {
-        case .root: return filteredSections.flatMap(\.entries)
-        case .options: return filteredOptionEntries
-        case .argumentInput: return argumentInputEntry().map { [$0] } ?? []
-        case .pluginArgumentInput: return pluginArgumentInputEntry().map { [$0] } ?? []
-        case .detail: return []
-        case .list(let listLevel): return listEntries(listLevel)
-        }
+        resolvedSnapshot().flatEntries
     }
 
     /// The committable rows for a pushed plugin list: a single non-interactive
