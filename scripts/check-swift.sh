@@ -129,30 +129,33 @@ if [[ "$build_only" -ne 1 ]]; then
       exit 2
     fi
 
-    if [[ "$shard_count" -le 1 ]]; then
+    xctest_bin="$active_developer/usr/bin/xctest"
+    if [[ "$shard_count" -le 1 || ! -x "$xctest_bin" ]]; then
       "$swift_compiler" test --skip-build
     else
-      shard_dir="$(mktemp -d "${TMPDIR:-/tmp}/anydoor-test-shards.XXXXXX")"
-      shard_pids=()
-      cleanup_shards() {
-        local pid
-        if [[ ${#shard_pids[@]} -gt 0 ]]; then
-          for pid in "${shard_pids[@]}"; do
-            kill "$pid" 2>/dev/null || true
-          done
-        fi
-        rm -rf "$shard_dir"
-      }
-      trap cleanup_shards EXIT
-
-      xctest_bin="$active_developer/usr/bin/xctest"
       bin_path="$("$swift_compiler" build --show-bin-path)"
       ch_bundle="$bin_path/ClipboardHistoryTests.xctest"
-      xctest_list="$shard_dir/xctest-list.txt"
-      "$swift_compiler" test --skip-build --enable-xctest --disable-swift-testing list >"$xctest_list"
+      if [[ ! -d "$ch_bundle" ]]; then
+        "$swift_compiler" test --skip-build
+      else
+        shard_dir="$(mktemp -d "${TMPDIR:-/tmp}/anydoor-test-shards.XXXXXX")"
+        shard_pids=()
+        cleanup_shards() {
+          local pid
+          if [[ ${#shard_pids[@]} -gt 0 ]]; then
+            for pid in "${shard_pids[@]}"; do
+              kill "$pid" 2>/dev/null || true
+            done
+          fi
+          rm -rf "$shard_dir"
+        }
+        trap cleanup_shards EXIT
 
-      specs_file="$shard_dir/shard-specs.txt"
-      python3 - "$xctest_list" "$shard_count" "$specs_file" <<'PY'
+        xctest_list="$shard_dir/xctest-list.txt"
+        "$swift_compiler" test --skip-build --enable-xctest --disable-swift-testing list >"$xctest_list"
+
+        specs_file="$shard_dir/shard-specs.txt"
+        python3 - "$xctest_list" "$shard_count" "$specs_file" <<'PY'
 import sys
 from pathlib import Path
 
@@ -182,53 +185,54 @@ if len(flattened) != len(ch_lines) or set(flattened) != set(ch_lines):
 out_path.write_text("\n".join(",".join(shard) for shard in non_empty) + "\n")
 PY
 
-      shard_specs=()
-      while IFS= read -r spec_line; do
-        if [[ -n "$spec_line" ]]; then
-          shard_specs+=("$spec_line")
-        fi
-      done <"$specs_file"
+        shard_specs=()
+        while IFS= read -r spec_line; do
+          if [[ -n "$spec_line" ]]; then
+            shard_specs+=("$spec_line")
+          fi
+        done <"$specs_file"
 
-      if [[ ${#shard_specs[@]} -le 1 || ! -x "$xctest_bin" || ! -d "$ch_bundle" ]]; then
-        "$swift_compiler" test --skip-build
-      else
-        shard_logs=()
-        for idx in "${!shard_specs[@]}"; do
-          shard_log="$shard_dir/shard-$((idx + 1)).log"
-          "$xctest_bin" -XCTest "${shard_specs[$idx]}" "$ch_bundle" >"$shard_log" 2>&1 &
-          shard_pids+=("$!")
-          shard_logs+=("$shard_log")
-        done
+        if [[ ${#shard_specs[@]} -le 1 ]]; then
+          "$swift_compiler" test --skip-build
+        else
+          shard_logs=()
+          for idx in "${!shard_specs[@]}"; do
+            shard_log="$shard_dir/shard-$((idx + 1)).log"
+            "$xctest_bin" -XCTest "${shard_specs[$idx]}" "$ch_bundle" >"$shard_log" 2>&1 &
+            shard_pids+=("$!")
+            shard_logs+=("$shard_log")
+          done
 
-        test_failed=0
-        for idx in "${!shard_pids[@]}"; do
+          test_failed=0
+          for idx in "${!shard_pids[@]}"; do
+            rc=0
+            wait "${shard_pids[$idx]}" || rc=$?
+            echo "=== ClipboardHistoryTests shard $((idx + 1))/${#shard_pids[@]} (exit $rc) ==="
+            cat "${shard_logs[$idx]}"
+            if [[ "$rc" -ne 0 ]]; then
+              test_failed=1
+            fi
+          done
+          shard_pids=()
+
+          echo "=== Non-ClipboardHistoryTests XCTest ==="
           rc=0
-          wait "${shard_pids[$idx]}" || rc=$?
-          echo "=== ClipboardHistoryTests shard $((idx + 1))/${#shard_pids[@]} (exit $rc) ==="
-          cat "${shard_logs[$idx]}"
+          "$swift_compiler" test --skip-build --enable-xctest --disable-swift-testing \
+            --skip '^ClipboardHistoryTests\.' || rc=$?
           if [[ "$rc" -ne 0 ]]; then
             test_failed=1
           fi
-        done
-        shard_pids=()
 
-        echo "=== Non-ClipboardHistoryTests XCTest ==="
-        rc=0
-        "$swift_compiler" test --skip-build --enable-xctest --disable-swift-testing \
-          --skip '^ClipboardHistoryTests\.' || rc=$?
-        if [[ "$rc" -ne 0 ]]; then
-          test_failed=1
-        fi
+          echo "=== Swift Testing ==="
+          rc=0
+          "$swift_compiler" test --skip-build --enable-swift-testing --disable-xctest || rc=$?
+          if [[ "$rc" -ne 0 ]]; then
+            test_failed=1
+          fi
 
-        echo "=== Swift Testing ==="
-        rc=0
-        "$swift_compiler" test --skip-build --enable-swift-testing --disable-xctest || rc=$?
-        if [[ "$rc" -ne 0 ]]; then
-          test_failed=1
-        fi
-
-        if [[ "$test_failed" -ne 0 ]]; then
-          exit 1
+          if [[ "$test_failed" -ne 0 ]]; then
+            exit 1
+          fi
         fi
       fi
     fi
