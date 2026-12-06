@@ -107,8 +107,7 @@ make release 4.2.0-beta.1
 
 The dry run changes nothing. The real command creates `chore: release
 v4.2.0-beta.1`, tags it, pushes both atomically, and follows the release
-workflow, which waits for approval of its signing job and then publishes a
-GitHub prerelease.
+workflow, which signs, notarizes, and publishes a GitHub prerelease.
 
 ### Later Betas on the same version line
 

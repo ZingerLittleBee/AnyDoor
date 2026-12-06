@@ -192,7 +192,7 @@ jobs:
       - name: Verify deployed bytes
         run: |
           deployed="$RUNNER_TEMP/deployed-appcast.xml"
-          for _ in $(seq 1 30); do
+          for _ in $(seq 1 75); do
             if curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
                  -H 'Cache-Control: no-cache' \
                  "https://anydoor.dev/appcast.xml?deployment=${GITHUB_RUN_ID}" \
@@ -200,7 +200,7 @@ jobs:
                && cmp --silent "$FEED" "$deployed"; then
               exit 0
             fi
-            sleep 5
+            sleep 2
           done
           echo "::error::https://anydoor.dev/appcast.xml still differs from the release feed"
           cmp "$FEED" "$deployed"

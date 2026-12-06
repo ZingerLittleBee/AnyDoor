@@ -1,25 +1,9 @@
 name: Release
 
-# Tag-triggered release: meta gate -> tests -> unsigned build + plugins -> one
-# approved signing job (release-build.yml) -> publish -> feed -> latest and
-# landing (Stable only) -> verify. See docs/releasing.md.
-#
-# Every job hangs off `meta`, whose job-level `if` is the switch below: while
-# the RELEASE_PIPELINE repository variable is not `actions`, a pushed tag
-# starts this workflow and every job skips.
 on:
   push:
     tags: ['v*']
 
-# The appcast is a read-modify-write of the previous release's feed, so every
-# release (stable and beta) runs strictly one after another and is never
-# cancelled halfway through notarization or upload.
-#
-# `queue: max` would keep every pending tag queued, but actionlint 1.7.12 still
-# rejects the key, so the default `single` queue applies: while one release
-# runs, a newer pending run replaces an older pending one. Push one release tag
-# at a time (cut.py waits on the run); a replaced run shows as cancelled and is
-# recovered with "Re-run all jobs". Add `queue: max` once actionlint accepts it.
 concurrency:
   group: anydoor-release
   cancel-in-progress: false
@@ -29,7 +13,6 @@ permissions: {}
 jobs:
   meta:
     name: Release gate
-    # Pipeline switch: deleting the variable pauses releases without a commit.
     if: vars.RELEASE_PIPELINE == 'actions'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -51,16 +34,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Later steps and jobs use only the validated outputs of this step, never
-      # the raw ref name.
       - name: Resolve identity
         id: identity
         env:
           TAG: ${{ github.ref_name }}
         run: python3 scripts/release/meta.py identity --tag "$TAG" --github-output "$GITHUB_OUTPUT"
 
-      # actions/checkout can materialize the pushed tag as a lightweight ref;
-      # fetch the tag object itself so the annotated-tag check sees it.
       - name: Fetch the tag object
         env:
           TAG: ${{ steps.identity.outputs.tag }}
@@ -90,9 +69,6 @@ jobs:
           python3 scripts/release/meta.py verify-tag --tag "$TAG" \
             --latest-stable-tag "$LATEST_STABLE_TAG"
 
-      # SPARKLE_PUBLIC_ED_KEY is a repository variable, not a `release`
-      # environment variable: this job references no environment, and
-      # environment variables reach only jobs that do.
       - name: Verify Info.plist
         env:
           TAG: ${{ steps.identity.outputs.tag }}
@@ -135,26 +111,33 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci.yml
     with:
-      # release-build.yml builds the universal app itself.
       skip-universal: true
+      skip-tooling: true
 
-  build:
-    name: Build and sign
-    needs: [meta, test]
+  prepare:
+    name: Build unsigned app and plugins
+    needs: meta
     permissions:
       contents: read
-      id-token: write # package-signed: OIDC token for provenance signing
-      attestations: write # package-signed: store the attestations
+    uses: ./.github/workflows/release-prepare.yml
+    with:
+      mode: signed
+
+  build:
+    name: Sign, notarize and package
+    needs: [meta, test, prepare]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/release-build.yml
-    # A called job's environment secrets resolve to empty strings unless the
-    # caller passes `secrets: inherit` (actions/runner#4453), even though its
-    # environment variables resolve. The repository has no secrets of its own,
-    # so this passes nothing else; the same applies to `feed` and `landing`.
     secrets: inherit
     with:
       mode: signed
       tag: ${{ needs.meta.outputs.tag }}
       notes-artifact: release-notes
+      app-artifact: ${{ needs.prepare.outputs.app-artifact }}
+      plugins-artifact: ${{ needs.prepare.outputs.plugins-artifact }}
       previous-tag: ${{ needs.meta.outputs.previous_tag }}
       phased-rollout-interval: ${{ needs.meta.outputs.phased_rollout_interval }}
       critical-update-version: ${{ needs.meta.outputs.critical_update_version }}
@@ -165,8 +148,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      contents: write # create, upload to and publish the draft release
-      attestations: read # gh attestation verify
+      contents: write
+      attestations: read
     outputs:
       release_id: ${{ steps.draft.outputs.release_id }}
     env:
@@ -191,8 +174,6 @@ jobs:
           name: release-notes
           path: ${{ runner.temp }}/notes
 
-      # Everything is checked locally before the draft exists: a published
-      # release cannot be changed, only replaced by a new version.
       - name: Verify checksums and the asset set
         working-directory: ${{ runner.temp }}/assets
         run: |
@@ -229,19 +210,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          shopt -s nullglob
+          pids=()
+          files=()
           for file in *; do
             gh attestation verify "$file" \
               --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-build.yml" \
               --source-ref "refs/tags/$TAG" \
               --source-digest "$GITHUB_SHA" \
-              --deny-self-hosted-runners
+              --deny-self-hosted-runners &
+            pids+=("$!")
+            files+=("$file")
           done
+          if [[ "${#pids[@]}" -eq 0 ]]; then
+            echo "::error::No release assets found to verify"
+            exit 1
+          fi
+          rc=0
+          for i in "${!pids[@]}"; do
+            if ! wait "${pids[$i]}"; then
+              echo "::error::Attestation verification failed for ${files[$i]}"
+              rc=1
+            fi
+          done
+          exit "$rc"
 
-      # From here on every call addresses the release id bound by `create`,
-      # never the tag name: GitHub allows several drafts per tag, and only this
-      # draft carries the verified bytes. publish_release.py compares remote
-      # assets by sha256 digest and publishes with make_latest=false.
       - name: Create the draft release
         id: draft
         env:
@@ -272,7 +266,6 @@ jobs:
           python3 scripts/release/publish_release.py verify --release-id "$RELEASE_ID" \
             --tag "$TAG" --assets "$RUNNER_TEMP/assets"
 
-      # `latest` stays where it is until the feed is live (the `latest` job).
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -281,9 +274,6 @@ jobs:
           python3 scripts/release/publish_release.py publish --release-id "$RELEASE_ID" \
             --tag "$TAG" --assets "$RUNNER_TEMP/assets"
 
-  # Deploys this release's appcast.xml asset, byte for byte, as the live feed.
-  # The Release is published by now, so a failure here is recovered by
-  # re-running the failed jobs, never by republishing.
   feed:
     name: Deploy the feed
     needs: [meta, publish]
@@ -294,8 +284,6 @@ jobs:
     with:
       tag: ${{ needs.meta.outputs.tag }}
 
-  # Clients up to 4.1.0 read releases/latest/download/appcast.xml, so `latest`
-  # moves only once the live feed carries the same release.
   latest:
     name: Mark the latest release
     needs: [meta, publish, feed]
@@ -303,7 +291,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write # mark the release as latest
+      contents: write
     steps:
       - name: Mark the release as latest
         env:
@@ -311,8 +299,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.meta.outputs.tag }}
           RELEASE_ID: ${{ needs.publish.outputs.release_id }}
-        # A re-run of an older run's failed jobs must not move `latest` (and,
-        # through `landing`, the site) back once a newer Stable is published.
         run: |
           newest="$(gh release list --exclude-drafts --exclude-pre-releases --limit 200 --json tagName --jq '
             [.[].tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) | ltrimstr("v") | split(".") | map(tonumber)]
@@ -328,9 +314,20 @@ jobs:
             exit 1
           fi
 
-  landing:
+  landing-build:
+    name: Build the landing site
+    needs: [meta, publish]
+    if: needs.meta.outputs.channel == 'stable'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy-landing.yml
+    with:
+      tag: ${{ needs.meta.outputs.tag }}
+      mode: build
+
+  landing-deploy:
     name: Deploy the landing site
-    needs: [meta, latest]
+    needs: [meta, latest, landing-build]
     if: needs.meta.outputs.channel == 'stable'
     permissions:
       contents: read
@@ -338,17 +335,17 @@ jobs:
     secrets: inherit
     with:
       tag: ${{ needs.meta.outputs.tag }}
+      mode: deploy
 
-  # Smoke checks against what users actually reach.
   verify:
     name: Verify the release
-    needs: [meta, feed, latest, landing]
-    if: ${{ !cancelled() && needs.feed.result == 'success' && (needs.meta.outputs.channel != 'stable' || needs.landing.result == 'success') }}
+    needs: [meta, feed, latest, landing-deploy]
+    if: ${{ !cancelled() && needs.feed.result == 'success' && (needs.meta.outputs.channel != 'stable' || needs.landing-deploy.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
-      attestations: read # gh release verify
+      attestations: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -356,36 +353,62 @@ jobs:
       VERSION: ${{ needs.meta.outputs.version }}
       CHANNEL: ${{ needs.meta.outputs.channel }}
     steps:
-      - name: Verify the release attestation
-        run: gh release verify "$TAG"
-
-      - name: Verify the live feed
+      - name: Run release smoke checks
         run: |
-          gh release download "$TAG" --pattern appcast.xml --dir "$RUNNER_TEMP/asset"
+          mkdir -p "$RUNNER_TEMP/asset"
+
+          gh release verify "$TAG" &
+          pid_release=$!
+
+          gh release download "$TAG" --pattern appcast.xml --dir "$RUNNER_TEMP/asset" &
+          pid_asset=$!
+
           curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
             -H 'Cache-Control: no-cache' "https://anydoor.dev/appcast.xml?verify=${GITHUB_RUN_ID}" \
-            -o "$RUNNER_TEMP/live-appcast.xml"
-          cmp "$RUNNER_TEMP/asset/appcast.xml" "$RUNNER_TEMP/live-appcast.xml"
+            -o "$RUNNER_TEMP/live-appcast.xml" &
+          pid_live=$!
 
-      - name: Verify the legacy feed URL
-        if: env.CHANNEL == 'stable'
-        run: |
-          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 \
-            "https://github.com/$GH_REPO/releases/latest/download/appcast.xml" \
-            -o "$RUNNER_TEMP/latest-appcast.xml"
-          cmp "$RUNNER_TEMP/asset/appcast.xml" "$RUNNER_TEMP/latest-appcast.xml"
+          pid_legacy=""
+          pid_landing=""
+          if [[ "$CHANNEL" == 'stable' ]]; then
+            curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 \
+              "https://github.com/$GH_REPO/releases/latest/download/appcast.xml" \
+              -o "$RUNNER_TEMP/latest-appcast.xml" &
+            pid_legacy=$!
 
-      - name: Verify the landing site
-        if: env.CHANNEL == 'stable'
-        run: |
-          expected="/releases/download/v$VERSION/AnyDoor-$VERSION.dmg"
-          for _ in 1 2 3 4 5 6; do
-            if curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
-                 -H 'Cache-Control: no-cache' "https://anydoor.dev/?verify=${GITHUB_RUN_ID}" \
-                 | grep -qF "$expected"; then
-              exit 0
+            (
+              expected="/releases/download/v$VERSION/AnyDoor-$VERSION.dmg"
+              for _ in $(seq 1 30); do
+                if curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
+                     -H 'Cache-Control: no-cache' "https://anydoor.dev/?verify=${GITHUB_RUN_ID}" \
+                     | grep -qF "$expected"; then
+                  exit 0
+                fi
+                sleep 2
+              done
+              echo "::error::https://anydoor.dev/ does not link $expected"
+              exit 1
+            ) &
+            pid_landing=$!
+          fi
+
+          rc=0
+          wait "$pid_release" || { echo "::error::gh release verify failed for $TAG"; rc=1; }
+          asset_ok=1
+          wait "$pid_asset" || { echo "::error::Failed to download appcast.xml from $TAG"; asset_ok=0; rc=1; }
+          live_ok=1
+          wait "$pid_live" || { echo "::error::Failed to fetch live appcast.xml"; live_ok=0; rc=1; }
+          if [[ "$asset_ok" -eq 1 && "$live_ok" -eq 1 ]]; then
+            cmp "$RUNNER_TEMP/asset/appcast.xml" "$RUNNER_TEMP/live-appcast.xml" || rc=1
+          fi
+          if [[ -n "$pid_legacy" ]]; then
+            legacy_ok=1
+            wait "$pid_legacy" || { echo "::error::Failed to fetch legacy latest appcast.xml"; legacy_ok=0; rc=1; }
+            if [[ "$asset_ok" -eq 1 && "$legacy_ok" -eq 1 ]]; then
+              cmp "$RUNNER_TEMP/asset/appcast.xml" "$RUNNER_TEMP/latest-appcast.xml" || rc=1
             fi
-            sleep 10
-          done
-          echo "::error::https://anydoor.dev/ does not link $expected"
-          exit 1
+          fi
+          if [[ -n "$pid_landing" ]]; then
+            wait "$pid_landing" || rc=1
+          fi
+          exit "$rc"
