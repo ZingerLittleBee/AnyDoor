@@ -86,6 +86,8 @@ extension ClipboardHistoryModule {
         state.lastCompletedAt = nil
         state.missingControl = nil
         state.observedReplacementControl = nil
+        state.observedWaitingControl = nil
+        state.verifiedKeyID = nil
         try saveSyncAccount(state, in: database)
         if var reset = try cloudReset(in: database, accountID: account.identifier), reset.status.isPending {
             reset.stage = .superseded
@@ -149,16 +151,30 @@ extension ClipboardHistoryModule {
         }
         let changed = try syncWrite { database in
             var state = try syncAccountState(account, in: database)
-            guard state.control != nil else { return false }
             let previousMissing = state.missingControl
             let previousReplacement = state.observedReplacementControl
-            state.missingControl = missing ? true : nil
-            if case .success(let control) = result, let control, state.canRecoverReplacement(control) {
-                state.observedReplacementControl = control
-            } else {
-                state.observedReplacementControl = nil
+            let previousWaiting = state.observedWaitingControl
+            if state.control != nil {
+                state.missingControl = missing ? true : nil
+                if case .success(let control) = result, let control, state.canRecoverReplacement(control) {
+                    state.observedReplacementControl = control
+                } else {
+                    state.observedReplacementControl = nil
+                }
             }
-            guard previousMissing != state.missingControl || previousReplacement != state.observedReplacementControl else { return false }
+            if let waiting = state.observedWaitingControl {
+                switch result {
+                case .success(let control?):
+                    if !ClipboardSyncAccountState.matchesControlIdentity(waiting, control) {
+                        state.observedWaitingControl = nil
+                    }
+                case .success(nil), .failure:
+                    state.observedWaitingControl = nil
+                }
+            }
+            guard previousMissing != state.missingControl
+                || previousReplacement != state.observedReplacementControl
+                || previousWaiting != state.observedWaitingControl else { return false }
             try saveSyncAccount(state, in: database)
             return true
         }

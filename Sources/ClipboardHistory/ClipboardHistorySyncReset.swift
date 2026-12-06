@@ -131,6 +131,8 @@ extension ClipboardHistoryModule {
         state.control = control
         state.cursor = nil
         state.candidate = nil
+        state.observedWaitingControl = nil
+        state.verifiedKeyID = nil
         try syncWrite { database in
             try retireLocalSyncCollection(accountID: state.account.identifier, in: database)
             try saveSyncAccount(state, in: database)
@@ -253,6 +255,8 @@ extension ClipboardHistoryModule {
                 state.control = control
                 state.candidate = nil
                 state.cursor = nil
+                state.observedWaitingControl = nil
+                state.verifiedKeyID = nil
                 try saveSyncAccount(state, in: database)
                 try saveCloudReset(journal, in: database)
                 try database.execute(sql: "UPDATE clipboard_sync_recovery SET phase = NULL, retry_not_before = NULL WHERE id = 1")

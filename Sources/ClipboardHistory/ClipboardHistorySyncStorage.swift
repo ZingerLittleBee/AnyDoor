@@ -10,10 +10,58 @@ struct ClipboardSyncAccountState: Codable, Sendable {
     var missingControl: Bool?
     var retiredEpochs: Set<UUID>?
     var observedReplacementControl: ClipboardSyncControl?
+    var observedWaitingControl: ClipboardSyncControl?
+    var verifiedKeyID: UUID?
 
     var recoverableReplacementControl: ClipboardSyncControl? {
         guard let replacement = observedReplacementControl, canRecoverReplacement(replacement) else { return nil }
         return replacement
+    }
+
+    var rotatableStoppedControl: ClipboardSyncControl? {
+        guard missingControl != true, recoverableReplacementControl == nil,
+              let waiting = observedWaitingControl,
+              waiting.accountID == account.identifier,
+              waiting.phase == "stopped",
+              retiredEpochs?.contains(waiting.epoch) != true else {
+            return nil
+        }
+        if let control, control.keyID != waiting.keyID || control.keyCheck != waiting.keyCheck {
+            return nil
+        }
+        return waiting
+    }
+
+    var hasVerifiedActiveKey: Bool {
+        guard missingControl != true, recoverableReplacementControl == nil,
+              observedWaitingControl == nil,
+              let control, control.accountID == account.identifier, control.phase == "active" else {
+            return false
+        }
+        return verifiedKeyID == control.keyID || lastCompletedAt != nil
+    }
+
+    func importableWaitingControl(phase: ClipboardHistorySyncPhase) -> ClipboardSyncControl? {
+        guard phase == .waitingForKey, missingControl != true, recoverableReplacementControl == nil else {
+            return nil
+        }
+        if let waiting = observedWaitingControl,
+           waiting.accountID == account.identifier,
+           waiting.phase == "active" || waiting.phase == "stopped",
+           retiredEpochs?.contains(waiting.epoch) != true {
+            if let control, control.keyID != waiting.keyID || control.keyCheck != waiting.keyCheck {
+                return nil
+            }
+            return waiting
+        }
+        if let control,
+           control.accountID == account.identifier,
+           control.phase == "active" || control.phase == "stopped",
+           retiredEpochs?.contains(control.epoch) != true,
+           verifiedKeyID != control.keyID {
+            return control
+        }
+        return nil
     }
 
     func canRecoverReplacement(_ replacement: ClipboardSyncControl) -> Bool {
@@ -21,6 +69,14 @@ struct ClipboardSyncAccountState: Codable, Sendable {
         return replacement.accountID == account.identifier && replacement.phase == "active"
             && replacement.epoch != control.epoch && retiredEpochs?.contains(replacement.epoch) != true
             && (replacement.keyID != control.keyID || replacement.keyCheck != control.keyCheck)
+    }
+
+    static func matchesControlIdentity(_ lhs: ClipboardSyncControl, _ rhs: ClipboardSyncControl) -> Bool {
+        lhs.accountID == rhs.accountID
+            && lhs.keyID == rhs.keyID
+            && lhs.keyCheck == rhs.keyCheck
+            && lhs.epoch == rhs.epoch
+            && lhs.phase == rhs.phase
     }
 }
 

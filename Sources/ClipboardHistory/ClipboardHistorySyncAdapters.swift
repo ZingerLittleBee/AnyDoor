@@ -134,8 +134,8 @@ protocol ClipboardSyncTransport: Sendable {
     /// Conditional phase transition on the permanent authority record.
     func transition(_ control: ClipboardSyncControl, to phase: String, epoch: UUID,
                     for account: ClipboardSyncAccount) async throws -> ClipboardSyncControl
-    /// Deletes a bounded metadata-only page with the resetting control CAS in
-    /// the same atomic operation. Never removes the zone or control record.
+    func rotateStoppedControl(_ control: ClipboardSyncControl, keyID: UUID, keyCheck: Data, epoch: UUID,
+                              for account: ClipboardSyncAccount) async throws -> ClipboardSyncControl
     func clearPage(for account: ClipboardSyncAccount, control: ClipboardSyncControl,
                    cursor: Data?) async throws -> ClipboardSyncCleanupPage
 }
@@ -150,6 +150,12 @@ extension ClipboardSyncTransport {
                     for account: ClipboardSyncAccount) async throws -> ClipboardSyncControl {
         throw ClipboardSyncServiceError.capabilityUnavailable
     }
+
+    func rotateStoppedControl(_ control: ClipboardSyncControl, keyID: UUID, keyCheck: Data, epoch: UUID,
+                              for account: ClipboardSyncAccount) async throws -> ClipboardSyncControl {
+        throw ClipboardSyncServiceError.capabilityUnavailable
+    }
+
     func clearPage(for account: ClipboardSyncAccount, control: ClipboardSyncControl,
                    cursor: Data?) async throws -> ClipboardSyncCleanupPage {
         throw ClipboardSyncServiceError.capabilityUnavailable

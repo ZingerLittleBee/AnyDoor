@@ -388,6 +388,34 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         }
     }
 
+    func rotateStoppedControl(_ control: ClipboardSyncControl, keyID: UUID, keyCheck: Data, epoch: UUID,
+                              for account: ClipboardSyncAccount) async throws -> ClipboardSyncControl {
+        let generation = cancellationGeneration
+        let database = try await checkedDatabase(for: account)
+        try checkCancellation(generation)
+        guard control.phase == "stopped",
+              control.accountID == account.identifier,
+              control.serverToken != nil,
+              keyID != control.keyID,
+              keyCheck.count == 32,
+              epoch != control.epoch
+        else {
+            throw ClipboardSyncServiceError.missingRemoteState
+        }
+        let next = ClipboardSyncControl(accountID: control.accountID, keyID: keyID,
+            keyCheck: keyCheck, epoch: epoch, phase: "active", serverToken: control.serverToken)
+        do {
+            let record = try controlRecord(next, account: account)
+            let saved = try await saveAtomically([record], database: database)
+            try checkCancellation(generation)
+            guard let result = saved[record.recordID] else { throw ClipboardSyncServiceError.corruptData }
+            return try decodeControl(result, account: account)
+        } catch {
+            try checkCancellation(generation)
+            throw Self.failure(error)
+        }
+    }
+
     func clearPage(for account: ClipboardSyncAccount, control: ClipboardSyncControl,
                    cursor: Data?) async throws -> ClipboardSyncCleanupPage {
         let generation = cancellationGeneration

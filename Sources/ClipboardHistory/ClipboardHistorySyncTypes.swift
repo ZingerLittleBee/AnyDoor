@@ -16,6 +16,9 @@ public struct ClipboardHistorySyncStatus: Equatable, Sendable {
     public let canClearCloudData: Bool
     public let canRecoverMissingCloudCollection: Bool
     public let canRecoverReplacedCloudCollection: Bool
+    public let canRotateStoppedCloudCollectionKey: Bool
+    public let canExportSyncRecoveryKey: Bool
+    public let canImportSyncRecoveryKey: Bool
     public let cloudReset: ClipboardHistoryCloudResetStatus?
 
     public init(
@@ -28,7 +31,10 @@ public struct ClipboardHistorySyncStatus: Equatable, Sendable {
         cloudReset: ClipboardHistoryCloudResetStatus? = nil,
         canClearCloudData: Bool = false,
         canRecoverMissingCloudCollection: Bool = false,
-        canRecoverReplacedCloudCollection: Bool = false
+        canRecoverReplacedCloudCollection: Bool = false,
+        canRotateStoppedCloudCollectionKey: Bool = false,
+        canExportSyncRecoveryKey: Bool = false,
+        canImportSyncRecoveryKey: Bool = false
     ) {
         self.isEnabled = isEnabled
         self.phase = phase
@@ -40,26 +46,45 @@ public struct ClipboardHistorySyncStatus: Equatable, Sendable {
         self.canClearCloudData = canClearCloudData
         self.canRecoverMissingCloudCollection = canRecoverMissingCloudCollection
         self.canRecoverReplacedCloudCollection = canRecoverReplacedCloudCollection
+        self.canRotateStoppedCloudCollectionKey = canRotateStoppedCloudCollectionKey
+        self.canExportSyncRecoveryKey = canExportSyncRecoveryKey
+        self.canImportSyncRecoveryKey = canImportSyncRecoveryKey
     }
 }
 
-/// Opaque confirmation bound to the account and collection shown to the user.
 public struct ClipboardHistoryCloudResetConfirmation: Equatable, Sendable {
     let account: ClipboardSyncAccount
     let control: ClipboardSyncControl
 }
 
-/// Authorizes retiring only this Mac's previously observed missing collection.
 public struct ClipboardHistoryMissingCloudCollectionRecoveryConfirmation: Equatable, Sendable {
     let account: ClipboardSyncAccount
     let previousControl: ClipboardSyncControl
 }
 
-/// Retires only this Mac's old authority after confirming the observed replacement.
 public struct ClipboardHistoryReplacedCloudCollectionRecoveryConfirmation: Equatable, Sendable {
     let account: ClipboardSyncAccount
     let previousControl: ClipboardSyncControl
     let replacementControl: ClipboardSyncControl
+}
+
+public struct ClipboardHistoryStoppedCloudCollectionKeyRotationConfirmation: Equatable, Sendable {
+    let account: ClipboardSyncAccount
+    let previousControl: ClipboardSyncControl?
+    let stoppedControl: ClipboardSyncControl
+}
+
+public enum ClipboardHistorySyncRecoveryKeyError: Error, Equatable, Sendable {
+    case invalidFormat
+    case unsupportedVersion
+    case wrongKey
+    case keyUnavailable
+    case keyLocked
+    case accessDenied
+    case capabilityUnavailable
+    case accountChanged
+    case network
+    case operationUnavailable
 }
 
 public struct ClipboardHistoryCloudResetStatus: Equatable, Sendable {

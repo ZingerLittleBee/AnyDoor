@@ -17,10 +17,22 @@ extension ClipboardHistoryModule {
                 let accountID = settings.accountID ?? ""
                 let data = try Data.fetchOne(database, sql: "SELECT state FROM clipboard_sync_accounts WHERE id = ?", arguments: [accountID])
                 let state = try data.map { try JSONDecoder().decode(ClipboardSyncAccountState.self, from: $0) }
+                let hasPendingReset = reset?.isPending == true
+                let canRecoverMissing = state?.control != nil && state?.missingControl == true
+                let canRecoverReplaced = state?.recoverableReplacementControl != nil
+                let accountChanged = phase == .failed(.accountChanged)
                 guard settings.enabled else {
-                    return ClipboardHistorySyncStatus(phase: phase == .failed(.accountChanged) ? phase : .disabled, cloudReset: reset, canClearCloudData: state?.control != nil,
-                        canRecoverMissingCloudCollection: state?.control != nil && state?.missingControl == true,
-                        canRecoverReplacedCloudCollection: state?.recoverableReplacementControl != nil)
+                    let canExport = !hasPendingReset && !accountChanged && state?.hasVerifiedActiveKey == true
+                    return ClipboardHistorySyncStatus(
+                        phase: accountChanged ? phase : .disabled,
+                        cloudReset: reset,
+                        canClearCloudData: state?.control != nil,
+                        canRecoverMissingCloudCollection: canRecoverMissing,
+                        canRecoverReplacedCloudCollection: canRecoverReplaced,
+                        canRotateStoppedCloudCollectionKey: false,
+                        canExportSyncRecoveryKey: canExport,
+                        canImportSyncRecoveryKey: false
+                    )
                 }
                 let activeEpoch = state?.control?.phase == "active" ? state?.control?.epoch.uuidString : nil
                 let uploaded: Int
@@ -35,12 +47,31 @@ extension ClipboardHistoryModule {
                     uploaded = 0
                     received = 0
                 }
-                return ClipboardHistorySyncStatus(isEnabled: true,
+                let keyHealthyForExport: Bool = switch phase {
+                case .waitingForKey, .keyLocked, .accessDenied, .capabilityUnavailable,
+                     .failed(.corruptData), .failed(.recoveryRequired), .failed(.accountChanged):
+                    false
+                default:
+                    true
+                }
+                let canRotate = !hasPendingReset && phase == .waitingForKey && state?.rotatableStoppedControl != nil
+                let canExport = !hasPendingReset && keyHealthyForExport && state?.hasVerifiedActiveKey == true
+                let canImport = !hasPendingReset && state?.importableWaitingControl(phase: phase) != nil
+                return ClipboardHistorySyncStatus(
+                    isEnabled: true,
                     phase: phase,
-                    uploadedEntryCount: uploaded, receivedEntryCount: received,
-                    withdrawnEntryCount: try syncWithdrawnCount(accountID: accountID, in: database), lastCompletedAt: state?.lastCompletedAt, cloudReset: reset, canClearCloudData: state?.control != nil,
-                    canRecoverMissingCloudCollection: state?.control != nil && state?.missingControl == true,
-                    canRecoverReplacedCloudCollection: state?.recoverableReplacementControl != nil)
+                    uploadedEntryCount: uploaded,
+                    receivedEntryCount: received,
+                    withdrawnEntryCount: try syncWithdrawnCount(accountID: accountID, in: database),
+                    lastCompletedAt: state?.lastCompletedAt,
+                    cloudReset: reset,
+                    canClearCloudData: state?.control != nil,
+                    canRecoverMissingCloudCollection: canRecoverMissing,
+                    canRecoverReplacedCloudCollection: canRecoverReplaced,
+                    canRotateStoppedCloudCollectionKey: canRotate,
+                    canExportSyncRecoveryKey: canExport,
+                    canImportSyncRecoveryKey: canImport
+                )
             }
         } catch {
             return ClipboardHistorySyncStatus(isEnabled: true, phase: .failed(.localStorage))
@@ -181,7 +212,7 @@ extension ClipboardHistoryModule {
 
     func retrySyncAutomatically() async { await runSync(allowAccountBinding: false) }
 
-    private func runSync(allowAccountBinding: Bool, explicitRetry: Bool = false) async {
+    func runSync(allowAccountBinding: Bool, explicitRetry: Bool = false) async {
         guard !syncSuspended else { return }
         if let syncTask {
             syncRerunRequested = true
@@ -226,7 +257,7 @@ extension ClipboardHistoryModule {
 
     /// Intent-only commands use the same owned task slots as polling. A mutation
     /// admitted during a pass requests another pass instead of losing its wakeup.
-    private func scheduleImmediateSync(allowAccountBinding: Bool, explicitRetry: Bool = false) {
+    func scheduleImmediateSync(allowAccountBinding: Bool, explicitRetry: Bool = false) {
         guard !syncSuspended else { return }
         if allowAccountBinding { syncAccountBindingGeneration = syncGeneration }
         syncPollTask?.cancel()
@@ -376,6 +407,13 @@ extension ClipboardHistoryModule {
             var control = try await observedSyncControl(for: account, generation: generation, services: services)
             state.missingControl = nil
             state.observedReplacementControl = nil
+            if let waiting = state.observedWaitingControl {
+                if let observed = control, ClipboardSyncAccountState.matchesControlIdentity(waiting, observed) {
+                    state.observedWaitingControl = observed
+                } else {
+                    state.observedWaitingControl = nil
+                }
+            }
             try await admitSync(generation, account: account, services: services)
             if control == nil {
                 guard state.control == nil else { throw ClipboardSyncServiceError.missingRemoteState }
@@ -388,6 +426,8 @@ extension ClipboardHistoryModule {
                     state.candidate = ClipboardSyncControl(accountID: account.identifier, keyID: keyID,
                         keyCheck: ClipboardSyncCodec.check(key: key, account: account, keyID: keyID),
                         epoch: UUID(), phase: "active", serverToken: nil)
+                    state.observedWaitingControl = nil
+                    state.verifiedKeyID = nil
                     try syncWrite { try saveSyncAccount(state, in: $0) }
                 }
                 guard let candidate = state.candidate else { throw ClipboardSyncServiceError.corruptData }
@@ -409,12 +449,14 @@ extension ClipboardHistoryModule {
             var verifiedRecoveryKey: Data?
             if state.control == nil, state.retiredEpochs?.isEmpty == false,
                state.candidate.map({ $0.keyID != control.keyID || $0.keyCheck != control.keyCheck }) ?? true {
-                // Recovery preserves a proposal for an absent collection. A fresh
-                // device can win creation with another key, but that key must be
-                // available and verified before replacing local authority.
                 let replacementKey = try await services.keys.load(account: account, keyID: control.keyID)
                 try await admitSync(generation, account: account, services: services)
                 guard let replacementKey else {
+                    if control.phase == "active" || control.phase == "stopped" {
+                        state.observedWaitingControl = control
+                        state.verifiedKeyID = nil
+                        try syncWrite { try saveSyncAccount(state, in: $0) }
+                    }
                     await finishSync(.waitingForKey, generation: generation)
                     return
                 }
@@ -426,8 +468,6 @@ extension ClipboardHistoryModule {
             }
             let activationAuthorized = try cloudActivationAuthorized()
             if let previous = state.control, previous.keyID != control.keyID || previous.keyCheck != control.keyCheck {
-                // A new collection needs separate local retirement consent.
-                // An unexpected key change within the same epoch remains corruption.
                 throw state.canRecoverReplacement(control)
                     ? ClipboardSyncServiceError.missingRemoteState : ClipboardSyncServiceError.corruptData
             }
@@ -440,10 +480,17 @@ extension ClipboardHistoryModule {
             if control.phase == "stopped" {
                 let key = try await services.keys.load(account: account, keyID: control.keyID)
                 try await admitSync(generation, account: account, services: services)
-                guard let key else { await finishSync(.waitingForKey, generation: generation); return }
+                guard let key else {
+                    state.observedWaitingControl = control
+                    state.verifiedKeyID = nil
+                    try syncWrite { try saveSyncAccount(state, in: $0) }
+                    await finishSync(.waitingForKey, generation: generation)
+                    return
+                }
                 guard key.count == 32, ClipboardSyncCodec.check(key: key, account: account, keyID: control.keyID) == control.keyCheck else {
                     throw ClipboardSyncServiceError.corruptData
                 }
+                state.observedWaitingControl = nil
                 if state.candidate == nil || state.candidate?.epoch == state.control?.epoch {
                     state.candidate = ClipboardSyncControl(accountID: account.identifier, keyID: control.keyID,
                         keyCheck: control.keyCheck, epoch: UUID(), phase: "active", serverToken: nil)
@@ -474,11 +521,19 @@ extension ClipboardHistoryModule {
             else { loadedKey = try await services.keys.load(account: account, keyID: control.keyID) }
             try await admitSync(generation, account: account, services: services)
             guard let key = loadedKey else {
+                state.observedWaitingControl = control
+                state.verifiedKeyID = nil
+                try syncWrite { try saveSyncAccount(state, in: $0) }
                 await finishSync(.waitingForKey, generation: generation)
                 return
             }
             guard key.count == 32, ClipboardSyncCodec.check(key: key, account: account, keyID: control.keyID) == control.keyCheck else {
                 throw ClipboardSyncServiceError.corruptData
+            }
+            if state.observedWaitingControl != nil || state.verifiedKeyID != control.keyID {
+                state.observedWaitingControl = nil
+                state.verifiedKeyID = control.keyID
+                try syncWrite { try saveSyncAccount(state, in: $0) }
             }
             setSyncPhase(.transferring)
             deferredSyncFileFailure = nil
