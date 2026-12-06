@@ -1,0 +1,226 @@
+name: Release prepare
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: '`signed` or `unsigned` (controls artifact retention and rehearsal-version validation).'
+        type: string
+        required: true
+      rehearsal-version:
+        description: Unsigned mode only. Release id written into Info.plist before assembling.
+        type: string
+        default: ''
+      include-plugins:
+        description: Whether to verify and package Script Plugins.
+        type: boolean
+        default: true
+    outputs:
+      app-artifact:
+        description: Artifact holding the unsigned universal AnyDoor.app tar archive.
+        value: ${{ jobs.assemble.outputs.app-artifact }}
+      plugins-artifact:
+        description: Artifact holding packaged Script Plugin zips.
+        value: ${{ jobs.plugins.outputs.plugins-artifact }}
+
+permissions: {}
+
+jobs:
+  build-arm64:
+    name: Build arm64 (no secrets)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Validate inputs
+        env:
+          MODE: ${{ inputs.mode }}
+          REHEARSAL_VERSION: ${{ inputs.rehearsal-version }}
+        run: |
+          case "$MODE" in
+            signed)
+              if [[ -n "$REHEARSAL_VERSION" ]]; then
+                echo "::error::rehearsal-version is only valid in unsigned mode"
+                exit 1
+              fi
+              ;;
+            unsigned) ;;
+            *)
+              echo "::error::mode must be signed or unsigned, got '$MODE'"
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the pinned toolchain
+        uses: ./.github/actions/setup-macos-toolchain
+
+      - name: Build arm64
+        run: scripts/release/build.sh --arch arm64 --stage-dir "$RUNNER_TEMP/stage-arm64"
+
+      - name: Pack arm64 stage
+        run: tar -cf "$RUNNER_TEMP/stage-arm64.tar" -C "$RUNNER_TEMP/stage-arm64" .
+
+      - name: Upload arm64 stage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stage-arm64
+          path: ${{ runner.temp }}/stage-arm64.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.mode == 'signed' && 7 || 1 }}
+
+  build-x86_64:
+    name: Build x86_64 (no secrets)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Validate inputs
+        env:
+          MODE: ${{ inputs.mode }}
+          REHEARSAL_VERSION: ${{ inputs.rehearsal-version }}
+        run: |
+          case "$MODE" in
+            signed)
+              if [[ -n "$REHEARSAL_VERSION" ]]; then
+                echo "::error::rehearsal-version is only valid in unsigned mode"
+                exit 1
+              fi
+              ;;
+            unsigned) ;;
+            *)
+              echo "::error::mode must be signed or unsigned, got '$MODE'"
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the pinned toolchain
+        uses: ./.github/actions/setup-macos-toolchain
+
+      - name: Build x86_64
+        run: scripts/release/build.sh --arch x86_64 --stage-dir "$RUNNER_TEMP/stage-x86_64"
+
+      - name: Pack x86_64 stage
+        run: tar -cf "$RUNNER_TEMP/stage-x86_64.tar" -C "$RUNNER_TEMP/stage-x86_64" .
+
+      - name: Upload x86_64 stage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stage-x86_64
+          path: ${{ runner.temp }}/stage-x86_64.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.mode == 'signed' && 7 || 1 }}
+
+  assemble:
+    name: Assemble universal app (no secrets)
+    needs: [build-arm64, build-x86_64]
+    runs-on: xcode-27
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      app-artifact: unsigned-app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the pinned toolchain
+        uses: ./.github/actions/setup-macos-toolchain
+
+      - name: Apply the rehearsal version
+        if: inputs.rehearsal-version != ''
+        env:
+          REHEARSAL_VERSION: ${{ inputs.rehearsal-version }}
+        run: scripts/bump-version.sh "$REHEARSAL_VERSION"
+
+      - name: Download arm64 stage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stage-arm64
+          path: ${{ runner.temp }}/stage-arm64-archive
+
+      - name: Download x86_64 stage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stage-x86_64
+          path: ${{ runner.temp }}/stage-x86_64-archive
+
+      - name: Extract stages and assemble
+        run: |
+          mkdir -p "$RUNNER_TEMP/stage-arm64" "$RUNNER_TEMP/stage-x86_64"
+          tar -xf "$RUNNER_TEMP/stage-arm64-archive/stage-arm64.tar" -C "$RUNNER_TEMP/stage-arm64" &
+          pid_arm64=$!
+          tar -xf "$RUNNER_TEMP/stage-x86_64-archive/stage-x86_64.tar" -C "$RUNNER_TEMP/stage-x86_64" &
+          pid_x86_64=$!
+          rc=0
+          wait "$pid_arm64" || rc=1
+          wait "$pid_x86_64" || rc=1
+          if [[ "$rc" -ne 0 ]]; then
+            exit 1
+          fi
+          scripts/release/assemble.sh --out dist/unsigned \
+            --bin-path "$RUNNER_TEMP/stage-arm64" \
+            --lipo-from "$RUNNER_TEMP/stage-x86_64"
+          tar -cf "$RUNNER_TEMP/unsigned-app.tar" -C dist/unsigned AnyDoor.app
+
+      - name: Upload unsigned app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-app
+          path: ${{ runner.temp }}/unsigned-app.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.mode == 'signed' && 7 || 1 }}
+
+  plugins:
+    name: Package Script Plugins (no secrets)
+    if: inputs.include-plugins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      plugins-artifact: plugins
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Package plugins
+        run: scripts/release/package-plugins.sh --out "$RUNNER_TEMP/plugins"
+
+      - name: Upload plugins
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugins
+          path: ${{ runner.temp }}/plugins/plugin-*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.mode == 'signed' && 7 || 1 }}

@@ -357,6 +357,7 @@ case "$1 $2" in
   "release view")
     [[ -z "${FAKE_VIEW_EXIT:-}" ]] || { echo "release not found" >&2; exit "$FAKE_VIEW_EXIT"; }
     case "$*" in
+      *isDraft,isImmutable*) printf '%s\t%s\n' "${FAKE_DRAFT:-false}" "${FAKE_IMMUTABLE:-false}" ;;
       *isDraft*) echo "${FAKE_DRAFT:-false}" ;;
       *isImmutable*) echo "${FAKE_IMMUTABLE:-false}" ;;
     esac ;;
@@ -426,6 +427,8 @@ fi
         self.assertIn("--repo ZingerLittleBee/AnyDoor", log)
         self.assertIn(f"-H Cache-Control: no-cache {CONF['FEED_URL']}", log)
         self.assertNotIn("verify-asset", log, "mutable Releases have no attestation")
+        view_calls = [line for line in log.splitlines() if line.startswith("gh release view ")]
+        self.assertEqual(len(view_calls), 1)
 
     def test_release_mode_rejects_live_mismatch(self) -> None:
         self.live.write_bytes(self.signed.replace(b"AnyDoor<", b"Changed<"))

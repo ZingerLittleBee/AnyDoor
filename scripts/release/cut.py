@@ -468,14 +468,21 @@ def ci_paths_ignore(workflow_text: str) -> list[str]:
 def check_ci(git: Git, gh: Gh, head: str, branch: str) -> CiVouch:
     fields = "databaseId,status,conclusion,headSha,url,createdAt"
     runs = gh.json("run", "list", "--workflow", CI_WORKFLOW, "--commit", head, "--limit", "20", "--json", fields)
-    runs = [r for r in runs if r.get("headSha") == head]
+    runs = [r for r in runs if r.get("headSha") == head and r.get("conclusion") != "skipped"]
     if runs:
         return judge_run(newest(runs), head, f"{CI_WORKFLOW} run for HEAD")
 
-    # No run for HEAD: CI skips commits that only touch its paths-ignore list,
-    # so the newest run on an ancestor vouches if every later change is ignored.
+    release_runs = gh.json(
+        "run", "list", "--workflow", RELEASE_WORKFLOW, "--commit", head, "--limit", "20", "--json", fields
+    )
+    release_runs = [r for r in release_runs if r.get("headSha") == head and r.get("conclusion") != "skipped"]
+    if release_runs:
+        return judge_run(newest(release_runs), head, f"{RELEASE_WORKFLOW} run for HEAD")
+
     runs = gh.json("run", "list", "--workflow", CI_WORKFLOW, "--branch", branch, "--limit", "50", "--json", fields)
     for candidate in sorted(runs, key=lambda r: str(r.get("createdAt", "")), reverse=True):
+        if candidate.get("conclusion") == "skipped":
+            continue
         sha = candidate.get("headSha")
         if not isinstance(sha, str) or not git.ok("merge-base", "--is-ancestor", sha, head):
             continue

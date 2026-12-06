@@ -21,7 +21,10 @@ without a commit.
 ## Pipeline
 
 The maintainer's only local step is the cut. `cut.py` runs its preflight (including a
-green `ci.yml` push run for HEAD; CI runs on pushes to `main` and `release/*-beta`), bumps
+green `ci.yml` push run for HEAD; CI runs on pushes to `main` and `release/*-beta`,
+skipping single-commit `chore: release v...` pushes that touch only `Info.plist` or
+`CHANGELOG.md` + `Info.plist` while `RELEASE_PIPELINE` is `actions` so tag runs do
+not contend with a duplicate branch build), bumps
 `Info.plist`, cuts `CHANGELOG.md` (Stable only), commits `chore: release vX.Y.Z`,
 creates an annotated tag, and pushes the commit and tag in one atomic push. Everything
 after the push happens in Actions, and Actions never writes to the repository.
@@ -32,37 +35,45 @@ flowchart LR
   tag --> meta
   subgraph release.yml
     meta["meta<br/>gate, identity, notes"] --> test["test<br/>ci.yml"]
-    meta --> build
+    meta --> arm64
+    meta --> x64
     meta --> plugins
+    subgraph release-prepare.yml
+      arm64["build-arm64<br/>no secrets"] --> assemble["assemble<br/>lipo + unsigned .app"]
+      x64["build-x86_64<br/>no secrets"] --> assemble
+      plugins["plugins<br/>pnpm verify + zips"]
+    end
     subgraph release-build.yml
-      build["build<br/>unsigned .app, no secrets"]
-      plugins["plugins<br/>plugin zips, no secrets"]
       signed["package-signed<br/>environment: release"]
     end
     test --> signed
-    build --> signed
+    assemble --> signed
     plugins --> signed
     signed --> publish["publish<br/>draft, upload, verify, publish"]
     publish --> feed["feed<br/>deploy-feed.yml"]
+    publish --> lbuild["landing-build<br/>deploy-landing.yml, Stable only"]
     feed --> latest["latest<br/>Stable only"]
-    latest --> landing["landing<br/>deploy-landing.yml, Stable only"]
+    latest --> ldeploy["landing-deploy<br/>deploy-landing.yml, Stable only"]
+    lbuild --> ldeploy
     feed --> verify["verify<br/>smoke checks"]
-    landing --> verify
+    ldeploy --> verify
   end
 ```
 
 | Job | Runner | Permissions | Secrets | What it does |
 | --- | --- | --- | --- | --- |
 | `meta` | ubuntu | `contents: read` | none | Validates the tag (strict format, annotated, peels to the checkout), ancestry (Stable: `origin/main`; Beta: `origin/release/X.Y-beta` and the latest published Stable), the tag commit's `Info.plist`, version monotonicity against published Releases, and tag trailers. Extracts release notes. |
-| `test` | macOS | `contents: read` | none | Reuses `ci.yml` through `workflow_call` on the tag commit, skipping its universal build. |
-| `build` | macOS (`xcode-27`) | `contents: read` | none | `build.sh` and `assemble.sh`: universal release build, assembled but unsigned `AnyDoor.app`. Uses no cache. |
-| `plugins` | ubuntu | `contents: read` | none | `pnpm verify`, then deterministic `plugin-<id>.zip` archives. |
-| `package-signed` | macOS (`xcode-27`) | `contents: read`, `id-token: write`, `attestations: write` | all release secrets | Developer ID signing, notarization and stapling of the app and DMG, Sparkle zip, appcast, `SHA256SUMS`, build provenance attestation. |
-| `publish` | ubuntu | `contents: write`, `attestations: read` | none | Verifies `SHA256SUMS` and attestations, then `publish_release.py`: binds one draft by release id (the tag must peel to the built commit), uploads with retry and reconciliation, compares remote assets by sha256 digest, and publishes that id with `make_latest=false` once it is the tag's only release. |
+| `test` | macOS (`xcode-27`), ubuntu | `contents: read` | none | Reuses [`ci.yml`](../.github/workflows/ci.yml) through `workflow_call` on the tag commit in parallel with `prepare`, skipping `universal-build` and `tooling` (covered by `prepare`). |
+| `build-arm64`, `build-x86_64` | macOS (`xcode-27`) | `contents: read` | none | [`release-prepare.yml`](../.github/workflows/release-prepare.yml): runs `build.sh --arch <arch>` in parallel across two runners with no cache and stages each architecture's thin binaries and frameworks. |
+| `assemble` | macOS (`xcode-27`) | `contents: read` | none | [`release-prepare.yml`](../.github/workflows/release-prepare.yml): runs `assemble.sh --lipo-from` to merge `arm64` + `x86_64` into a universal unsigned `AnyDoor.app` and verify linkage, architectures, and `LC_BUILD_VERSION`. Uses no cache. |
+| `plugins` | ubuntu | `contents: read` | none | [`release-prepare.yml`](../.github/workflows/release-prepare.yml): runs `pnpm verify`, then builds deterministic `plugin-<id>.zip` archives with no cache. |
+| `package-signed` | macOS (`xcode-27`) | `contents: read`, `id-token: write`, `attestations: write` | all release secrets | [`release-build.yml`](../.github/workflows/release-build.yml): Developer ID signing, notarization and stapling of the app and DMG, Sparkle zip, appcast, `SHA256SUMS`, and build provenance attestation. Uses no cache. |
+| `publish` | ubuntu | `contents: write`, `attestations: read` | none | Verifies `SHA256SUMS` and provenance attestations in parallel, then `publish_release.py`: binds one draft by release id (the tag must peel to the built commit), uploads with retry and reconciliation, compares remote assets by sha256 digest, and publishes that id with `make_latest=false` once it is the tag's only release. |
 | `feed` | ubuntu | `contents: read` | Cloudflare (`feed-production`) | [`deploy-feed.yml`](../.github/workflows/deploy-feed.yml): requires an immutable Release, verifies the `appcast.xml` asset against the release attestation, its feed signature against `SPARKLE_PUBLIC_ED_KEY`, and its content against the tag; rejects a rollback of either channel head; deploys it byte for byte and compares the live bytes. |
 | `latest` | ubuntu | `contents: write` | none | Stable only: marks the Release as latest once the feed is live, so the GitHub `latest/download/appcast.xml` path (clients up to 4.1.0) moves together with the canonical feed. Fails without changing anything if a newer Stable is already published. |
-| `landing` | ubuntu | `contents: read` | Cloudflare (`landing-production`, deploy job only) | Stable only: [`deploy-landing.yml`](../.github/workflows/deploy-landing.yml) builds the site from the tag, with the Release's `appcast.xml` as its version source, in a job without secrets; a second job deploys that output with a pinned `wrangler`. |
-| `verify` | ubuntu | `contents: read`, `attestations: read` | none | `gh release verify`; the live feed equals the asset; for Stable, the `latest/download/appcast.xml` path equals it too and anydoor.dev links the new DMG. |
+| `landing-build` | ubuntu | `contents: read` | none | Stable only: [`deploy-landing.yml`](../.github/workflows/deploy-landing.yml) (`mode: build`) builds the site from the tag in parallel with `feed` and `latest`, using the published Release's `appcast.xml` as its version source. |
+| `landing-deploy` | ubuntu | `contents: read` | Cloudflare (`landing-production`) | Stable only: [`deploy-landing.yml`](../.github/workflows/deploy-landing.yml) (`mode: deploy`) waits for `latest` and `landing-build`, then deploys the built site artifact with a pinned `wrangler`. |
+| `verify` | ubuntu | `contents: read`, `attestations: read` | none | Runs smoke checks in parallel: `gh release verify`; the live feed equals the asset; for Stable, the `latest/download/appcast.xml` path equals it too and anydoor.dev links the new DMG. |
 
 Release runs share the `anydoor-release` concurrency group without cancellation:
 each appcast is a read-modify-write of the previous feed, so releases must run one
@@ -83,16 +94,18 @@ has no workflow inputs. `cut.py --phased-rollout-interval` and
 ## Trust boundaries
 
 Only GitHub settings sit outside the tag's own code: the `release` environment's
-required reviewer and `v*` deployment rule, the tag ruleset, and the repository and
+`v*` tag deployment rule, the tag ruleset, and the repository and
 environment variables that pin expected identities. Checks in `meta` and the scripts run code from
 the tag commit, so they guard against mistakes, not against someone who can push a
 crafted tag.
 
-- **Build zone.** `build` runs SwiftPM dependencies, build plugins, and macros; `plugins`
-  runs pnpm dependencies. Neither job has secrets, write permissions, or a cache that
-  another ref could have populated. Their outputs are data to the signing job.
-- **Signing zone.** `package-signed` is the only job in the `release` environment and
-  holds both Apple and Sparkle secrets, so a release needs exactly one approval. It
+- **Build zone.** `release-prepare.yml` runs `build-arm64`, `build-x86_64`, `assemble`,
+  and `plugins`: SwiftPM dependencies, build plugins, and macros on macOS, and pnpm
+  dependencies on Linux. None of these jobs has secrets, write permissions, or a cache
+  that another ref could have populated. Their outputs are data to the signing job.
+- **Signing zone.** `package-signed` in `release-build.yml` is the only job in the
+  `release` environment and holds both Apple and Sparkle secrets, executing
+  automatically on `v*` tags once `test` and `prepare` pass. It
   refuses to run on anything but a GitHub-hosted runner and executes no binary from an
   upstream artifact: it fetches the Sparkle tools itself and verifies their SHA-256
   against `release.conf`, and installs Python dependencies from `uv.lock` before any
@@ -131,10 +144,10 @@ crafted tag.
   environments currently share one token that can deploy both Workers;
   per-environment tokens scoped to a single Worker would narrow that further.
 
-**Single maintainer.** The maintainer both pushes the tag and approves the
-environment, so approval is a deliberate confirmation step, not separation of duties.
-The real protections are the account's own security (2FA, a token without admin
-scope for daily use) and the pinned identities above.
+**Single maintainer.** The maintainer pushes the release tag directly through `cut.py`
+and the `release` environment has no manual reviewer pause. The real protections are the
+account's own security (2FA, a token without admin scope for daily use), the tag
+ruleset, the `v*` environment deployment rule, and the pinned identities above.
 
 ## Appcast as a Release asset
 
@@ -210,8 +223,8 @@ explicit go-ahead; nothing in this repository performs them.
    immutability". Immutability applies only to Releases published afterwards; the
    feed deployment accepts immutable Releases only.
 2. **Environment `release`.** Settings → Environments → New environment:
-   - Required reviewer: the maintainer. Clear "Allow administrators to bypass
-     configured protection rules".
+   - Required reviewers: none (automatic on `v*` tags). Clear "Allow administrators to
+     bypass configured protection rules".
    - Deployment branches and tags: "Selected branches and tags", one rule with ref type
      **Tag** and pattern `v*`. No branch rules.
 3. **Environment secrets** (in `release`, never repository-level):
@@ -241,7 +254,7 @@ explicit go-ahead; nothing in this repository performs them.
    branch runs.
 
    `release.yml` calls `release-build.yml`, `deploy-feed.yml`, and
-   `deploy-landing.yml` with `secrets: inherit`. Without it, the called jobs'
+   `deploy-landing.yml` (`landing-deploy`) with `secrets: inherit`. Without it, the called jobs'
    environment secrets resolve to empty strings although their environment
    variables resolve (actions/runner#4453). Because `inherit` also passes every
    repository secret to those workflows, keep the repository free of secrets.
@@ -321,23 +334,23 @@ tag leaves a `## [X.Y.Z]` changelog section that was never released, the next
 
 Use **Re-run failed jobs**, not "Re-run all jobs": earlier jobs' artifacts stay valid,
 and a re-run `meta` repeats its ancestry checks against the current branches. Signed
-runs keep the unsigned app, plugin, notes, and release-asset artifacts for 7 days, so
-approve `package-signed` and re-run failed jobs within 7 days of the tag push;
+runs keep the unsigned app, plugin, notes, landing-site, and release-asset artifacts
+for 7 days, so re-run failed jobs within 7 days of the tag push;
 after that, cut the next version.
 
 | Failure | Recovery |
 | --- | --- |
 | `meta` gate (tag format, ancestry, `Info.plist`, monotonicity, empty notes) | Nothing was built. Fix the cause and cut the next version. |
 | `test` | Fix on the branch and cut the next version. |
-| Problem noticed while approval is pending | Reject the deployment, then cut the next version. |
+| Problem noticed before `publish` completes | Cancel the run before publication finishes, then cut the next version. |
 | Notarization `Invalid` | Read the uploaded notary log, fix signing or code, and cut the next version. |
 | Notarization timeout or Apple outage | Re-run failed jobs; `package-signed` resubmits. The log prints the submission ID. |
 | Seed differs from the live feed | The previous feed deployment did not finish. Redeploy the previous Release's feed, then re-run failed jobs. |
 | `publish` fails while the Release is a draft | Re-run failed jobs; `publish_release.py` adopts the tag's single draft, keeps assets whose digest matches, and replaces the rest. Deleting a leftover draft is harmless. |
 | `publish` reports several releases for the tag | Someone else created a draft for the tag. Inspect and delete the extra drafts, then re-run failed jobs. |
 | Seed has no valid feed signature | The previous Release's `appcast.xml` or the live feed was not produced by the pipeline. Investigate before releasing; never relax the check to get past it. |
-| Published, but the feed deployment failed | Re-run failed jobs: `feed`, then `latest`, `landing`, and `verify`. Never republish or delete the Release. If the run can no longer be re-run, dispatch `Update Feed` with the tag (approval in `feed-manual`), then mark the Release latest and dispatch `Landing` for a Stable. The feed never rolls back; fix a bad release with the next version. |
-| `latest` or `landing` failed | Re-run failed jobs while this is still the newest Stable. The feed is already live, so clients update meanwhile; only the GitHub latest path and the website lag. Once a newer Stable is published, `latest` refuses to run, so the old version cannot reclaim latest or the site. |
+| Published, but the feed deployment failed | Re-run failed jobs: `feed`, then `latest`, `landing-deploy`, and `verify`. Never republish or delete the Release. If the run can no longer be re-run, dispatch `Update Feed` with the tag (approval in `feed-manual`), then mark the Release latest and dispatch `Landing` for a Stable. The feed never rolls back; fix a bad release with the next version. |
+| `latest`, `landing-build`, or `landing-deploy` failed | Re-run failed jobs while this is still the newest Stable. The feed is already live, so clients update meanwhile; only the GitHub latest path and the website lag. Once a newer Stable is published, `latest` refuses to run, so the old version cannot reclaim latest or the site. |
 | The feed endpoint returns an HTTP error | Fix the cause (for example a broken `feed/` Worker) on `main`, then dispatch `Update Feed` with the newest Release's tag and `live-feed-down` (approval in `feed-manual`). It skips the rollback comparison only when the live feed cannot be fetched. |
 | A published release is broken | Ship the next version promptly, with a `Sparkle-Critical-Update-Version` trailer if needed. |
 | A bug in the workflow itself | A tag runs the workflow from its own commit. Merge the fix and cut the next version. |

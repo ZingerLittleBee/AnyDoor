@@ -1,9 +1,5 @@
 name: Release rehearsal
 
-# Runs release-build.yml end to end without credentials: an ad-hoc signature,
-# no notarization, and a throwaway Sparkle key. The synthetic identity is the
-# first Beta after both Info.plist and every published release, so the appcast,
-# DMG and plugin steps see a version that is newer than every published release.
 on:
   pull_request:
     paths:
@@ -55,8 +51,6 @@ jobs:
           gh release list --exclude-drafts --limit 200 \
             --json tagName,isPrerelease,publishedAt > "$RUNNER_TEMP/published.json"
 
-      # The first Beta after Info.plist and every published release: during a
-      # Beta cycle main's Info.plist trails the Betas on the release branch.
       - name: Resolve the rehearsal identity
         id: identity
         run: |
@@ -71,9 +65,6 @@ jobs:
           python3 scripts/release/meta.py verify-monotonic --tag "$TAG" \
             --published "$RUNNER_TEMP/published.json" --github-output "$GITHUB_OUTPUT"
 
-      # Beta semantics: the notes are [Unreleased]. Right after a release that
-      # section is legitimately empty, which must not block rehearsing the
-      # packaging changes in this pull request.
       - name: Extract release notes
         env:
           TAG: ${{ steps.identity.outputs.tag }}
@@ -91,20 +82,28 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  build:
-    name: Rehearse
+  prepare:
+    name: Build unsigned app and plugins
     needs: plan
-    # Only the signed-mode job uses id-token/attestations, and it is skipped
-    # here; GitHub still rejects a caller that grants less than any called job
-    # declares. Pull requests from forks get a read-only token regardless.
     permissions:
       contents: read
-      id-token: write # declared by the skipped signed-mode job
-      attestations: write # declared by the skipped signed-mode job
+    uses: ./.github/workflows/release-prepare.yml
+    with:
+      mode: unsigned
+      rehearsal-version: ${{ needs.plan.outputs.version }}
+
+  package:
+    name: Rehearse packaging
+    needs: [plan, prepare]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/release-build.yml
     with:
       mode: unsigned
       tag: ${{ needs.plan.outputs.tag }}
-      rehearsal-version: ${{ needs.plan.outputs.version }}
       notes-artifact: rehearsal-notes
+      app-artifact: ${{ needs.prepare.outputs.app-artifact }}
+      plugins-artifact: ${{ needs.prepare.outputs.plugins-artifact }}
       previous-tag: ${{ needs.plan.outputs.previous_tag }}

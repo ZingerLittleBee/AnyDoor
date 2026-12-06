@@ -11,13 +11,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ds_store import DSStore
-
 RELEASE_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = RELEASE_DIR.parents[1]
 sys.path.insert(0, str(RELEASE_DIR))
 
-import check_dmg_layout  # noqa: E402
+try:
+    from ds_store import DSStore
+except ModuleNotFoundError:
+    DSStore = None  # type: ignore[assignment,misc]
+    check_dmg_layout = None  # type: ignore[assignment]
+else:
+    import check_dmg_layout  # noqa: E402
 
 DMG_SH = RELEASE_DIR / "dmg.sh"
 CHECKER = RELEASE_DIR / "check_dmg_layout.py"
@@ -89,6 +93,7 @@ def run_checker(*args: str) -> subprocess.CompletedProcess[str]:
     return run([sys.executable, str(CHECKER), *args])
 
 
+@unittest.skipUnless(DSStore is not None, "ds_store is macOS-only")
 class MountedTreeCheckTests(unittest.TestCase):
     """check_mounted on plain directories standing in for a mounted image."""
 
