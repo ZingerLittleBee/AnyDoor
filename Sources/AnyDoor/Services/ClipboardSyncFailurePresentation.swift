@@ -45,3 +45,20 @@ extension ClipboardHistorySyncPhase {
         }
     }
 }
+
+extension ClipboardHistorySyncRecoveryKeyError {
+    var presentationMessageKey: L10n.Key {
+        switch self {
+        case .invalidFormat: .settingsClipboardSyncRecoveryKeyErrorInvalidFormat
+        case .unsupportedVersion: .settingsClipboardSyncRecoveryKeyErrorUnsupportedVersion
+        case .wrongKey: .settingsClipboardSyncRecoveryKeyErrorWrongKey
+        case .keyUnavailable: .settingsClipboardSyncRecoveryKeyErrorKeyUnavailable
+        case .keyLocked: .settingsClipboardSyncKeyLocked
+        case .accessDenied: .settingsClipboardSyncAccessDenied
+        case .capabilityUnavailable: .settingsClipboardSyncCapabilityUnavailable
+        case .accountChanged: .settingsClipboardSyncAccountChanged
+        case .network: .settingsClipboardSyncNetworkFailure
+        case .operationUnavailable: .settingsClipboardSyncRecoveryKeyErrorUnavailable
+        }
+    }
+}

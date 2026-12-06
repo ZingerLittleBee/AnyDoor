@@ -1,19 +1,39 @@
 import ClipboardHistory
 import Foundation
+import LocalAuthentication
 import Observation
+
+enum ClipboardSyncOwnerAuthenticationOutcome: Equatable, Sendable {
+    case authenticated
+    case cancelled
+    case failed
+}
 
 @MainActor
 @Observable
 final class ClipboardSyncSettingsModel {
     private let module: ClipboardHistoryModule
+    private let authenticateOwner: @Sendable (String) async -> ClipboardSyncOwnerAuthenticationOutcome
+    private let copyConcealedString: @MainActor (String) -> Void
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var actionGeneration = 0
+    @ObservationIgnored private var recoveryKeyExportGeneration = 0
 
     private(set) var resetConfirmation: ClipboardHistoryCloudResetConfirmation?
     private(set) var missingCollectionConfirmation: ClipboardHistoryMissingCloudCollectionRecoveryConfirmation?
     private(set) var didRecoverMissingCollection = false
     private(set) var replacedCollectionConfirmation: ClipboardHistoryReplacedCloudCollectionRecoveryConfirmation?
     private(set) var didRecoverReplacedCollection = false
+    private(set) var stoppedCollectionKeyRotationConfirmation: ClipboardHistoryStoppedCloudCollectionKeyRotationConfirmation?
+    private(set) var didRotateStoppedCollectionKey = false
+
+    private(set) var exportedRecoveryKey: String?
+    private(set) var didCopyExportedRecoveryKey = false
+    private(set) var recoveryKeyExportErrorKey: L10n.Key?
+
+    private(set) var isPresentingRecoveryKeyImport = false
+    private(set) var recoveryKeyInput = ""
+    private(set) var recoveryKeyImportErrorKey: L10n.Key?
 
     private(set) var status = ClipboardHistorySyncStatus()
     private(set) var preservedEdits: [ClipboardHistoryPreservedEdit] = []
@@ -23,8 +43,18 @@ final class ClipboardSyncSettingsModel {
     private(set) var isPerformingAction = false
     private(set) var mergePreview: ClipboardHistorySyncTagMergePreview?
 
-    init(module: ClipboardHistoryModule) {
+    init(
+        module: ClipboardHistoryModule,
+        authenticateOwner: @escaping @Sendable (String) async -> ClipboardSyncOwnerAuthenticationOutcome = { reason in
+            await ClipboardSyncSettingsModel.authenticateDeviceOwner(localizedReason: reason)
+        },
+        copyConcealedString: @escaping @MainActor (String) -> Void = { value in
+            ClipboardSelfWrites.writeConcealed(string: value)
+        }
+    ) {
         self.module = module
+        self.authenticateOwner = authenticateOwner
+        self.copyConcealedString = copyConcealedString
     }
 
     var recoveryHelpURL: URL? {
@@ -55,6 +85,11 @@ final class ClipboardSyncSettingsModel {
             mergePreview = nil
             missingCollectionConfirmation = nil
             replacedCollectionConfirmation = nil
+            stoppedCollectionKeyRotationConfirmation = nil
+            didRotateStoppedCollectionKey = false
+            dismissExportedRecoveryKey()
+            cancelRecoveryKeyImport()
+            recoveryKeyExportErrorKey = nil
         }
         await performAction {
             try await module.setSyncEnabled(enabled, waitForSync: false)
@@ -65,8 +100,10 @@ final class ClipboardSyncSettingsModel {
         guard canSelectTag, tags.contains(where: { $0.id == id }) else {
             return
         }
-        await performAction {
+        await performAction({
             try await module.setSyncTagSelected(id, selected: selected, waitForSync: false)
+        }) { _ in
+            didRotateStoppedCollectionKey = false
         }
     }
 
@@ -176,6 +213,158 @@ final class ClipboardSyncSettingsModel {
         }
     }
 
+    func prepareStoppedCollectionKeyRotation() async {
+        guard !isPerformingAction, status.canRotateStoppedCloudCollectionKey else { return }
+        stoppedCollectionKeyRotationConfirmation = nil
+        didRotateStoppedCollectionKey = false
+        await performAction({
+            try await module.prepareStoppedCloudCollectionKeyRotation()
+        }) { confirmation in
+            stoppedCollectionKeyRotationConfirmation = confirmation
+        }
+    }
+
+    func cancelStoppedCollectionKeyRotation() {
+        stoppedCollectionKeyRotationConfirmation = nil
+    }
+
+    func confirmStoppedCollectionKeyRotation(
+        _ confirmation: ClipboardHistoryStoppedCloudCollectionKeyRotationConfirmation
+    ) async {
+        guard !isPerformingAction else { return }
+        stoppedCollectionKeyRotationConfirmation = nil
+        didRotateStoppedCollectionKey = false
+        await performAction({
+            try await module.rotateStoppedCloudCollectionKey(confirmation, waitForSync: false)
+        }) { _ in
+            didRotateStoppedCollectionKey = true
+            recoveryKeyExportErrorKey = nil
+        }
+    }
+
+    func requestRecoveryKeyExport(localizedReason: String) async {
+        guard !isPerformingAction, status.canExportSyncRecoveryKey else { return }
+        actionGeneration += 1
+        recoveryKeyExportGeneration += 1
+        let generation = actionGeneration
+        let exportGeneration = recoveryKeyExportGeneration
+        isPerformingAction = true
+        operationFailed = false
+        recoveryKeyExportErrorKey = nil
+        exportedRecoveryKey = nil
+        didCopyExportedRecoveryKey = false
+        defer {
+            if generation == actionGeneration { isPerformingAction = false }
+        }
+        let outcome = await authenticateOwner(localizedReason)
+        guard generation == actionGeneration, exportGeneration == recoveryKeyExportGeneration else {
+            return
+        }
+        switch outcome {
+        case .authenticated:
+            break
+        case .cancelled:
+            return
+        case .failed:
+            recoveryKeyExportErrorKey = .settingsClipboardSyncRecoveryKeyAuthFailed
+            return
+        }
+        do {
+            let key = try await module.exportSyncRecoveryKey()
+            guard generation == actionGeneration, exportGeneration == recoveryKeyExportGeneration else {
+                return
+            }
+            exportedRecoveryKey = key
+            await refresh(clearingOperationFailure: true)
+        } catch let error as ClipboardHistorySyncRecoveryKeyError {
+            guard generation == actionGeneration, exportGeneration == recoveryKeyExportGeneration else {
+                return
+            }
+            await refresh(clearingOperationFailure: false)
+            if generation == actionGeneration, exportGeneration == recoveryKeyExportGeneration {
+                recoveryKeyExportErrorKey = error.presentationMessageKey
+            }
+        } catch {
+            guard generation == actionGeneration, exportGeneration == recoveryKeyExportGeneration else {
+                return
+            }
+            await refresh(clearingOperationFailure: false)
+            if generation == actionGeneration, exportGeneration == recoveryKeyExportGeneration {
+                recoveryKeyExportErrorKey = .settingsClipboardSyncOperationFailed
+            }
+        }
+    }
+
+    func copyExportedRecoveryKey() {
+        guard let key = exportedRecoveryKey, !key.isEmpty else { return }
+        copyConcealedString(key)
+        didCopyExportedRecoveryKey = true
+    }
+
+    func dismissExportedRecoveryKey() {
+        recoveryKeyExportGeneration += 1
+        exportedRecoveryKey = nil
+        didCopyExportedRecoveryKey = false
+    }
+
+    func beginRecoveryKeyImport() {
+        guard !isPerformingAction, status.canImportSyncRecoveryKey else { return }
+        recoveryKeyInput = ""
+        recoveryKeyImportErrorKey = nil
+        isPresentingRecoveryKeyImport = true
+    }
+
+    func updateRecoveryKeyInput(_ value: String) {
+        recoveryKeyInput = value
+        if recoveryKeyImportErrorKey != nil {
+            recoveryKeyImportErrorKey = nil
+        }
+    }
+
+    func cancelRecoveryKeyImport() {
+        isPresentingRecoveryKeyImport = false
+        recoveryKeyInput = ""
+        recoveryKeyImportErrorKey = nil
+    }
+
+    func submitRecoveryKeyImport() async {
+        guard !isPerformingAction else { return }
+        let rawKey = recoveryKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawKey.isEmpty else {
+            recoveryKeyImportErrorKey = .settingsClipboardSyncRecoveryKeyErrorInvalidFormat
+            return
+        }
+        actionGeneration += 1
+        let generation = actionGeneration
+        isPerformingAction = true
+        operationFailed = false
+        recoveryKeyImportErrorKey = nil
+        defer {
+            if generation == actionGeneration { isPerformingAction = false }
+        }
+        do {
+            try await module.importSyncRecoveryKey(rawKey, waitForSync: false)
+            guard generation == actionGeneration else { return }
+            recoveryKeyInput = ""
+            isPresentingRecoveryKeyImport = false
+            recoveryKeyImportErrorKey = nil
+            didRotateStoppedCollectionKey = false
+            await refresh(clearingOperationFailure: true)
+        } catch let error as ClipboardHistorySyncRecoveryKeyError {
+            guard generation == actionGeneration else { return }
+            await refresh(clearingOperationFailure: false)
+            if generation == actionGeneration {
+                recoveryKeyImportErrorKey = error.presentationMessageKey
+            }
+        } catch {
+            guard generation == actionGeneration else { return }
+            await refresh(clearingOperationFailure: false)
+            if generation == actionGeneration {
+                recoveryKeyImportErrorKey = .settingsClipboardSyncOperationFailed
+            }
+        }
+    }
+
     func confirmReset(_ confirmation: ClipboardHistoryCloudResetConfirmation) async {
         guard !isPerformingAction else { return }
         resetConfirmation = nil
@@ -197,6 +386,21 @@ final class ClipboardSyncSettingsModel {
             if status.isEnabled {
                 didRecoverMissingCollection = false
                 didRecoverReplacedCollection = false
+            } else {
+                didRotateStoppedCollectionKey = false
+            }
+            if !status.canExportSyncRecoveryKey {
+                exportedRecoveryKey = nil
+                didCopyExportedRecoveryKey = false
+                if !isPerformingAction {
+                    recoveryKeyExportErrorKey = nil
+                }
+            }
+            if !status.canImportSyncRecoveryKey && !isPerformingAction && isPresentingRecoveryKeyImport {
+                cancelRecoveryKeyImport()
+            }
+            if !status.canRotateStoppedCloudCollectionKey && !isPerformingAction {
+                stoppedCollectionKeyRotationConfirmation = nil
             }
             tags = currentTags
             preservedEdits = currentPreservedEdits
@@ -236,6 +440,7 @@ final class ClipboardSyncSettingsModel {
         let generation = actionGeneration
         isPerformingAction = true
         operationFailed = false
+        recoveryKeyExportErrorKey = nil
         defer {
             if generation == actionGeneration { isPerformingAction = false }
         }
@@ -248,6 +453,46 @@ final class ClipboardSyncSettingsModel {
             guard generation == actionGeneration else { return }
             await refresh(clearingOperationFailure: false)
             if generation == actionGeneration { operationFailed = true }
+        }
+    }
+
+    private nonisolated static func authenticateDeviceOwner(
+        localizedReason: String
+    ) async -> ClipboardSyncOwnerAuthenticationOutcome {
+        await withCheckedContinuation { continuation in
+            let context = LAContext()
+            var policyError: NSError?
+            guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
+                continuation.resume(returning: .failed)
+                return
+            }
+            context.evaluatePolicy(
+                .deviceOwnerAuthentication,
+                localizedReason: localizedReason
+            ) { succeeded, error in
+                if succeeded {
+                    continuation.resume(returning: .authenticated)
+                    return
+                }
+                if let laError = error as? LAError {
+                    switch laError.code {
+                    case .userCancel, .systemCancel, .appCancel:
+                        continuation.resume(returning: .cancelled)
+                    default:
+                        continuation.resume(returning: .failed)
+                    }
+                    return
+                }
+                if let nsError = error as NSError?,
+                   nsError.domain == LAErrorDomain,
+                   let code = LAError.Code(rawValue: nsError.code),
+                   code == .userCancel || code == .systemCancel || code == .appCancel
+                {
+                    continuation.resume(returning: .cancelled)
+                    return
+                }
+                continuation.resume(returning: .failed)
+            }
         }
     }
 }

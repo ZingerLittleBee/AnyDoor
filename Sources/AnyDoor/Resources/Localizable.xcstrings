@@ -16241,6 +16241,188 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "此 Mac 将结束之前的同步参与，保留本地历史、文件和已保存的修改，不改变云端内容。同步保持关闭，所有同步标签将取消选择。之后请开启剪贴板同步以验证新集合的密钥，再选择标签以重新共享保留的历史。" } }
       }
     },
+    "settings.clipboard.sync.rotateKey.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The previous cloud collection was cleared and its encryption key is unavailable on this Mac. Enter your recovery key if you saved one, or start fresh with a new encryption key while keeping local history." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "之前的云端同步集合已清空，且其加密密钥在这台 Mac 上不可用。如果你保存了恢复密钥，可输入它；也可以保留本地历史并使用新加密密钥重新开始。" } }
+      }
+    },
+    "settings.clipboard.sync.rotateKey.action": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Start Fresh with a New Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用新密钥重新开始" } }
+      }
+    },
+    "settings.clipboard.sync.rotateKey.confirm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Generate New Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "生成新密钥" } }
+      }
+    },
+    "settings.clipboard.sync.rotateKey.explanation": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "AnyDoor will generate a new encryption key for this iCloud account and activate a fresh collection. Local history, files, and saved changes are kept, and all Sync Tags will be deselected. Select tags afterward to share history again. Other Macs will need to join the replacement collection." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "AnyDoor 将为此 iCloud 账户生成新的加密密钥并启用全新的同步集合。本地历史、文件和已保存的修改会保留，所有同步标签将取消选择。之后请重新选择标签以共享历史。其他 Mac 需要加入这个新集合。" } }
+      }
+    },
+    "settings.clipboard.sync.rotateKey.completed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Started fresh with a new encryption key. Local history is kept and Sync Tags were deselected. Select tags to share again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已使用新加密密钥重新开始。本地历史已保留，同步标签已取消选择。请选择标签以重新共享。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.export.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Save a recovery key if you want a manual backup outside iCloud Keychain." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "如需在 iCloud 钥匙串之外手动备份加密密钥，可查看并保存恢复密钥。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.export.action": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "View Recovery Key…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看恢复密钥…" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.export.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync Recovery Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步恢复密钥" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.export.message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Store this recovery key in a safe place, such as a password manager. Anyone with this key and access to your iCloud data can decrypt your synced clipboard history." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请将此恢复密钥妥善保存在安全位置（例如密码管理器）。任何同时拥有此密钥和你的 iCloud 数据访问权限的人都能解密你同步的剪贴板历史。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.copyNotice": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copying marks this key as concealed so it is not added to Clipboard History." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制时会将此密钥标记为敏感内容，不会被记录到剪贴板历史。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.copy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copy Recovery Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制恢复密钥" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.copied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copied" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已复制" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.done": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Done" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "完成" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.authReason": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Authenticate to view your Clipboard Sync recovery key." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "验证身份以查看剪贴板同步恢复密钥。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.authFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Authentication failed. Verify with Touch ID or your Mac password to view the recovery key." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "身份验证失败。请使用触控 ID 或 Mac 密码验证后再查看恢复密钥。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.import.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "If iCloud Keychain hasn't synced the key yet, you can enter a saved recovery key." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "如果 iCloud 钥匙串尚未同步密钥，你可以输入已保存的恢复密钥。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.import.action": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enter Recovery Key…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输入恢复密钥…" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.import.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enter Sync Recovery Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输入同步恢复密钥" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.import.message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Paste the recovery key from another Mac using this iCloud sync collection. Spaces, hyphens, and letter case are ignored." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请粘贴来自此 iCloud 同步集合中另一台 Mac 的恢复密钥。系统会自动忽略空格、连字符和大小写。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.import.placeholder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "ANYDOOR-XXXX-XXXX-…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "ANYDOOR-XXXX-XXXX-…" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.import.confirm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use Recovery Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用恢复密钥" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.error.invalidFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This recovery key is invalid. Check for typos or missing characters and try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此恢复密钥无效。请检查是否输入错误或缺少字符后重试。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.error.unsupportedVersion": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This recovery key requires a newer version of AnyDoor." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此恢复密钥需要更新版本的 AnyDoor。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.error.wrongKey": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This recovery key does not match the current iCloud sync collection." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此恢复密钥与当前的 iCloud 同步集合不匹配。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.error.keyUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The sync encryption key is not available in Keychain right now." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前无法从钥匙串读取同步加密密钥。" } }
+      }
+    },
+    "settings.clipboard.sync.recoveryKey.error.unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This recovery key action is not available in the current sync state." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前同步状态下无法执行此恢复密钥操作。" } }
+      }
+    },
     "settings.clipboard.sync.retry": {
       "extractionState": "manual",
       "localizations": {

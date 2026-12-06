@@ -133,9 +133,44 @@ access, then use Retry. AnyDoor does not mount a missing volume or publish empty
 content in its place. Use **Resume Tracking** for a deliberately paused location;
 use **Reassociate File…** when the file's identity is uncertain.
 
-For a waiting sync key, restore iCloud Keychain availability and retry. Existing
-encrypted cloud content is retained. An Apple Account change stops participation;
-sharing retained history with a different account requires explicit authorization.
+For a waiting sync key, restore iCloud Keychain availability and retry, or choose
+**Enter Recovery Key…** to import a saved recovery key. Existing encrypted cloud
+content is retained. An Apple Account change stops participation; sharing retained
+history with a different account requires explicit authorization.
+
+### Recovery key backup and restore
+
+While Clipboard Sync has an active verified encryption key, settings offers
+**View Recovery Key…**. Viewing the key requires macOS owner authentication (Touch ID
+or your Mac password). AnyDoor displays a versioned, checksummed recovery key
+(`ANYDOOR-XXXX-…`) representing the collection's 256-bit encryption key so you can
+store a manual backup outside iCloud Keychain, such as in a password manager.
+
+Copying the recovery key marks the pasteboard item as concealed and transient and
+suppresses AnyDoor's Clipboard History capture so the key is not saved to history.
+Dismissing the recovery key sheet clears the key from view state.
+
+When a Mac is waiting for the sync encryption key, including after joining a
+replacement collection, settings offers **Enter Recovery Key…**. Pasting ignores
+whitespace, hyphens, and letter case. AnyDoor validates the key's format and
+checksum, then verifies that it matches the observed iCloud collection before writing
+it to Keychain. A malformed or mismatched key is rejected without changing Keychain;
+a matching key is stored and sync resumes immediately.
+
+### Starting fresh with a new key after clearing cloud data
+
+After **Clear Cloud Data and Stop Sync** finishes, turning Clipboard Sync back on
+reuses the existing encryption key when it is still present in Keychain. If that
+previous key is permanently unavailable on this Mac, settings offers **Start Fresh
+with a New Key** alongside **Enter Recovery Key…**.
+
+Confirming checks that the account, cleared cloud collection, and missing key state
+still match, then generates a new 256-bit encryption key, saves and verifies it in
+Keychain, and atomically activates a fresh collection with a new key and epoch. Local
+history, files, and saved changes are preserved, local publication state is retired,
+and all Sync Tags are deselected so you choose what to share explicitly. Other Macs
+that were offline will see the new collection as a replacement and must confirm
+**Join the Replacement Collection** before participating.
 
 If AnyDoor confirms that a previously used cloud collection is missing, Clipboard
 Sync settings offers **Start a New Sync Collection**, including while sync is off.
