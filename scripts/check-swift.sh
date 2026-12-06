@@ -120,8 +120,8 @@ if [[ "$build_only" -ne 1 ]]; then
   else
     cpu_count="$(sysctl -n hw.logicalcpu 2>/dev/null || echo 1)"
     default_shards="$cpu_count"
-    if [[ "$default_shards" -gt 4 ]]; then
-      default_shards=4
+    if [[ "$default_shards" -gt 3 ]]; then
+      default_shards=3
     fi
     shard_count="${ANYDOOR_TEST_SHARDS:-$default_shards}"
     if [[ ! "$shard_count" =~ ^[1-9][0-9]*$ ]]; then
@@ -171,11 +171,19 @@ if not ch_lines:
     sys.exit(0)
 
 shards: list[list[str]] = [[] for _ in range(shard_count)]
-for idx, line in enumerate(ch_lines):
+other_idx = 0
+for line in ch_lines:
     rest = line[len("ClipboardHistoryTests."):]
     if "/" not in rest:
         sys.exit(f"Unexpected ClipboardHistoryTests identifier format: {line}")
-    shards[idx % shard_count].append(line)
+    suite = rest.split("/", 1)[0]
+    if shard_count >= 2 and suite == "ClipboardHistoryLinkedFileTests":
+        shards[0].append(line)
+    elif shard_count >= 2:
+        shards[1 + (other_idx % (shard_count - 1))].append(line)
+        other_idx += 1
+    else:
+        shards[0].append(line)
 
 non_empty = [shard for shard in shards if shard]
 flattened = [item for shard in non_empty for item in shard]
