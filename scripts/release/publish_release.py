@@ -37,6 +37,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
@@ -282,6 +283,14 @@ def create(gh: GitHub, args: argparse.Namespace) -> dict[str, str]:
     return {"release_id": str(release.id)}
 
 
+def verify_release(release: Release, tag: str, assets: Sequence[LocalAsset]) -> None:
+    check_bound(release, tag)
+    problems = asset_differences(release, assets)
+    if problems:
+        raise PublishError(f"remote assets of release {release.id} differ: {'; '.join(problems)}")
+    log(f"Release {release.id}: {len(assets)} assets match by sha256 digest")
+
+
 def upload(gh: GitHub, args: argparse.Namespace) -> dict[str, str]:
     assets = local_assets(args.assets)
     release = gh.release(args.release_id)
@@ -295,64 +304,79 @@ def upload(gh: GitHub, args: argparse.Namespace) -> dict[str, str]:
     base = upload_base(release, gh.repo)
     wanted = {asset.name for asset in assets}
 
-    for _ in range(ATTEMPTS):
-        release = gh.release(args.release_id)
+    def upload_one(asset: LocalAsset, existing: RemoteAsset | None) -> bool:
+        try:
+            if existing:
+                gh.api("DELETE", f"repos/{gh.repo}/releases/assets/{existing.id}")
+            log(f"Upload {asset.name}")
+            gh.api("POST", f"{base}?name={quote(asset.name)}", input_file=asset.path,
+                   headers=["Content-Type: application/octet-stream"])
+            return True
+        except GhError as error:
+            log(f"{asset.name}: {error}; reconciling")
+            return False
+
+    for attempt in range(ATTEMPTS):
         if not release.draft:
             raise PublishError(f"release {release.id} was published while uploading")
         remote = {asset.name: asset for asset in release.assets}
-        for stray in sorted(set(remote) - wanted):
+        strays = sorted(set(remote) - wanted)
+        for stray in strays:
             log(f"Delete stray asset {stray}")
             gh.retry(f"Delete {stray}", lambda a=remote[stray]: gh.api(
                 "DELETE", f"repos/{gh.repo}/releases/assets/{a.id}"))
-        failed = False
-        for asset in assets:
-            existing = remote.get(asset.name)
-            if existing and existing.state == "uploaded" and existing.digest == asset.digest:
-                continue
-            try:
-                if existing:
-                    # Incomplete or different bytes: replace it.
-                    gh.api("DELETE", f"repos/{gh.repo}/releases/assets/{existing.id}")
-                log(f"Upload {asset.name}")
-                gh.api("POST", f"{base}?name={quote(asset.name)}", input_file=asset.path,
-                       headers=["Content-Type: application/octet-stream"])
-            except GhError as error:
-                log(f"{asset.name}: {error}; reconciling")
-                failed = True
-        if not failed and not asset_differences(gh.release(args.release_id), assets):
+        pending = [
+            (asset, remote.get(asset.name))
+            for asset in assets
+            if not (
+                (existing := remote.get(asset.name)) is not None
+                and existing.state == "uploaded"
+                and existing.digest == asset.digest
+            )
+        ]
+        if not strays and not pending and not asset_differences(release, assets):
             return {}
-        time.sleep(gh.retry_delay)
-    problems = asset_differences(gh.release(args.release_id), assets)
+        failed = False
+        if pending:
+            with ThreadPoolExecutor(max_workers=min(4, len(pending))) as pool:
+                futures = [pool.submit(upload_one, asset, existing) for asset, existing in pending]
+                results = [future.result() for future in futures]
+            failed = not all(results)
+        release = gh.release(args.release_id)
+        if not failed and not asset_differences(release, assets):
+            return {}
+        if attempt + 1 < ATTEMPTS:
+            time.sleep(gh.retry_delay)
+    problems = asset_differences(release, assets)
     raise PublishError(f"assets of release {args.release_id} still differ: {'; '.join(problems) or 'upload errors'}")
 
 
 def verify(gh: GitHub, args: argparse.Namespace) -> dict[str, str]:
     assets = local_assets(args.assets)
     release = gh.release(args.release_id)
-    check_bound(release, args.tag)
-    problems = asset_differences(release, assets)
-    if problems:
-        raise PublishError(f"remote assets of release {release.id} differ: {'; '.join(problems)}")
-    log(f"Release {release.id}: {len(assets)} assets match by sha256 digest")
+    verify_release(release, args.tag, assets)
     return {}
 
 
 def publish(gh: GitHub, args: argparse.Namespace) -> dict[str, str]:
-    verify(gh, args)
-    others = [release.id for release in gh.releases_for_tag(args.tag) if release.id != args.release_id]
+    assets = local_assets(args.assets)
+    release = gh.release(args.release_id)
+    verify_release(release, args.tag, assets)
+    others = [item.id for item in gh.releases_for_tag(args.tag) if item.id != args.release_id]
     if others:
         raise PublishError(f"{args.tag} has other releases besides {args.release_id}: {others}")
-    if gh.release(args.release_id).draft:
-        try:
-            gh.api("PATCH", f"repos/{gh.repo}/releases/{args.release_id}",
-                   body={"draft": False, "make_latest": "false"})
-        except GhError as error:
-            # The server may have published before the response was lost.
-            log(f"Publish request failed ({error}); checking the release state")
-    release = gh.release(args.release_id)
     if release.draft:
-        raise PublishError(f"release {release.id} is still a draft")
-    verify(gh, args)
+        try:
+            patched = gh.api("PATCH", f"repos/{gh.repo}/releases/{args.release_id}",
+                             body={"draft": False, "make_latest": "false"})
+            assert isinstance(patched, dict)
+            release = Release.from_json(patched)
+        except GhError as error:
+            log(f"Publish request failed ({error}); checking the release state")
+            release = gh.release(args.release_id)
+        if release.draft:
+            raise PublishError(f"release {release.id} is still a draft")
+        verify_release(release, args.tag, assets)
     log(f"Published {args.tag} as release {release.id}")
     return {}
 

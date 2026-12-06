@@ -9,11 +9,13 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/release/assemble.sh --out DIR [--bin-path PATH]
+Usage: scripts/release/assemble.sh --out DIR [--bin-path PATH] [--lipo-from DIR]
 
   --out DIR        Directory that receives AnyDoor.app (replaced if present).
   --bin-path PATH  SwiftPM release products directory. Defaults to
                    `swift build --show-bin-path -c release <release flags>`.
+  --lipo-from DIR  Directory holding the other architecture slice of AnyDoor
+                   and AnyDoorHostsHelper to combine with lipo -create.
 
 Prints the assembled app's path on stdout.
 USAGE
@@ -21,12 +23,17 @@ USAGE
 
 OUT=""
 BIN_PATH=""
+LIPO_FROM=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h | --help) usage; exit 0 ;;
-    --out | --bin-path)
+    --out | --bin-path | --lipo-from)
       [[ $# -ge 2 && -n "$2" ]] || die "$1 requires a value"
-      if [[ "$1" == "--out" ]]; then OUT="$2"; else BIN_PATH="$2"; fi
+      case "$1" in
+        --out) OUT="$2" ;;
+        --bin-path) BIN_PATH="$2" ;;
+        --lipo-from) LIPO_FROM="$2" ;;
+      esac
       shift 2 ;;
     *) usage >&2; die "unknown argument: $1" ;;
   esac
@@ -39,13 +46,21 @@ MIN_MACOS="$(release_conf MIN_MACOS)"
 APP_NAME="$(release_conf APP_NAME)"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
+if [[ -n "$BIN_PATH" ]]; then
+  [[ -d "$BIN_PATH" ]] || die "release products directory does not exist: $BIN_PATH"
+  BIN_PATH="$(cd "$BIN_PATH" && pwd)"
+fi
+if [[ -n "$LIPO_FROM" ]]; then
+  [[ -d "$LIPO_FROM" ]] || die "lipo source directory does not exist: $LIPO_FROM"
+  LIPO_FROM="$(cd "$LIPO_FROM" && pwd)"
+fi
 cd "$REPO_ROOT"
 
 if [[ -z "$BIN_PATH" ]]; then
   BIN_PATH="$(swift build --show-bin-path -c release "${RELEASE_BUILD_FLAGS[@]}")"
+  [[ -d "$BIN_PATH" ]] || die "release products directory does not exist: $BIN_PATH"
+  BIN_PATH="$(cd "$BIN_PATH" && pwd)"
 fi
-[[ -d "$BIN_PATH" ]] || die "release products directory does not exist: $BIN_PATH"
-BIN_PATH="$(cd "$BIN_PATH" && pwd)"
 
 APP="$OUT/$APP_NAME.app"
 log "Assemble $APP"
@@ -54,7 +69,12 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Framewor
 
 for executable in AnyDoor AnyDoorHostsHelper; do
   [[ -f "$BIN_PATH/$executable" ]] || die "missing $BIN_PATH/$executable; run scripts/release/build.sh first"
-  cp "$BIN_PATH/$executable" "$APP/Contents/MacOS/$executable"
+  if [[ -n "$LIPO_FROM" ]]; then
+    [[ -f "$LIPO_FROM/$executable" ]] || die "missing $LIPO_FROM/$executable"
+    lipo -create "$BIN_PATH/$executable" "$LIPO_FROM/$executable" -output "$APP/Contents/MacOS/$executable"
+  else
+    cp "$BIN_PATH/$executable" "$APP/Contents/MacOS/$executable"
+  fi
 done
 mkdir -p "$APP/Contents/Library/LaunchDaemons"
 cp Resources/dev.bybee.AnyDoor.HostsHelper.plist "$APP/Contents/Library/LaunchDaemons/"
@@ -68,32 +88,11 @@ RESOURCE_BUNDLE="$BIN_PATH/AnyDoor_AnyDoor.bundle"
 [[ -d "$RESOURCE_BUNDLE" ]] || die "missing resource bundle at $RESOURCE_BUNDLE"
 ditto "$RESOURCE_BUNDLE" "$APP/Contents/Resources/AnyDoor_AnyDoor.bundle"
 
-SPARKLE_FW=""
-for candidate in \
-  "$BIN_PATH/Sparkle.framework" \
-  "$BIN_PATH/PackageFrameworks/Sparkle.framework" \
-  "$BIN_PATH/../PackageFrameworks/Sparkle.framework"; do
-  if [[ -d "$candidate" ]]; then
-    SPARKLE_FW="$candidate"
-    break
-  fi
-done
-[[ -n "$SPARKLE_FW" ]] || die "could not find Sparkle.framework under $BIN_PATH"
+SPARKLE_FW="$(find_sparkle_framework "$BIN_PATH")"
 log "Sparkle.framework → $SPARKLE_FW"
 ditto "$SPARKLE_FW" "$APP/Contents/Frameworks/Sparkle.framework"
 
-SQLCIPHER_FW=""
-for candidate in \
-  "$BIN_PATH/SQLCipher.framework" \
-  "$BIN_PATH/PackageFrameworks/SQLCipher.framework" \
-  "$BIN_PATH/../PackageFrameworks/SQLCipher.framework" \
-  ".build/artifacts/sqlcipher.swift/SQLCipher/SQLCipher.xcframework/macos-arm64_x86_64/SQLCipher.framework"; do
-  if [[ -d "$candidate" ]]; then
-    SQLCIPHER_FW="$candidate"
-    break
-  fi
-done
-[[ -n "$SQLCIPHER_FW" ]] || die "could not find SQLCipher.framework under $BIN_PATH"
+SQLCIPHER_FW="$(find_sqlcipher_framework "$BIN_PATH")"
 log "SQLCipher.framework → $SQLCIPHER_FW"
 ditto "$SQLCIPHER_FW" "$APP/Contents/Frameworks/SQLCipher.framework"
 

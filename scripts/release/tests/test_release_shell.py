@@ -924,15 +924,137 @@ class AssembleTests(FakeToolTestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing resource bundle", result.stderr)
 
+    def test_lipo_from_combines_thin_slices_into_universal_app(self) -> None:
+        arm64_dir = self.root / "stage-arm64"
+        x86_64_dir = self.root / "stage-x86_64"
+        arm64_dir.mkdir()
+        x86_64_dir.mkdir()
+        shutil.copytree(self.products / "SQLCipher.framework", arm64_dir / "SQLCipher.framework", symlinks=True)
+        shutil.copytree(
+            self.products / "PackageFrameworks" / "Sparkle.framework",
+            arm64_dir / "Sparkle.framework",
+            symlinks=True,
+        )
+        shutil.copytree(
+            self.products / "AnyDoor_AnyDoor.bundle",
+            arm64_dir / "AnyDoor_AnyDoor.bundle",
+            symlinks=True,
+        )
+        self.compile_executable(arm64_dir / "AnyDoor", link_sqlcipher=True, archs=("arm64",))
+        self.compile_executable(arm64_dir / "AnyDoorHostsHelper", archs=("arm64",))
+        self.compile_executable(x86_64_dir / "AnyDoor", link_sqlcipher=True, archs=("x86_64",))
+        self.compile_executable(x86_64_dir / "AnyDoorHostsHelper", archs=("x86_64",))
+
+        result = self.run_script(
+            "assemble.sh",
+            "--out", str(self.out),
+            "--bin-path", str(arm64_dir),
+            "--lipo-from", str(x86_64_dir),
+            env=self.environment(PATH=SAFE_PATH),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        app = self.out / "AnyDoor.app"
+        for name in ("AnyDoor", "AnyDoorHostsHelper"):
+            archs = subprocess.run(
+                ["lipo", "-archs", str(app / "Contents/MacOS" / name)],
+                check=True, capture_output=True, text=True,
+            ).stdout.split()
+            self.assertEqual(sorted(archs), ["arm64", "x86_64"])
+        signed = self.run_script(
+            "codesign.sh", "--app", str(app), "--identity", "-",
+            env=self.environment(PATH=SAFE_PATH),
+        )
+        self.assertEqual(signed.returncode, 0, signed.stderr)
+
+    def test_lipo_from_missing_executable_is_rejected(self) -> None:
+        empty_dir = self.root / "empty-x86_64"
+        empty_dir.mkdir()
+        result = self.run_script(
+            "assemble.sh",
+            "--out", str(self.out),
+            "--bin-path", str(self.products),
+            "--lipo-from", str(empty_dir),
+            env=self.environment(PATH=SAFE_PATH),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing", result.stderr)
+
     def test_invalid_arguments(self) -> None:
         for arguments, message in (([], "--out is required"), (["--out"], "--out requires a value"),
                                    (["--out", str(self.out), "--bin-path", str(self.root / "absent")],
                                     "release products directory does not exist"),
+                                   (["--out", str(self.out), "--lipo-from", str(self.root / "absent")],
+                                    "lipo source directory does not exist"),
                                    (["--bogus"], "unknown argument")):
             with self.subTest(arguments=arguments):
                 result = self.run_script("assemble.sh", *arguments, env=self.environment(PATH=SAFE_PATH))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+
+
+@unittest.skipUnless(IS_DARWIN, "build.sh runs only on macOS")
+class BuildStagingTests(FakeToolTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.products = self.root / "fake-bin"
+        self.products.mkdir()
+        (self.products / "AnyDoor").write_bytes(b"app")
+        (self.products / "AnyDoorHostsHelper").write_bytes(b"helper")
+        (self.products / "AnyDoor_AnyDoor.bundle" / "Contents").mkdir(parents=True)
+        (self.products / "AnyDoor_AnyDoor.bundle" / "Contents" / "Info.plist").write_text("plist")
+        (self.products / "PackageFrameworks" / "Sparkle.framework" / "Versions" / "B").mkdir(parents=True)
+        (self.products / "SQLCipher.framework" / "Versions" / "A").mkdir(parents=True)
+        write_executable(
+            self.bin / "swift",
+            """
+            import json, os, sys
+            argv = sys.argv[1:]
+            with open(os.environ["FAKE_CALLS"], "a") as handle:
+                handle.write(json.dumps({"tool": "swift", "argv": argv}) + "\\n")
+            if "--show-bin-path" in argv:
+                print(os.environ["FAKE_BIN_PATH"])
+            """,
+        )
+
+    def test_arm64_stage_dir_stages_binaries_bundle_and_frameworks(self) -> None:
+        stage = self.root / "stage-arm64"
+        stage.mkdir()
+        (stage / "stale").write_text("old")
+        result = self.run_script(
+            "build.sh", "--arch", "arm64", "--stage-dir", str(stage),
+            env=self.environment(FAKE_BIN_PATH=str(self.products)),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        build_argv = self.recorded("swift")[0]
+        self.assertIn("--arch", build_argv)
+        self.assertEqual(build_argv[build_argv.index("--arch") + 1], "arm64")
+        self.assertNotIn("x86_64", build_argv)
+        self.assertEqual(
+            sorted(p.name for p in stage.iterdir()),
+            ["AnyDoor", "AnyDoorHostsHelper", "AnyDoor_AnyDoor.bundle", "SQLCipher.framework", "Sparkle.framework"],
+        )
+
+    def test_x86_64_stage_dir_stages_only_executables(self) -> None:
+        stage = self.root / "stage-x86_64"
+        result = self.run_script(
+            "build.sh", "--arch", "x86_64", "--stage-dir", str(stage),
+            env=self.environment(FAKE_BIN_PATH=str(self.products)),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        build_argv = self.recorded("swift")[0]
+        self.assertIn("x86_64", build_argv)
+        self.assertNotIn("arm64", build_argv)
+        self.assertEqual(sorted(p.name for p in stage.iterdir()), ["AnyDoor", "AnyDoorHostsHelper"])
+
+    def test_default_build_passes_both_arches(self) -> None:
+        result = self.run_script(
+            "build.sh",
+            env=self.environment(FAKE_BIN_PATH=str(self.products)),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        build_argv = self.recorded("swift")[0]
+        self.assertIn("arm64", build_argv)
+        self.assertIn("x86_64", build_argv)
 
 
 class ScriptInterfaceTests(unittest.TestCase):
@@ -944,9 +1066,18 @@ class ScriptInterfaceTests(unittest.TestCase):
                 self.assertIn(f"Usage: scripts/release/{name}", result.stdout)
 
     def test_build_rejects_arguments(self) -> None:
-        result = subprocess.run(["bash", str(RELEASE_DIR / "build.sh"), "--fast"], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("unknown argument", result.stderr)
+        for arguments, message in (
+            (["--fast"], "unknown argument"),
+            (["--arch", "i386"], "unsupported --arch"),
+            (["--arch"], "--arch requires a value"),
+            (["--stage-dir"], "--stage-dir requires a value"),
+        ):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(
+                    ["bash", str(RELEASE_DIR / "build.sh"), *arguments], capture_output=True, text=True
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
 
 if __name__ == "__main__":

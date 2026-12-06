@@ -41,16 +41,62 @@ release_conf_optional() {
 # (meta.py verify-plist asserts this) or the binary would claim to run on an
 # older macOS than it was compiled for.
 release_build_flags() {
+  local arch="${1:-universal}"
   local min_macos
+  local -a arch_flags
+  case "$arch" in
+    ""|universal) arch_flags=(--arch arm64 --arch x86_64) ;;
+    arm64) arch_flags=(--arch arm64) ;;
+    x86_64) arch_flags=(--arch x86_64) ;;
+    *) die "unsupported release architecture: $arch (expected arm64, x86_64, or universal)" ;;
+  esac
   min_macos="$(release_conf MIN_MACOS)"
   MACOS_SDK_VERSION="$(xcrun --show-sdk-version --sdk macosx)" \
     || die "xcrun cannot report the macOS SDK version"
   [[ -n "$MACOS_SDK_VERSION" ]] || die "xcrun reported an empty macOS SDK version"
-  RELEASE_BUILD_FLAGS=(--build-system swiftbuild --arch arm64 --arch x86_64
+  RELEASE_BUILD_FLAGS=(--build-system swiftbuild "${arch_flags[@]}"
     -Xlinker -platform_version -Xlinker macos -Xlinker "$min_macos" -Xlinker "$MACOS_SDK_VERSION")
+}
+
+find_sparkle_framework() {
+  local bin_path="$1" candidate
+  for candidate in \
+    "$bin_path/Sparkle.framework" \
+    "$bin_path/PackageFrameworks/Sparkle.framework" \
+    "$bin_path/../PackageFrameworks/Sparkle.framework"; do
+    if [[ -d "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  die "could not find Sparkle.framework under $bin_path"
+}
+
+find_sqlcipher_framework() {
+  local bin_path="$1" candidate
+  for candidate in \
+    "$bin_path/SQLCipher.framework" \
+    "$bin_path/PackageFrameworks/SQLCipher.framework" \
+    "$bin_path/../PackageFrameworks/SQLCipher.framework" \
+    ".build/artifacts/sqlcipher.swift/SQLCipher/SQLCipher.xcframework/macos-arm64_x86_64/SQLCipher.framework"; do
+    if [[ -d "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  die "could not find SQLCipher.framework under $bin_path"
 }
 
 # release_require_darwin: the packaging scripts drive macOS-only tools.
 release_require_darwin() {
   [[ "$(uname -s)" == "Darwin" ]] || die "${0##*/} must run on macOS"
+}
+
+release_py() {
+  local venv_python="${UV_PROJECT_ENVIRONMENT:-$RELEASE_DIR/.venv}/bin/python"
+  if [[ -x "$venv_python" ]]; then
+    "$venv_python" "$@"
+  else
+    uv run --quiet --locked --project "$RELEASE_DIR" python "$@"
+  fi
 }

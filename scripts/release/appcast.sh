@@ -94,7 +94,6 @@ PRIVATE_KEY="${PRIVATE_KEY%"${PRIVATE_KEY##*[![:space:]]}"}"
 APP_NAME="$(release_conf APP_NAME)"
 MAX_VERSIONS="$(release_conf APPCAST_MAX_VERSIONS)"
 
-release_py() { uv run --quiet --locked --project "$RELEASE_DIR" python "$@"; }
 sha256_of() {
   python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
 }
@@ -124,8 +123,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/anydoor-appcast.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 FEED="$WORK/appcast.xml"
 cp "$SEED" "$FEED"
-cp "$ZIP" "$WORK/$ZIP_NAME"
-# generate_appcast pairs release notes with the archive by basename.
+ln "$ZIP" "$WORK/$ZIP_NAME" 2>/dev/null || cp "$ZIP" "$WORK/$ZIP_NAME"
 cp "$NOTES" "$WORK/$APP_NAME-$VERSION.md"
 
 # '--ed-key-file -' reads stdin only when no file named '-' exists in the

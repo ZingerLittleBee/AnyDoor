@@ -5,7 +5,7 @@ description = "AnyDoor release pipeline tooling: DMG layout and Sparkle signatur
 requires-python = ">=3.12"
 dependencies = [
     "cryptography>=46",
-    "dmgbuild==1.6.7",
+    "dmgbuild==1.6.7; sys_platform == 'darwin'",
 ]
 
 [tool.uv]

@@ -115,10 +115,122 @@ if warnings:
 PY
 fi
 if [[ "$build_only" -ne 1 ]]; then
-  # Bash 3.2 treats expansion of an empty array as unbound under set -u.
   if [[ ${#test_args[@]} -gt 0 ]]; then
     "$swift_compiler" test --skip-build "${test_args[@]}"
   else
-    "$swift_compiler" test --skip-build
+    cpu_count="$(sysctl -n hw.logicalcpu 2>/dev/null || echo 1)"
+    default_shards="$cpu_count"
+    if [[ "$default_shards" -gt 4 ]]; then
+      default_shards=4
+    fi
+    shard_count="${ANYDOOR_TEST_SHARDS:-$default_shards}"
+    if [[ ! "$shard_count" =~ ^[1-9][0-9]*$ ]]; then
+      echo "ANYDOOR_TEST_SHARDS must be a positive integer, got: $shard_count" >&2
+      exit 2
+    fi
+
+    if [[ "$shard_count" -le 1 ]]; then
+      "$swift_compiler" test --skip-build
+    else
+      shard_dir="$(mktemp -d "${TMPDIR:-/tmp}/anydoor-test-shards.XXXXXX")"
+      shard_pids=()
+      cleanup_shards() {
+        local pid
+        if [[ ${#shard_pids[@]} -gt 0 ]]; then
+          for pid in "${shard_pids[@]}"; do
+            kill "$pid" 2>/dev/null || true
+          done
+        fi
+        rm -rf "$shard_dir"
+      }
+      trap cleanup_shards EXIT
+
+      xctest_bin="$active_developer/usr/bin/xctest"
+      bin_path="$("$swift_compiler" build --show-bin-path)"
+      ch_bundle="$bin_path/ClipboardHistoryTests.xctest"
+      xctest_list="$shard_dir/xctest-list.txt"
+      "$swift_compiler" test --skip-build --enable-xctest --disable-swift-testing list >"$xctest_list"
+
+      specs_file="$shard_dir/shard-specs.txt"
+      python3 - "$xctest_list" "$shard_count" "$specs_file" <<'PY'
+import sys
+from pathlib import Path
+
+list_path = Path(sys.argv[1])
+shard_count = int(sys.argv[2])
+out_path = Path(sys.argv[3])
+
+all_lines = [line.strip() for line in list_path.read_text().splitlines() if line.strip()]
+ch_lines = [line for line in all_lines if line.startswith("ClipboardHistoryTests.")]
+
+if not ch_lines:
+    out_path.write_text("")
+    sys.exit(0)
+
+shards: list[list[str]] = [[] for _ in range(shard_count)]
+for idx, line in enumerate(ch_lines):
+    rest = line[len("ClipboardHistoryTests."):]
+    if "/" not in rest:
+        sys.exit(f"Unexpected ClipboardHistoryTests identifier format: {line}")
+    shards[idx % shard_count].append(line)
+
+non_empty = [shard for shard in shards if shard]
+flattened = [item for shard in non_empty for item in shard]
+if len(flattened) != len(ch_lines) or set(flattened) != set(ch_lines):
+    sys.exit("Shard partitioning invariant violated")
+
+out_path.write_text("\n".join(",".join(shard) for shard in non_empty) + "\n")
+PY
+
+      shard_specs=()
+      while IFS= read -r spec_line; do
+        if [[ -n "$spec_line" ]]; then
+          shard_specs+=("$spec_line")
+        fi
+      done <"$specs_file"
+
+      if [[ ${#shard_specs[@]} -le 1 || ! -x "$xctest_bin" || ! -d "$ch_bundle" ]]; then
+        "$swift_compiler" test --skip-build
+      else
+        shard_logs=()
+        for idx in "${!shard_specs[@]}"; do
+          shard_log="$shard_dir/shard-$((idx + 1)).log"
+          "$xctest_bin" -XCTest "${shard_specs[$idx]}" "$ch_bundle" >"$shard_log" 2>&1 &
+          shard_pids+=("$!")
+          shard_logs+=("$shard_log")
+        done
+
+        test_failed=0
+        for idx in "${!shard_pids[@]}"; do
+          rc=0
+          wait "${shard_pids[$idx]}" || rc=$?
+          echo "=== ClipboardHistoryTests shard $((idx + 1))/${#shard_pids[@]} (exit $rc) ==="
+          cat "${shard_logs[$idx]}"
+          if [[ "$rc" -ne 0 ]]; then
+            test_failed=1
+          fi
+        done
+        shard_pids=()
+
+        echo "=== Non-ClipboardHistoryTests XCTest ==="
+        rc=0
+        "$swift_compiler" test --skip-build --enable-xctest --disable-swift-testing \
+          --skip '^ClipboardHistoryTests\.' || rc=$?
+        if [[ "$rc" -ne 0 ]]; then
+          test_failed=1
+        fi
+
+        echo "=== Swift Testing ==="
+        rc=0
+        "$swift_compiler" test --skip-build --enable-swift-testing --disable-xctest || rc=$?
+        if [[ "$rc" -ne 0 ]]; then
+          test_failed=1
+        fi
+
+        if [[ "$test_failed" -ne 0 ]]; then
+          exit 1
+        fi
+      fi
+    fi
   fi
 fi
