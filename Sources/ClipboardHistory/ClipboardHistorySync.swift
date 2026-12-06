@@ -456,6 +456,17 @@ extension ClipboardHistoryModule {
             guard control.phase == "active", state.retiredEpochs?.contains(control.epoch) != true else {
                 throw ClipboardSyncServiceError.missingRemoteState
             }
+            let loadedKey: Data?
+            if let verifiedRecoveryKey { loadedKey = verifiedRecoveryKey }
+            else { loadedKey = try await services.keys.load(account: account, keyID: control.keyID) }
+            try await admitSync(generation, account: account, services: services)
+            guard let key = loadedKey else {
+                await finishSync(.waitingForKey, generation: generation)
+                return
+            }
+            guard key.count == 32, ClipboardSyncCodec.check(key: key, account: account, keyID: control.keyID) == control.keyCheck else {
+                throw ClipboardSyncServiceError.corruptData
+            }
             if let previous = state.control, previous.epoch != control.epoch {
                 try syncWrite { try retireLocalSyncCollection(accountID: account.identifier, in: $0) }
                 try await resumeSyncFilePreservations()
@@ -469,17 +480,6 @@ extension ClipboardHistoryModule {
             state.control = control
             state.observedReplacementControl = nil
             try syncWrite { try saveSyncAccount(state, in: $0) }
-            let loadedKey: Data?
-            if let verifiedRecoveryKey { loadedKey = verifiedRecoveryKey }
-            else { loadedKey = try await services.keys.load(account: account, keyID: control.keyID) }
-            try await admitSync(generation, account: account, services: services)
-            guard let key = loadedKey else {
-                await finishSync(.waitingForKey, generation: generation)
-                return
-            }
-            guard key.count == 32, ClipboardSyncCodec.check(key: key, account: account, keyID: control.keyID) == control.keyCheck else {
-                throw ClipboardSyncServiceError.corruptData
-            }
             setSyncPhase(.transferring)
             deferredSyncFileFailure = nil
             if try needsSyncTextRootReplay(account: account, control: control) {

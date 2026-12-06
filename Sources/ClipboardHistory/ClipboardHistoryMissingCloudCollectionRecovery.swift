@@ -38,10 +38,11 @@ extension ClipboardHistoryModule {
         try admitMissingCloudCollectionRecovery(confirmation, generation: generation, store: store)
         guard try await services.transport.account() == confirmation.account else { throw ClipboardSyncServiceError.accountChanged }
         let key = try await services.keys.load(account: confirmation.account, keyID: confirmation.previousControl.keyID)
-        guard let key else { throw ClipboardSyncServiceError.keyUnavailable }
-        guard key.count == 32, ClipboardSyncCodec.check(key: key, account: confirmation.account,
-            keyID: confirmation.previousControl.keyID) == confirmation.previousControl.keyCheck else {
-            throw ClipboardSyncServiceError.corruptData
+        if let key {
+            guard key.count == 32, ClipboardSyncCodec.check(key: key, account: confirmation.account,
+                keyID: confirmation.previousControl.keyID) == confirmation.previousControl.keyCheck else {
+                throw ClipboardSyncServiceError.corruptData
+            }
         }
         let absent = try await missingCloudControlIsAbsent(account: confirmation.account, generation: generation, services: services)
         guard absent else { throw ClipboardHistoryModuleError.invalidConfirmation }
@@ -49,7 +50,12 @@ extension ClipboardHistoryModule {
         try await waitForWriteTurn()
         try admitMissingCloudCollectionRecovery(confirmation, generation: generation, store: store)
         try syncWrite { database in
-            try retireRecoveredCloudCollection(account: confirmation.account, previous: confirmation.previousControl, in: database)
+            try retireRecoveredCloudCollection(
+                account: confirmation.account,
+                previous: confirmation.previousControl,
+                reusePreviousKey: key != nil,
+                in: database
+            )
         }
         retired = true
         setSyncPhase(.disabled)
@@ -60,15 +66,22 @@ extension ClipboardHistoryModule {
         catch {}
     }
 
-    func retireRecoveredCloudCollection(account: ClipboardSyncAccount, previous: ClipboardSyncControl, in database: Database) throws {
+    func retireRecoveredCloudCollection(
+        account: ClipboardSyncAccount,
+        previous: ClipboardSyncControl,
+        reusePreviousKey: Bool,
+        in database: Database
+    ) throws {
         var state = try syncAccountState(account, in: database)
         try retireLocalSyncCollection(accountID: account.identifier, in: database)
         var retiredEpochs = state.retiredEpochs ?? []
         retiredEpochs.insert(previous.epoch)
         state.retiredEpochs = retiredEpochs
         state.control = nil
-        state.candidate = ClipboardSyncControl(accountID: account.identifier,
-            keyID: previous.keyID, keyCheck: previous.keyCheck, epoch: UUID(), phase: "active", serverToken: nil)
+        state.candidate = reusePreviousKey
+            ? ClipboardSyncControl(accountID: account.identifier,
+                keyID: previous.keyID, keyCheck: previous.keyCheck, epoch: UUID(), phase: "active", serverToken: nil)
+            : nil
         state.cursor = nil
         state.lastCompletedAt = nil
         state.missingControl = nil

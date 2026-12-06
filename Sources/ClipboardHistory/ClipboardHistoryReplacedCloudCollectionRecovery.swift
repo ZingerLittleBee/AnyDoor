@@ -39,10 +39,11 @@ extension ClipboardHistoryModule {
         try admitReplacedCloudCollectionRecovery(confirmation, generation: generation, store: store)
         guard try await services.transport.account() == confirmation.account else { throw ClipboardSyncServiceError.accountChanged }
         let key = try await services.keys.load(account: confirmation.account, keyID: confirmation.previousControl.keyID)
-        guard let key else { throw ClipboardSyncServiceError.keyUnavailable }
-        guard key.count == 32, ClipboardSyncCodec.check(key: key, account: confirmation.account,
-            keyID: confirmation.previousControl.keyID) == confirmation.previousControl.keyCheck else {
-            throw ClipboardSyncServiceError.corruptData
+        if let key {
+            guard key.count == 32, ClipboardSyncCodec.check(key: key, account: confirmation.account,
+                keyID: confirmation.previousControl.keyID) == confirmation.previousControl.keyCheck else {
+                throw ClipboardSyncServiceError.corruptData
+            }
         }
         guard try await services.transport.account() == confirmation.account else { throw ClipboardSyncServiceError.accountChanged }
         let replacement = try await observedSyncControl(for: confirmation.account, generation: generation, services: services)
@@ -51,7 +52,12 @@ extension ClipboardHistoryModule {
         try await waitForWriteTurn()
         try admitReplacedCloudCollectionRecovery(confirmation, generation: generation, store: store)
         try syncWrite { database in
-            try retireRecoveredCloudCollection(account: confirmation.account, previous: confirmation.previousControl, in: database)
+            try retireRecoveredCloudCollection(
+                account: confirmation.account,
+                previous: confirmation.previousControl,
+                reusePreviousKey: key != nil,
+                in: database
+            )
         }
         retired = true
         setSyncPhase(.disabled)
