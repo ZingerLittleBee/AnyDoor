@@ -11,9 +11,10 @@ rules:
     disable: true
 
   # ci.yml: zizmor treats the `release/*-beta` push trigger as a publishing
-  # workflow, but ci.yml uploads no artifacts and only caches SwiftPM clones and
-  # the pnpm store for its own test jobs. Release binaries come from
-  # release-build.yml, which restores no cache at all. Remove the entry if
+  # workflow, but ci.yml uploads no artifacts and only caches SwiftPM clones,
+  # third-party debug build intermediates in `test`, and the pnpm store for its
+  # own test jobs. Release binaries come from release-prepare.yml and
+  # release-build.yml, neither of which restores any cache. Remove the entry if
   # ci.yml ever publishes or uploads what it builds.
   cache-poisoning:
     ignore:

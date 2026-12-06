@@ -1,18 +1,7 @@
 name: CI
 
-# The one gate every pull request has to pass. release.yml also calls this
-# workflow on the tag commit, so a red suite blocks a tag-triggered release.
-#
-# Changes that cannot affect the Swift build or the tooling workspace skip the
-# whole workflow (a run happens only when some changed file falls outside this
-# list). Root-level `*.md` only: tooling READMEs ship in the scaffold template.
-# None of these jobs is a required check; if one becomes required, move this
-# filtering into the jobs so a skipped job reports success instead of leaving
-# the required check pending forever.
 on:
   push:
-    # Beta release branches too: scripts/release/cut.py refuses to tag a HEAD
-    # without a green push run.
     branches: [main, 'release/*-beta']
     paths-ignore: &docs-and-meta
       - '*.md'
@@ -39,10 +28,11 @@ on:
         description: Skip the universal release build (the caller builds release binaries itself).
         type: boolean
         default: false
+      skip-tooling:
+        description: Skip Script Plugin tooling verification (the caller runs pnpm verify itself).
+        type: boolean
+        default: false
 
-# A called workflow sees its caller's name in github.workflow, so a release
-# run's test gate cannot cancel (or be cancelled by) the regular CI run on the
-# same ref.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -53,6 +43,16 @@ permissions:
 jobs:
   test:
     name: Build and test (debug, arm64)
+    if: >-
+      ${{ !(github.event_name == 'push'
+      && vars.RELEASE_PIPELINE == 'actions'
+      && startsWith(github.event.head_commit.message, 'chore: release v')
+      && github.event.commits[1] == null
+      && join(github.event.head_commit.added, ',') == ''
+      && join(github.event.head_commit.removed, ',') == ''
+      && (join(github.event.head_commit.modified, ',') == 'Info.plist'
+      || join(github.event.head_commit.modified, ',') == 'CHANGELOG.md,Info.plist'
+      || join(github.event.head_commit.modified, ',') == 'Info.plist,CHANGELOG.md')) }}
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -61,14 +61,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # .github/macos-toolchain.env owns the Xcode pin; the action fails if
-      # this runner image no longer ships that exact build.
       - name: Set up the pinned toolchain
         uses: ./.github/actions/setup-macos-toolchain
 
-      # Cache only SwiftPM's clone/manifest cache — never `.build`. A restored
-      # `.build` would skip recompiling unchanged modules, and the warning gate
-      # below only sees warnings that are actually re-emitted.
       - name: Cache SwiftPM dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -77,13 +72,77 @@ jobs:
           restore-keys: |
             swiftpm-${{ runner.os }}-
 
+      - name: Restore third-party Swift build cache
+        id: deps-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: swift-deps-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/macos-toolchain.env', 'Package.resolved') }}
+
+      - name: Purge first-party build artifacts after restore
+        if: steps.deps-cache.outputs.cache-hit == 'true'
+        run: |
+          python3 - <<'PY'
+          import json
+          import shutil
+          import subprocess
+          from pathlib import Path
+
+          build = Path(".build")
+          if not build.is_dir():
+              raise SystemExit(0)
+
+          manifest = json.loads(subprocess.check_output(["swift", "package", "dump-package"], text=True))
+          pkg = manifest["name"]
+          targets = [t["name"] for t in manifest["targets"]]
+
+          def rm(path: Path) -> None:
+              if path.is_symlink() or path.is_file():
+                  path.unlink(missing_ok=True)
+              elif path.is_dir():
+                  shutil.rmtree(path, ignore_errors=True)
+
+          for path in [
+              build / "anydoor-check",
+              build / "plugins" / "outputs",
+              build / "out" / "CompilationCache.noindex",
+              build / "out" / "Intermediates.noindex" / f"{pkg}.build",
+          ]:
+              rm(path)
+
+          products = build / "out" / "Products" / "Debug"
+          exec_mods = products / "ExecutableModules"
+          gen_maps = build / "out" / "Intermediates.noindex" / "GeneratedModuleMaps"
+          swift_explicit = build / "out" / "Intermediates.noindex" / "SwiftExplicitPrecompiledModules"
+          explicit = build / "out" / "Intermediates.noindex" / "ExplicitPrecompiledModules"
+          tbds = build / "out" / "Intermediates.noindex" / "EagerLinkingTBDs" / "Debug"
+
+          for target in targets:
+              for path in [
+                  products / target,
+                  products / f"{target}.o",
+                  products / f"{target}.swiftmodule",
+                  products / f"{target}.xctest",
+                  products / f"{target}.dSYM",
+                  products / f"{pkg}_{target}.bundle",
+                  gen_maps / f"{target}.modulemap",
+                  gen_maps / f"{target}-Swift.h",
+              ]:
+                  rm(path)
+              for directory, pattern in [
+                  (exec_mods, f"{target}-*"),
+                  (swift_explicit, f"{target}-*"),
+                  (explicit, f"{target}-*"),
+                  (tbds, f"{target}.*"),
+              ]:
+                  if directory.is_dir():
+                      for match in directory.glob(pattern):
+                          rm(match)
+          PY
+
       - name: Build (first-party warnings are errors)
         run: bash scripts/check-swift.sh --build-only
 
-      # TranslationKeychainStore's tests write real kSecClassGenericPassword
-      # items to the default keychain. A headless runner's login keychain may be
-      # locked, which makes SecItemAdd fail with errSecInteractionNotAllowed, so
-      # point the session at a throwaway unlocked keychain instead.
       - name: Prepare a throwaway default keychain
         run: |
           security create-keychain -p ci ci.keychain
@@ -95,13 +154,87 @@ jobs:
       - name: Test
         run: bash scripts/check-swift.sh --skip-build
 
+      - name: Purge first-party build artifacts before saving cache
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 - <<'PY'
+          import json
+          import shutil
+          import subprocess
+          from pathlib import Path
+
+          build = Path(".build")
+          if not build.is_dir():
+              raise SystemExit(0)
+
+          manifest = json.loads(subprocess.check_output(["swift", "package", "dump-package"], text=True))
+          pkg = manifest["name"]
+          targets = [t["name"] for t in manifest["targets"]]
+
+          def rm(path: Path) -> None:
+              if path.is_symlink() or path.is_file():
+                  path.unlink(missing_ok=True)
+              elif path.is_dir():
+                  shutil.rmtree(path, ignore_errors=True)
+
+          for path in [
+              build / "anydoor-check",
+              build / "plugins" / "outputs",
+              build / "out" / "CompilationCache.noindex",
+              build / "out" / "Intermediates.noindex" / f"{pkg}.build",
+          ]:
+              rm(path)
+
+          products = build / "out" / "Products" / "Debug"
+          exec_mods = products / "ExecutableModules"
+          gen_maps = build / "out" / "Intermediates.noindex" / "GeneratedModuleMaps"
+          swift_explicit = build / "out" / "Intermediates.noindex" / "SwiftExplicitPrecompiledModules"
+          explicit = build / "out" / "Intermediates.noindex" / "ExplicitPrecompiledModules"
+          tbds = build / "out" / "Intermediates.noindex" / "EagerLinkingTBDs" / "Debug"
+
+          for target in targets:
+              for path in [
+                  products / target,
+                  products / f"{target}.o",
+                  products / f"{target}.swiftmodule",
+                  products / f"{target}.xctest",
+                  products / f"{target}.dSYM",
+                  products / f"{pkg}_{target}.bundle",
+                  gen_maps / f"{target}.modulemap",
+                  gen_maps / f"{target}-Swift.h",
+              ]:
+                  rm(path)
+              for directory, pattern in [
+                  (exec_mods, f"{target}-*"),
+                  (swift_explicit, f"{target}-*"),
+                  (explicit, f"{target}-*"),
+                  (tbds, f"{target}.*"),
+              ]:
+                  if directory.is_dir():
+                      for match in directory.glob(pattern):
+                          rm(match)
+          PY
+
+      - name: Save third-party Swift build cache
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: swift-deps-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/macos-toolchain.env', 'Package.resolved') }}
+
   tooling:
     name: Script Plugin tooling
-    # `pnpm verify` builds the authoring API, the scaffold template and both
-    # worked examples, and fails when the committed Swift/TS contract fixture no
-    # longer matches its typed source — a staleness check the Swift tests cannot
-    # do, since they only decode the committed JSON. Plain Node, so it runs on
-    # Linux alongside the macOS job instead of gating it.
+    if: >-
+      ${{ !inputs.skip-tooling
+      && !(github.event_name == 'push'
+      && vars.RELEASE_PIPELINE == 'actions'
+      && startsWith(github.event.head_commit.message, 'chore: release v')
+      && github.event.commits[1] == null
+      && join(github.event.head_commit.added, ',') == ''
+      && join(github.event.head_commit.removed, ',') == ''
+      && (join(github.event.head_commit.modified, ',') == 'Info.plist'
+      || join(github.event.head_commit.modified, ',') == 'CHANGELOG.md,Info.plist'
+      || join(github.event.head_commit.modified, ',') == 'Info.plist,CHANGELOG.md')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -133,8 +266,16 @@ jobs:
 
   release-tools:
     name: Release tooling unit tests
-    # scripts/release/** unit tests. macOS-only cases (PlistBuddy, hdiutil,
-    # codesign) skip here; the release rehearsal exercises them on macOS.
+    if: >-
+      ${{ !(github.event_name == 'push'
+      && vars.RELEASE_PIPELINE == 'actions'
+      && startsWith(github.event.head_commit.message, 'chore: release v')
+      && github.event.commits[1] == null
+      && join(github.event.head_commit.added, ',') == ''
+      && join(github.event.head_commit.removed, ',') == ''
+      && (join(github.event.head_commit.modified, ',') == 'Info.plist'
+      || join(github.event.head_commit.modified, ',') == 'CHANGELOG.md,Info.plist'
+      || join(github.event.head_commit.modified, ',') == 'Info.plist,CHANGELOG.md')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -154,13 +295,18 @@ jobs:
 
   universal-build:
     name: Universal release build (arm64 + x86_64)
-    # Builds and assembles the app with the release scripts and parameters.
-    # The debug job only compiles arm64, so the x86_64 halves of every
-    # `#if arch(arm64)` else-branch (the Intel DDC brightness backend, most
-    # notably) are type-checked nowhere else until release day. Too slow for
-    # every PR, cheap once per merge. A release run skips it: release-build.yml
-    # builds the same thing on the tag.
-    if: github.event_name != 'pull_request' && !inputs.skip-universal
+    if: >-
+      ${{ github.event_name != 'pull_request'
+      && !inputs.skip-universal
+      && !(github.event_name == 'push'
+      && vars.RELEASE_PIPELINE == 'actions'
+      && startsWith(github.event.head_commit.message, 'chore: release v')
+      && github.event.commits[1] == null
+      && join(github.event.head_commit.added, ',') == ''
+      && join(github.event.head_commit.removed, ',') == ''
+      && (join(github.event.head_commit.modified, ',') == 'Info.plist'
+      || join(github.event.head_commit.modified, ',') == 'CHANGELOG.md,Info.plist'
+      || join(github.event.head_commit.modified, ',') == 'Info.plist,CHANGELOG.md')) }}
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
