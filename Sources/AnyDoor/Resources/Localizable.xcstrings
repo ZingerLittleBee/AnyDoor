@@ -16378,7 +16378,7 @@
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "ANYDOOR-XXXX-XXXX-…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "ANYDOOR-XXXX-XXXX-…" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粘贴恢复密钥（ANYDOOR-XXXX-XXXX-…）" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.import.confirm": {
