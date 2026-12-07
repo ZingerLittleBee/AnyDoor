@@ -3,15 +3,15 @@ import Foundation
 import GRDB
 
 private enum ClipboardSyncOpenedRecord: Sendable {
-    case opened(ClipboardSyncRemoteRecord, ClipboardSyncContent)
-    case recordUnavailable(ClipboardSyncRemoteRecord)
-    case corruptData(ClipboardSyncRemoteRecord)
+    case opened(Int, ClipboardSyncRemoteRecord, ClipboardSyncContent)
+    case recordUnavailable(Int, ClipboardSyncRemoteRecord)
+    case corruptData(Int, ClipboardSyncRemoteRecord)
 
-    var recordID: String {
+    var order: Int {
         switch self {
-        case .opened(let record, _): record.recordID
-        case .recordUnavailable(let record): record.recordID
-        case .corruptData(let record): record.recordID
+        case .opened(let order, _, _): order
+        case .recordUnavailable(let order, _): order
+        case .corruptData(let order, _): order
         }
     }
 }
@@ -382,16 +382,16 @@ extension ClipboardHistoryModule {
                 try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
                 var outcomes: [ClipboardSyncOpenedRecord] = []
                 outcomes.reserveCapacity(toDownload.count)
-                var toOpen: [(record: ClipboardSyncRemoteRecord, chunks: [Data])] = []
+                var toOpen: [(order: Int, record: ClipboardSyncRemoteRecord, chunks: [Data])] = []
                 toOpen.reserveCapacity(toDownload.count)
-                for record in toDownload {
+                for (order, record) in toDownload.enumerated() {
                     switch downloaded[record.recordID] {
                     case .success(let chunks):
-                        toOpen.append((record, chunks))
+                        toOpen.append((order, record, chunks))
                     case .failure(ClipboardSyncServiceError.recordUnavailable), nil:
-                        outcomes.append(.recordUnavailable(record))
+                        outcomes.append(.recordUnavailable(order, record))
                     case .failure(ClipboardSyncServiceError.corruptData):
-                        outcomes.append(.corruptData(record))
+                        outcomes.append(.corruptData(order, record))
                     case .failure(let error):
                         throw error
                     }
@@ -401,7 +401,7 @@ extension ClipboardHistoryModule {
                     let openedRecords = try await withThrowingTaskGroup(of: ClipboardSyncOpenedRecord.self) { group in
                         var nextIndex = 0
                         func enqueue(
-                            _ item: (record: ClipboardSyncRemoteRecord, chunks: [Data]),
+                            _ item: (order: Int, record: ClipboardSyncRemoteRecord, chunks: [Data]),
                             into group: inout ThrowingTaskGroup<ClipboardSyncOpenedRecord, Error>
                         ) {
                             group.addTask {
@@ -416,11 +416,11 @@ extension ClipboardHistoryModule {
                                     } onCancel: {
                                         decryption.cancel()
                                     }
-                                    return .opened(item.record, content)
+                                    return .opened(item.order, item.record, content)
                                 } catch ClipboardSyncServiceError.recordUnavailable {
-                                    return .recordUnavailable(item.record)
+                                    return .recordUnavailable(item.order, item.record)
                                 } catch ClipboardSyncServiceError.corruptData {
-                                    return .corruptData(item.record)
+                                    return .corruptData(item.order, item.record)
                                 }
                             }
                         }
@@ -441,17 +441,17 @@ extension ClipboardHistoryModule {
                     }
                     outcomes.append(contentsOf: openedRecords)
                 }
-                outcomes.sort { $0.recordID < $1.recordID }
+                outcomes.sort { $0.order < $1.order }
                 for outcome in outcomes {
                     switch outcome {
                     case .recordUnavailable:
                         unavailableContent = true
-                    case .corruptData(let record):
+                    case .corruptData(_, let record):
                         try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
                         try deferSyncFileWork(.content(record.operationID), error: ClipboardSyncServiceError.corruptData,
                             account: account, control: control, generation: generation)
                         corruptContent = true
-                    case .opened(let record, let content):
+                    case .opened(_, let record, let content):
                         do {
                             try await waitForWriteTurn()
                             try admitSync(generation)
