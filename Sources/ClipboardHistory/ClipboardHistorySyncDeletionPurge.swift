@@ -11,21 +11,6 @@ extension ClipboardHistoryModule {
             """, arguments: [accountID, record.epoch.uuidString, subjectID, record.recordID, try JSONEncoder().encode(record)])
     }
 
-    /// Also reconstructs receipt metadata for stores that shared content before
-    /// the deletion journal existed. No encrypted asset is downloaded here.
-    func rememberDiscoveredSyncRecord(_ record: ClipboardSyncRemoteRecord, account: ClipboardSyncAccount) throws {
-        try syncWrite { database in
-            try Self.rememberDiscoveredSyncFileRecord(record, accountID: account.identifier, in: database)
-            guard let subject = try String.fetchOne(database, sql: """
-                SELECT shared_id FROM clipboard_sync_entries WHERE account_id = ? AND epoch = ? AND record_id = ?
-                UNION SELECT subject_id FROM clipboard_sync_versions WHERE account_id = ? AND epoch = ? AND record_id = ?
-                LIMIT 1
-                """, arguments: [account.identifier, record.epoch.uuidString, record.recordID,
-                    account.identifier, record.epoch.uuidString, record.recordID]) else { return }
-            try Self.rememberSyncContentRecord(record, subjectID: subject, accountID: account.identifier, in: database)
-        }
-    }
-
     func nextDeletedSyncContent(account: ClipboardSyncAccount, control: ClipboardSyncControl) throws -> ClipboardSyncRemoteRecord? {
         try requiredDatabase().read { database in
             let data = try Data.fetchOne(database, SQLRequest<Data>(literal: """

@@ -1,6 +1,29 @@
 import Foundation
 import GRDB
 
+enum ClipboardSyncPendingUploadBatch: Sendable {
+    case inline([ClipboardSyncUpload])
+    case file(ClipboardSyncFileUpload)
+}
+
+private struct ClipboardSyncBackfillCandidate: Sendable {
+    let index: Int
+    let localID: String
+    let snapshot: ClipboardSyncEntrySnapshot
+}
+
+private enum ClipboardSyncBackfillPrepared: Sendable {
+    case prepared(index: Int, localID: String, content: ClipboardSyncEntryContent, upload: ClipboardSyncUpload)
+    case failed(index: Int, localID: String, error: Error)
+
+    var index: Int {
+        switch self {
+        case .prepared(let index, _, _, _): index
+        case .failed(let index, _, _): index
+        }
+    }
+}
+
 struct ClipboardSyncAccountState: Codable, Sendable {
     let account: ClipboardSyncAccount
     var control: ClipboardSyncControl?
@@ -170,8 +193,14 @@ extension ClipboardHistoryModule {
             """, arguments: [accountID]).map { ClipboardSyncTagContent(id: $0["id"], name: $0["display_name"]) }
     }
 
-    func stageSyncBackfill(account: ClipboardSyncAccount, control: ClipboardSyncControl, key: Data,
-        generation: UInt64) async throws -> Int64 {
+    func stageSyncBackfill(
+        account: ClipboardSyncAccount,
+        control: ClipboardSyncControl,
+        key: Data,
+        generation: UInt64,
+        maxEntries: Int = 32,
+        maxStagedBytes: Int64 = 16 * 1_024 * 1_024
+    ) async throws -> (revision: Int64, hasMore: Bool) {
         let revision = try syncFileRead { try Self.historyRevision(in: $0) }
         try await recordSyncStagingState(account: account, control: control, generation: generation)
         try await stageSyncDeletions(account: account, control: control, key: key, generation: generation)
@@ -181,85 +210,187 @@ extension ClipboardHistoryModule {
         try await stageSyncMemberships(account: account, control: control, key: key, generation: generation)
         try await stageSyncMetadata(account: account, control: control, key: key, generation: generation)
         let store = try requiredPayloadStore()
-        var afterID = ""
-        while true {
-            try admitSync(generation)
-            let next = try syncFileRead { database -> (String, Int64, ClipboardSyncEntrySnapshot)? in
-                guard let localID = try String.fetchOne(database, SQLRequest<String>(literal: """
-                    SELECT entry.id FROM clipboard_entries AS entry
-                    WHERE entry.id > \(afterID) AND \(sql: Self.syncEntryEligibility)
-                      AND (\(Self.syncEntryPublicationAuthority(accountID: account.identifier)))
-                      AND NOT EXISTS (SELECT 1 FROM clipboard_sync_entries AS shared
-                        WHERE shared.account_id = \(account.identifier) AND shared.epoch = \(control.epoch.uuidString)
-                          AND shared.local_entry_id = entry.id)
-                    ORDER BY entry.id LIMIT 1
-                    """)) else { return nil }
+        try admitSync(generation)
+        let windowLimit = max(1, maxEntries)
+        let window = try syncFileRead { database -> (snapshotRevision: Int64, candidates: [ClipboardSyncBackfillCandidate], hasMore: Bool) in
+            let existingBytes = try Int64.fetchOne(database, sql: """
+                SELECT COALESCE(SUM(LENGTH(chunk.ciphertext)), 0)
+                FROM clipboard_sync_chunks AS chunk
+                JOIN clipboard_sync_outbox AS outbox ON outbox.record_id = chunk.record_id
+                WHERE outbox.account_id = ? AND outbox.epoch = ? AND outbox.acknowledged = 0
+                """, arguments: [account.identifier, control.epoch.uuidString]) ?? 0
+            let hasAuthorizedOutbox = try Bool.fetchOne(database, SQLRequest<Bool>(literal: """
+                SELECT EXISTS(SELECT 1 FROM clipboard_sync_outbox AS outbox
+                  WHERE outbox.account_id = \(account.identifier) AND outbox.epoch = \(control.epoch.uuidString)
+                    AND outbox.acknowledged = 0 AND (\(Self.syncFileOutboxAuthority(accountID: account.identifier))))
+                """)) ?? false
+            let snapshotRevision = try Self.historyRevision(in: database)
+            if existingBytes >= maxStagedBytes && hasAuthorizedOutbox {
+                let moreExists = try Bool.fetchOne(database, SQLRequest<Bool>(literal: """
+                    SELECT EXISTS(
+                        SELECT 1 FROM clipboard_sync_tags AS selected
+                        JOIN clipboard_entry_tags AS membership ON membership.tag_id = selected.tag_id
+                        JOIN clipboard_entries AS entry ON entry.id = membership.entry_id
+                        WHERE selected.account_id = \(account.identifier) AND selected.selected = 1
+                          AND \(sql: Self.syncEntryEligibility)
+                          AND (\(Self.syncEntryPublicationAuthority(accountID: account.identifier)))
+                          AND NOT EXISTS (SELECT 1 FROM clipboard_sync_entries AS shared
+                            WHERE shared.account_id = \(account.identifier) AND shared.epoch = \(control.epoch.uuidString)
+                              AND shared.local_entry_id = entry.id)
+                    )
+                    """)) ?? false
+                return (snapshotRevision, [], moreExists)
+            }
+            let eligibleIDs = try String.fetchAll(database, SQLRequest<String>(literal: """
+                SELECT DISTINCT entry.id FROM clipboard_sync_tags AS selected
+                JOIN clipboard_entry_tags AS membership ON membership.tag_id = selected.tag_id
+                JOIN clipboard_entries AS entry ON entry.id = membership.entry_id
+                WHERE selected.account_id = \(account.identifier) AND selected.selected = 1
+                  AND \(sql: Self.syncEntryEligibility)
+                  AND (\(Self.syncEntryPublicationAuthority(accountID: account.identifier)))
+                  AND NOT EXISTS (SELECT 1 FROM clipboard_sync_entries AS shared
+                    WHERE shared.account_id = \(account.identifier) AND shared.epoch = \(control.epoch.uuidString)
+                      AND shared.local_entry_id = entry.id)
+                ORDER BY entry.id LIMIT \(windowLimit + 1)
+                """))
+            guard !eligibleIDs.isEmpty else {
+                return (snapshotRevision, [], false)
+            }
+            let tags = try selectedSyncTags(accountID: account.identifier, in: database)
+            let remainingBytes = max(Int64(0), maxStagedBytes - existingBytes)
+            var estimatedBytes: Int64 = 0
+            var candidates: [ClipboardSyncBackfillCandidate] = []
+            var hitLimit = eligibleIDs.count > windowLimit
+            for localID in eligibleIDs.prefix(windowLimit) {
+                let estimate = try estimatedSyncEntryBytes(localID: localID, in: database)
+                if !candidates.isEmpty && estimatedBytes + estimate > remainingBytes {
+                    hitLimit = true
+                    break
+                }
                 guard let id = UUID(uuidString: localID) else { throw ClipboardSyncServiceError.corruptData }
-                let tags = try selectedSyncTags(accountID: account.identifier, in: database)
                 let memberships = Set(try String.fetchAll(database,
                     sql: "SELECT tag_id FROM clipboard_entry_tags WHERE entry_id = ?", arguments: [localID]))
-                // Retained local copies may need a new cloud identity.
                 let identityInUse = try Bool.fetchOne(database, sql: """
                     SELECT EXISTS(SELECT 1 FROM clipboard_sync_entries
                     WHERE account_id = ? AND epoch = ? AND shared_id = ?)
                     """, arguments: [account.identifier, control.epoch.uuidString, localID]) == true
                 let snapshot = try syncEntrySnapshot(id: id, sharedID: identityInUse ? UUID() : id,
                     tags: tags.filter { memberships.contains($0.id) }, account: account, control: control, key: key, in: database)
-                return (localID, try Self.historyRevision(in: database), snapshot)
+                candidates.append(.init(index: candidates.count, localID: localID, snapshot: snapshot))
+                estimatedBytes += estimate
             }
-            guard let (localID, snapshotRevision, snapshot) = next else { break }
-            afterID = localID
-            let preparation = Task.detached(priority: .utility) {
-                let content = try snapshot.materialize(using: store)
-                try Task.checkCancellation()
-                let upload = try ClipboardSyncCodec.seal(.entry(content), account: account, control: control, key: key)
-                return (content, upload)
+            return (snapshotRevision, candidates, hitLimit)
+        }
+        var hasMore = window.hasMore
+        if !window.candidates.isEmpty {
+            let maxConcurrency = min(6, window.candidates.count)
+            let outcomes = try await withThrowingTaskGroup(of: ClipboardSyncBackfillPrepared.self) { group in
+                var nextIndex = 0
+                func enqueue(
+                    _ candidate: ClipboardSyncBackfillCandidate,
+                    into group: inout ThrowingTaskGroup<ClipboardSyncBackfillPrepared, Error>
+                ) {
+                    group.addTask {
+                        let preparation = Task.detached(priority: .utility) {
+                            try Task.checkCancellation()
+                            let content = try candidate.snapshot.materialize(using: store)
+                            try Task.checkCancellation()
+                            let upload = try ClipboardSyncCodec.seal(.entry(content), account: account, control: control, key: key)
+                            return (content, upload)
+                        }
+                        do {
+                            let (content, upload) = try await withTaskCancellationHandler {
+                                try await preparation.value
+                            } onCancel: {
+                                preparation.cancel()
+                            }
+                            return .prepared(index: candidate.index, localID: candidate.localID, content: content, upload: upload)
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            return .failed(index: candidate.index, localID: candidate.localID, error: error)
+                        }
+                    }
+                }
+                while nextIndex < maxConcurrency {
+                    enqueue(window.candidates[nextIndex], into: &group)
+                    nextIndex += 1
+                }
+                var results: [ClipboardSyncBackfillPrepared] = []
+                results.reserveCapacity(window.candidates.count)
+                for try await outcome in group {
+                    results.append(outcome)
+                    if nextIndex < window.candidates.count {
+                        enqueue(window.candidates[nextIndex], into: &group)
+                        nextIndex += 1
+                    }
+                }
+                return results.sorted { $0.index < $1.index }
             }
-            let content: ClipboardSyncEntryContent
-            let upload: ClipboardSyncUpload
-            do {
-                (content, upload) = try await withTaskCancellationHandler { try await preparation.value }
-                    onCancel: { preparation.cancel() }
-            } catch {
-                try admitSync(generation)
-                // Deletion/edit may reclaim a captured payload while preparation
-                // runs. Its stale snapshot is no longer a storage failure.
-                if try syncFileRead({ try Self.historyRevision(in: $0) }) != snapshotRevision { continue }
-                throw error
-            }
-            try await waitForWriteTurn()
             try admitSync(generation)
-            try syncWrite { database in
-                guard try Self.historyRevision(in: database) == snapshotRevision,
-                      let context = try syncFileContext(in: database), context.account == account,
-                      context.control.epoch == control.epoch, context.control.keyID == control.keyID,
-                      context.control.phase == "active" else { return }
-                guard try Bool.fetchOne(database, SQLRequest<Bool>(literal: """
-                    SELECT EXISTS(SELECT 1 FROM clipboard_entries AS entry
-                    WHERE entry.id = \(localID) AND \(sql: Self.syncEntryEligibility)
-                      AND (\(Self.syncEntryPublicationAuthority(accountID: account.identifier)))
-                      AND NOT EXISTS (SELECT 1 FROM clipboard_sync_entries AS shared
-                        WHERE shared.account_id = \(account.identifier) AND shared.epoch = \(control.epoch.uuidString)
-                          AND shared.local_entry_id = entry.id))
-                    """)) == true else { return }
-                let sharedID = content.id.uuidString.lowercased()
-                try storeSyncUpload(upload, subjectID: sharedID, account: account, in: database)
-                try database.execute(sql: """
-                    INSERT INTO clipboard_sync_entries(account_id, epoch, shared_id, local_entry_id, record_id, origin)
-                    VALUES (?, ?, ?, ?, ?, 'local')
-                    """, arguments: [account.identifier, control.epoch.uuidString, sharedID, localID, upload.record.recordID])
-                try Self.rememberSyncFileOwnership(sharedID: sharedID, accountID: account.identifier,
-                    epoch: control.epoch.uuidString, in: database)
-                try Self.registerSyncTextRoot(content, record: upload.record, account: account, in: database)
-                try seedSyncMemberships(content.tags, sharedID: sharedID, localID: localID,
-                    account: account, epoch: control.epoch, in: database)
-                try seedSyncEntryMetadata(content, account: account, record: upload.record, in: database)
+            for outcome in outcomes {
+                switch outcome {
+                case .failed(_, _, let error):
+                    try admitSync(generation)
+                    if try syncFileRead({ try Self.historyRevision(in: $0) }) != window.snapshotRevision {
+                        hasMore = true
+                        continue
+                    }
+                    throw error
+                case .prepared(_, let localID, let content, let upload):
+                    try await waitForWriteTurn()
+                    try admitSync(generation)
+                    let revisionChanged = try syncWrite { database -> Bool in
+                        guard try Self.historyRevision(in: database) == window.snapshotRevision else { return true }
+                        guard let context = try syncFileContext(in: database), context.account == account,
+                              context.control.epoch == control.epoch, context.control.keyID == control.keyID,
+                              context.control.phase == "active" else { return false }
+                        guard try Bool.fetchOne(database, SQLRequest<Bool>(literal: """
+                            SELECT EXISTS(SELECT 1 FROM clipboard_entries AS entry
+                            WHERE entry.id = \(localID) AND \(sql: Self.syncEntryEligibility)
+                              AND (\(Self.syncEntryPublicationAuthority(accountID: account.identifier)))
+                              AND NOT EXISTS (SELECT 1 FROM clipboard_sync_entries AS shared
+                                WHERE shared.account_id = \(account.identifier) AND shared.epoch = \(control.epoch.uuidString)
+                                  AND shared.local_entry_id = entry.id))
+                            """)) == true else { return false }
+                        let sharedID = content.id.uuidString.lowercased()
+                        try storeSyncUpload(upload, subjectID: sharedID, account: account, in: database)
+                        try database.execute(sql: """
+                            INSERT INTO clipboard_sync_entries(account_id, epoch, shared_id, local_entry_id, record_id, origin)
+                            VALUES (?, ?, ?, ?, ?, 'local')
+                            """, arguments: [account.identifier, control.epoch.uuidString, sharedID, localID, upload.record.recordID])
+                        try Self.rememberSyncFileOwnership(sharedID: sharedID, accountID: account.identifier,
+                            epoch: control.epoch.uuidString, in: database)
+                        try Self.registerSyncTextRoot(content, record: upload.record, account: account, in: database)
+                        try seedSyncMemberships(content.tags, sharedID: sharedID, localID: localID,
+                            account: account, epoch: control.epoch, in: database)
+                        try seedSyncEntryMetadata(content, account: account, record: upload.record, in: database)
+                        return false
+                    }
+                    if revisionChanged { hasMore = true }
+                }
             }
         }
         try admitSync(generation)
         try await stageSyncTextEdits(account: account, control: control, key: key, generation: generation)
-        // Concurrent intent is deliberately not covered by this pass's witness.
-        return revision
+        return (revision: revision, hasMore: hasMore)
+    }
+
+    private func estimatedSyncEntryBytes(localID: String, in database: Database) throws -> Int64 {
+        let inlineBytes = try Int64.fetchOne(database, sql: """
+            SELECT COALESCE(SUM(
+                COALESCE(LENGTH(CAST(text_value AS BLOB)), 0)
+                + (COALESCE(LENGTH(data_value), 0) * 4 + 2) / 3
+            ), 0)
+            FROM clipboard_representations WHERE entry_id = ?
+            """, arguments: [localID]) ?? 0
+        let payloadBytes = try Int64.fetchOne(database, sql: """
+            SELECT COALESCE(SUM((payload.plaintext_byte_count * 4 + 2) / 3), 0)
+            FROM clipboard_representations AS representation
+            JOIN clipboard_payloads AS payload ON payload.id = representation.payload_id
+            WHERE representation.entry_id = ? AND representation.kind = 'bitmap'
+            """, arguments: [localID]) ?? 0
+        return inlineBytes + payloadBytes + 512
     }
 
     func syncStagingContextMatches(account: ClipboardSyncAccount, control: ClipboardSyncControl,
@@ -286,35 +417,133 @@ extension ClipboardHistoryModule {
         }
     }
 
-    func nextSyncUpload(account: ClipboardSyncAccount, control: ClipboardSyncControl) throws -> ClipboardSyncPendingUpload? {
+    func nextSyncUploadBatch(
+        account: ClipboardSyncAccount,
+        control: ClipboardSyncControl,
+        maxItems: Int = 40,
+        maxChunks: Int = 60,
+        maxBytes: Int64 = 16 * 1_024 * 1_024
+    ) throws -> ClipboardSyncPendingUploadBatch? {
         try requiredDatabase().read { database in
-            guard let row = try Row.fetchOne(database, SQLRequest<Row>(literal: """
-                SELECT record_id, metadata FROM clipboard_sync_outbox AS outbox
-                WHERE account_id = \(account.identifier) AND epoch = \(control.epoch.uuidString) AND acknowledged = 0
+            let limit = max(1, maxItems)
+            let rows = try Row.fetchAll(database, SQLRequest<Row>(literal: """
+                SELECT outbox.record_id, outbox.metadata, upload.directory
+                FROM clipboard_sync_outbox AS outbox
+                LEFT JOIN clipboard_sync_file_uploads AS upload ON upload.record_id = outbox.record_id
+                WHERE outbox.account_id = \(account.identifier) AND outbox.epoch = \(control.epoch.uuidString)
+                  AND outbox.acknowledged = 0
                   AND (\(Self.syncFileOutboxAuthority(accountID: account.identifier)))
-                ORDER BY CASE kind WHEN 'tag' THEN 0 ELSE 1 END, rowid LIMIT 1
-                """)) else { return nil }
-            let id: String = row["record_id"]
-            let metadata: Data = row["metadata"]
-            let record = try JSONDecoder().decode(ClipboardSyncRemoteRecord.self, from: metadata)
-            if let directory = try String.fetchOne(database,
-                sql: "SELECT directory FROM clipboard_sync_file_uploads WHERE record_id = ?", arguments: [id]) {
-                return .file(.init(record: record, directory: URL(fileURLWithPath: directory)))
+                ORDER BY CASE outbox.kind WHEN 'tag' THEN 0 ELSE 1 END, outbox.rowid
+                LIMIT \(limit)
+                """))
+            guard !rows.isEmpty else { return nil }
+            let decoder = JSONDecoder()
+            var selected: [(id: String, record: ClipboardSyncRemoteRecord)] = []
+            var totalChunks = 0
+            var totalBytes: Int64 = 0
+            for row in rows {
+                let id: String = row["record_id"]
+                let metadata: Data = row["metadata"]
+                let record = try decoder.decode(ClipboardSyncRemoteRecord.self, from: metadata)
+                if let directory: String = row["directory"] {
+                    if selected.isEmpty {
+                        return .file(.init(record: record, directory: URL(fileURLWithPath: directory)))
+                    }
+                    break
+                }
+                let nextChunks = totalChunks + record.chunkCount
+                let nextBytes = totalBytes + record.encryptedByteCount
+                let nextRecords = selected.count + 1 + nextChunks
+                if !selected.isEmpty && (nextChunks > maxChunks || nextBytes > maxBytes || nextRecords > 99) {
+                    break
+                }
+                selected.append((id, record))
+                totalChunks = nextChunks
+                totalBytes = nextBytes
             }
-            let chunks = try Data.fetchAll(database,
-                sql: "SELECT ciphertext FROM clipboard_sync_chunks WHERE record_id = ? ORDER BY chunk_index", arguments: [id])
-            return .inline(ClipboardSyncUpload(record: record, chunks: chunks))
+            guard !selected.isEmpty else { return nil }
+            let ids = selected.map(\.id)
+            let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+            var chunksByRecordID: [String: [Data]] = [:]
+            for row in try Row.fetchAll(database, sql: """
+                SELECT record_id, ciphertext FROM clipboard_sync_chunks
+                WHERE record_id IN (\(placeholders))
+                ORDER BY record_id, chunk_index
+                """, arguments: StatementArguments(ids)) {
+                let recordID: String = row["record_id"]
+                let ciphertext: Data = row["ciphertext"]
+                chunksByRecordID[recordID, default: []].append(ciphertext)
+            }
+            return .inline(selected.map { item in
+                ClipboardSyncUpload(record: item.record, chunks: chunksByRecordID[item.id] ?? [])
+            })
         }
     }
 
-    func hasReceivedSyncRecord(_ record: ClipboardSyncRemoteRecord, account: ClipboardSyncAccount) throws -> Bool {
-        try requiredDatabase().read { database in
-            if try Self.needsSyncTextRootReplay(accountID: account.identifier, epoch: record.epoch.uuidString,
-                recordID: record.recordID, in: database) { return false }
-            return try Bool.fetchOne(database, sql: """
-                SELECT EXISTS (SELECT 1 FROM clipboard_sync_inbox WHERE account_id = ? AND epoch = ? AND record_id = ?)
-                    OR EXISTS (SELECT 1 FROM clipboard_sync_outbox WHERE account_id = ? AND record_id = ?)
-                """, arguments: [account.identifier, record.epoch.uuidString, record.recordID, account.identifier, record.recordID]) ?? false
+    func rememberDiscoveredSyncRecords(_ records: [ClipboardSyncRemoteRecord], account: ClipboardSyncAccount) throws {
+        guard !records.isEmpty else { return }
+        try syncWrite { database in
+            for record in records {
+                try Self.rememberDiscoveredSyncFileRecord(record, accountID: account.identifier, in: database)
+                guard let subject = try String.fetchOne(database, sql: """
+                    SELECT shared_id FROM clipboard_sync_entries WHERE account_id = ? AND epoch = ? AND record_id = ?
+                    UNION SELECT subject_id FROM clipboard_sync_versions WHERE account_id = ? AND epoch = ? AND record_id = ?
+                    LIMIT 1
+                    """, arguments: [account.identifier, record.epoch.uuidString, record.recordID,
+                        account.identifier, record.epoch.uuidString, record.recordID]) else { continue }
+                try Self.rememberSyncContentRecord(record, subjectID: subject, accountID: account.identifier, in: database)
+            }
+        }
+    }
+
+    func unreceivedSyncRecords(
+        _ records: [ClipboardSyncRemoteRecord],
+        account: ClipboardSyncAccount,
+        control: ClipboardSyncControl
+    ) throws -> [ClipboardSyncRemoteRecord] {
+        let inline = records.filter { $0.kind != .fileBody }
+        guard !inline.isEmpty else { return [] }
+        return try requiredDatabase().read { database in
+            let uniqueIDs = Array(Set(inline.map(\.recordID)))
+            let epochString = control.epoch.uuidString
+            var received = Set<String>()
+            let sliceSize = 400
+            var offset = 0
+            while offset < uniqueIDs.count {
+                let slice = Array(uniqueIDs[offset..<min(uniqueIDs.count, offset + sliceSize)])
+                let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                received.formUnion(try String.fetchAll(database, sql: """
+                    SELECT record_id FROM clipboard_sync_inbox
+                    WHERE account_id = ? AND epoch = ? AND record_id IN (\(placeholders))
+                    """, arguments: StatementArguments([account.identifier, epochString] + slice)))
+                received.formUnion(try String.fetchAll(database, sql: """
+                    SELECT record_id FROM clipboard_sync_outbox
+                    WHERE account_id = ? AND record_id IN (\(placeholders))
+                    """, arguments: StatementArguments([account.identifier] + slice)))
+                offset += sliceSize
+            }
+            var replayIDs = Set<String>()
+            if !received.isEmpty {
+                let receivedList = Array(received)
+                var replayOffset = 0
+                while replayOffset < receivedList.count {
+                    let slice = Array(receivedList[replayOffset..<min(receivedList.count, replayOffset + sliceSize)])
+                    let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                    replayIDs.formUnion(try String.fetchAll(database, sql: """
+                        SELECT shared.record_id FROM clipboard_sync_entries AS shared
+                        WHERE shared.account_id = ? AND shared.epoch = ?
+                          AND shared.record_id IN (\(placeholders))
+                          AND (SELECT COUNT(*) FROM clipboard_items WHERE entry_id = shared.local_entry_id) = 1
+                          AND EXISTS (SELECT 1 FROM clipboard_representations
+                                      WHERE entry_id = shared.local_entry_id AND type_identifier = 'public.utf8-plain-text')
+                          AND NOT EXISTS (SELECT 1 FROM clipboard_sync_versions AS version
+                                          WHERE version.account_id = shared.account_id AND version.epoch = shared.epoch
+                                            AND version.subject_id = shared.shared_id AND version.record_id = shared.record_id)
+                        """, arguments: StatementArguments([account.identifier, epochString] + slice)))
+                    replayOffset += sliceSize
+                }
+            }
+            return inline.filter { !received.contains($0.recordID) || replayIDs.contains($0.recordID) }
         }
     }
 

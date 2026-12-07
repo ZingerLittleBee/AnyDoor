@@ -88,45 +88,92 @@ extension ClipboardHistoryModule {
         var encryptedDigest = SHA256()
         var plainBytes: Int64 = 0
         var encryptedBytes: Int64 = 0
-        for index in 0..<body.chunkCount {
-            try await admitSync(generation, account: account, services: services)
+        let segmentBatchSize = 4
+        var index = 0
+        while index < body.chunkCount {
+            try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
             guard try syncFileIsReferenced(descriptor, account: account, epoch: control.epoch),
                   try syncFileDownloadAuthorized(descriptor, account: account, epoch: control.epoch) else { return nil }
-            let url = ClipboardSyncFileTransfer.segmentURL(in: directory, index: index)
-            var cached: (Data, Data)?
-            if FileManager.default.fileExists(atPath: url.path) {
-                do {
-                    let bytes = try ClipboardSyncFileTransfer.readSegment(in: directory, index: index)
-                    let plaintext = try ClipboardSyncCodec.openFileSegment(bytes, descriptor: descriptor,
-                        account: account, control: control, key: key, index: index)
-                    cached = (bytes, plaintext)
-                } catch {
-                    // Only authenticated units can satisfy a durable cursor.
-                    // A torn or damaged cache unit is fetched again on retry.
-                    try ClipboardSyncFileTransfer.removeSegment(in: directory, index: index)
+            let batchLimit = index == 0 ? 1 : segmentBatchSize
+            let batchEnd = min(body.chunkCount, index + batchLimit)
+            var cachedSegments: [Int: (encrypted: Data, plaintext: Data)] = [:]
+            var missingIndices: [Int] = []
+            for segmentIndex in index..<batchEnd {
+                let url = ClipboardSyncFileTransfer.segmentURL(in: directory, index: segmentIndex)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    do {
+                        let bytes = try ClipboardSyncFileTransfer.readSegment(in: directory, index: segmentIndex)
+                        let plaintext = try ClipboardSyncCodec.openFileSegment(bytes, descriptor: descriptor,
+                            account: account, control: control, key: key, index: segmentIndex)
+                        cachedSegments[segmentIndex] = (bytes, plaintext)
+                    } catch {
+                        try ClipboardSyncFileTransfer.removeSegment(in: directory, index: segmentIndex)
+                        missingIndices.append(segmentIndex)
+                    }
+                } else {
+                    missingIndices.append(segmentIndex)
                 }
             }
-            let encrypted: Data
-            let plaintext: Data
-            if let cached {
-                (encrypted, plaintext) = cached
-            } else {
-                encrypted = try await services.transport.downloadFileSegment(body, index: index, for: account)
-                try await admitSync(generation, account: account, services: services)
-                plaintext = try ClipboardSyncCodec.openFileSegment(encrypted, descriptor: descriptor,
-                    account: account, control: control, key: key, index: index)
+            var decryptedDownloaded: [Int: (encrypted: Data, plaintext: Data)] = [:]
+            if !missingIndices.isEmpty {
+                let downloaded = try await services.transport.downloadFileSegments(body, indices: missingIndices, for: account)
+                try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
+                decryptedDownloaded = try await withThrowingTaskGroup(of: (Int, Data, Data).self) { group in
+                    for segmentIndex in missingIndices {
+                        guard let encrypted = downloaded[segmentIndex] else {
+                            throw ClipboardSyncServiceError.recordUnavailable
+                        }
+                        group.addTask {
+                            let decryption = Task.detached(priority: .utility) {
+                                try Task.checkCancellation()
+                                let plaintext = try ClipboardSyncCodec.openFileSegment(encrypted, descriptor: descriptor,
+                                    account: account, control: control, key: key, index: segmentIndex)
+                                return (segmentIndex, encrypted, plaintext)
+                            }
+                            return try await withTaskCancellationHandler {
+                                try await decryption.value
+                            } onCancel: {
+                                decryption.cancel()
+                            }
+                        }
+                    }
+                    var opened: [Int: (Data, Data)] = [:]
+                    opened.reserveCapacity(missingIndices.count)
+                    for try await (segmentIndex, encrypted, plaintext) in group {
+                        opened[segmentIndex] = (encrypted, plaintext)
+                    }
+                    return opened
+                }
             }
-            guard plaintext.count == Int(min(Int64(ClipboardSyncCodec.chunkByteCount), size - plainBytes)) else {
-                throw ClipboardSyncServiceError.corruptData
+            var persistedAny = false
+            for segmentIndex in index..<batchEnd {
+                let encrypted: Data
+                let plaintext: Data
+                let needsPersist: Bool
+                if let cached = cachedSegments[segmentIndex] {
+                    (encrypted, plaintext) = cached
+                    needsPersist = false
+                } else if let downloaded = decryptedDownloaded[segmentIndex] {
+                    (encrypted, plaintext) = downloaded
+                    needsPersist = true
+                } else {
+                    throw ClipboardSyncServiceError.recordUnavailable
+                }
+                guard plaintext.count == Int(min(Int64(ClipboardSyncCodec.chunkByteCount), size - plainBytes)) else {
+                    throw ClipboardSyncServiceError.corruptData
+                }
+                if needsPersist {
+                    try ClipboardSyncFileTransfer.persistSegment(encrypted, in: directory, index: segmentIndex)
+                    persistedAny = true
+                }
+                plainDigest.update(data: plaintext)
+                encryptedDigest.update(data: encrypted)
+                plainBytes += Int64(plaintext.count)
+                encryptedBytes += Int64(encrypted.count)
             }
-            if !FileManager.default.fileExists(atPath: url.path) {
-                try ClipboardSyncFileTransfer.persistSegment(encrypted, in: directory, index: index)
+            if persistedAny {
                 try ClipboardSyncFileTransfer.syncDirectory(directory)
             }
-            plainDigest.update(data: plaintext)
-            encryptedDigest.update(data: encrypted)
-            plainBytes += Int64(plaintext.count)
-            encryptedBytes += Int64(encrypted.count)
             try await waitForWriteTurn()
             try admitSync(generation)
             try syncWrite { database in
@@ -136,10 +183,11 @@ extension ClipboardHistoryModule {
                     ON CONFLICT(account_id, epoch, object_id, version_id) DO UPDATE SET
                         completed_chunks = excluded.completed_chunks, completed_bytes = excluded.completed_bytes, failure = NULL
                     """, arguments: [account.identifier, control.epoch.uuidString, descriptor.objectID.uuidString,
-                        descriptor.versionID.uuidString, index + 1, plainBytes])
+                        descriptor.versionID.uuidString, batchEnd, plainBytes])
                 try Self.bumpHistoryRevision(in: database)
             }
             publishMutation()
+            index = batchEnd
         }
         guard plainBytes == size, encryptedBytes == body.encryptedByteCount,
               Data(plainDigest.finalize()) == descriptor.contentDigest,
@@ -167,6 +215,14 @@ extension ClipboardHistoryModule {
             }
             return published
         } catch { await ClipboardSyncFilePublication.discard(candidate); throw error }
+    }
+
+    func admitSyncLocalFileContext(_ generation: UInt64, account: ClipboardSyncAccount,
+        control: ClipboardSyncControl, services: ClipboardSyncServices) async throws {
+        try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
+        guard let local = try syncFileRead({ try syncFileContext(in: $0) }),
+              local.control.epoch == control.epoch, local.control.keyID == control.keyID,
+              local.control.phase == "active" else { throw ClipboardSyncServiceError.missingRemoteState }
     }
 
     func admitSyncFilePublication(_ generation: UInt64, account: ClipboardSyncAccount,

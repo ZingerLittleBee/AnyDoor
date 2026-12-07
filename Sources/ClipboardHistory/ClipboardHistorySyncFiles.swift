@@ -322,8 +322,13 @@ extension ClipboardHistoryModule {
                 }
         }
         guard let services = syncServices else { throw ClipboardSyncServiceError.capabilityUnavailable }
-        for source in sources {
+        var verifiedRemoteControl = false
+        if !sources.isEmpty {
             try await admitSyncFilePublication(generation, account: account, control: control, services: services)
+            verifiedRemoteControl = true
+        }
+        for source in sources {
+            try await admitSyncLocalFileContext(generation, account: account, control: control, services: services)
             guard try syncFileRead({ try syncFileSourceIsEligible(source, account: account, in: $0) }) else { continue }
             let sampled = await Task.detached(priority: .utility) {
                 ClipboardSyncFileIO.sample(source)
@@ -349,7 +354,7 @@ extension ClipboardHistoryModule {
             }
             var stored = false
             defer { if !stored, let frozen { try? FileManager.default.removeItem(at: frozen.upload.directory) } }
-            try await admitSyncFilePublication(generation, account: account, control: control, services: services)
+            try await admitSyncLocalFileContext(generation, account: account, control: control, services: services)
             try await waitForWriteTurn()
             try admitSync(generation)
             let body = try sampled.bytes.map { bytes in
@@ -367,7 +372,8 @@ extension ClipboardHistoryModule {
                 bodyFormat: frozen?.bodyFormat, kind: frozen?.kind, encodedByteCount: frozen?.encodedByteCount
             )
             stored = try syncWrite { database in
-                guard try syncFileSourceIsEligible(source, account: account, in: database) else { return false }
+                guard try syncStagingContextMatches(account: account, control: control, in: database),
+                      try syncFileSourceIsEligible(source, account: account, in: database) else { return false }
                 if let body {
                     try storeSyncUpload(body, subjectID: objectID.uuidString, account: account, in: database)
                 }
@@ -416,8 +422,11 @@ extension ClipboardHistoryModule {
                     bookmark: bookmark, identity: identity, provenance: row["reference_provenance"]))
             }
         }
-        for (objectID, parent, source) in retryable {
+        if !retryable.isEmpty && !verifiedRemoteControl {
             try await admitSyncFilePublication(generation, account: account, control: control, services: services)
+        }
+        for (objectID, parent, source) in retryable {
+            try await admitSyncLocalFileContext(generation, account: account, control: control, services: services)
             let work = ClipboardSyncFileWork.source(objectID)
             guard try !shouldDeferSyncFileWork(work, account: account, control: control) else { continue }
             guard try syncFileRead({ try syncFileSourceIsEligible(source, account: account, in: $0) }) else { continue }
@@ -566,9 +575,9 @@ extension ClipboardHistoryModule {
                   body.chunkCount <= Int(maximumEnvelopeBytes / Int64(ClipboardSyncCodec.chunkByteCount)) + 1 else {
                 throw ClipboardSyncServiceError.corruptData
             }
-            try await admitSync(generation, account: account, services: services)
+            try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
             let chunks = try await services.transport.download(body, for: account)
-            try await admitSync(generation, account: account, services: services)
+            try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
             guard case .fileBody(let content) = try ClipboardSyncCodec.open(
                 body, chunks: chunks, account: account, control: control, key: key
             ), content.objectID == descriptor.objectID, content.versionID == descriptor.versionID,

@@ -12,6 +12,7 @@ public struct ClipboardHistorySyncStatus: Equatable, Sendable {
     public let uploadedEntryCount: Int
     public let receivedEntryCount: Int
     public let withdrawnEntryCount: Int
+    public let pendingUploadCount: Int
     public let lastCompletedAt: Date?
     public let canClearCloudData: Bool
     public let canRecoverMissingCloudCollection: Bool
@@ -27,6 +28,7 @@ public struct ClipboardHistorySyncStatus: Equatable, Sendable {
         uploadedEntryCount: Int = 0,
         receivedEntryCount: Int = 0,
         withdrawnEntryCount: Int = 0,
+        pendingUploadCount: Int = 0,
         lastCompletedAt: Date? = nil,
         cloudReset: ClipboardHistoryCloudResetStatus? = nil,
         canClearCloudData: Bool = false,
@@ -41,6 +43,7 @@ public struct ClipboardHistorySyncStatus: Equatable, Sendable {
         self.uploadedEntryCount = uploadedEntryCount
         self.receivedEntryCount = receivedEntryCount
         self.withdrawnEntryCount = withdrawnEntryCount
+        self.pendingUploadCount = pendingUploadCount
         self.lastCompletedAt = lastCompletedAt
         self.cloudReset = cloudReset
         self.canClearCloudData = canClearCloudData

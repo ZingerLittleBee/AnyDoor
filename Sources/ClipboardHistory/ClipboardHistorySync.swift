@@ -2,6 +2,20 @@ import CryptoKit
 import Foundation
 import GRDB
 
+private enum ClipboardSyncOpenedRecord: Sendable {
+    case opened(ClipboardSyncRemoteRecord, ClipboardSyncContent)
+    case recordUnavailable(ClipboardSyncRemoteRecord)
+    case corruptData(ClipboardSyncRemoteRecord)
+
+    var recordID: String {
+        switch self {
+        case .opened(let record, _): record.recordID
+        case .recordUnavailable(let record): record.recordID
+        case .corruptData(let record): record.recordID
+        }
+    }
+}
+
 extension ClipboardHistoryModule {
     public func syncStatus() -> ClipboardHistorySyncStatus {
         guard let database, availability == .ready else { return ClipboardHistorySyncStatus() }
@@ -37,15 +51,34 @@ extension ClipboardHistoryModule {
                 let activeEpoch = state?.control?.phase == "active" ? state?.control?.epoch.uuidString : nil
                 let uploaded: Int
                 let received: Int
+                let pendingUpload: Int
                 if let activeEpoch {
                     uploaded = try Int.fetchOne(database, sql: """
                         SELECT COUNT(DISTINCT subject_id) FROM clipboard_sync_outbox WHERE account_id = ? AND epoch = ? AND kind = 'entry' AND acknowledged = 1
                         """, arguments: [accountID, activeEpoch]) ?? 0
                     received = try Int.fetchOne(database, sql: "SELECT COUNT(*) FROM clipboard_sync_entries WHERE account_id = ? AND epoch = ? AND origin = 'remote'",
                         arguments: [accountID, activeEpoch]) ?? 0
+                    let unacknowledged = try Int.fetchOne(database, SQLRequest<Int>(literal: """
+                        SELECT COUNT(*) FROM clipboard_sync_outbox AS outbox
+                        WHERE outbox.account_id = \(accountID) AND outbox.epoch = \(activeEpoch) AND outbox.acknowledged = 0
+                          AND (\(Self.syncFileOutboxAuthority(accountID: accountID)))
+                        """)) ?? 0
+                    let unstaged = try Int.fetchOne(database, SQLRequest<Int>(literal: """
+                        SELECT COUNT(DISTINCT entry.id) FROM clipboard_sync_tags AS selected
+                        JOIN clipboard_entry_tags AS membership ON membership.tag_id = selected.tag_id
+                        JOIN clipboard_entries AS entry ON entry.id = membership.entry_id
+                        WHERE selected.account_id = \(accountID) AND selected.selected = 1
+                          AND \(sql: Self.syncEntryEligibility)
+                          AND (\(Self.syncEntryPublicationAuthority(accountID: accountID)))
+                          AND NOT EXISTS (SELECT 1 FROM clipboard_sync_entries AS shared
+                            WHERE shared.account_id = \(accountID) AND shared.epoch = \(activeEpoch)
+                              AND shared.local_entry_id = entry.id)
+                        """)) ?? 0
+                    pendingUpload = unacknowledged + unstaged
                 } else {
                     uploaded = 0
                     received = 0
+                    pendingUpload = 0
                 }
                 let keyHealthyForExport: Bool = switch phase {
                 case .waitingForKey, .keyLocked, .accessDenied, .capabilityUnavailable,
@@ -66,6 +99,7 @@ extension ClipboardHistoryModule {
                     uploadedEntryCount: uploaded,
                     receivedEntryCount: received,
                     withdrawnEntryCount: try syncWithdrawnCount(accountID: accountID, in: database),
+                    pendingUploadCount: pendingUpload,
                     lastCompletedAt: state?.lastCompletedAt,
                     cloudReset: reset,
                     canClearCloudData: state?.control != nil,
@@ -322,53 +356,125 @@ extension ClipboardHistoryModule {
         var more = true
         while more {
             let page = try await services.transport.changes(for: account, control: control, cursor: state.cursor)
-            try await admitSync(generation, account: account, services: services)
-            var unavailableContent = false
-            var corruptContent = false
-            for record in page.records where record.epoch == control.epoch {
-                // A body is discovered without downloading it. Its encrypted
-                // entry descriptor authorizes a separate version download.
+            try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
+            let epochRecords = page.records.filter { $0.epoch == control.epoch }
+            if !epochRecords.isEmpty {
                 try await waitForWriteTurn()
                 try admitSync(generation)
-                try rememberDiscoveredSyncRecord(record, account: account)
-                if record.kind == .fileBody { continue }
-                guard !((try hasReceivedSyncRecord(record, account: account))) else { continue }
+                try rememberDiscoveredSyncRecords(epochRecords, account: account)
+            }
+            let pending = try unreceivedSyncRecords(epochRecords, account: account, control: control)
+            var unavailableContent = false
+            var corruptContent = false
+            var toDownload: [ClipboardSyncRemoteRecord] = []
+            var seenRecordIDs = Set<String>()
+            for record in pending {
+                guard seenRecordIDs.insert(record.recordID).inserted else { continue }
                 let work = ClipboardSyncFileWork.content(record.operationID)
                 if try shouldDeferSyncFileWork(work, account: account, control: control) {
                     corruptContent = true
                     continue
                 }
-                let content: ClipboardSyncContent
-                do {
-                    let chunks = try await services.transport.download(record, for: account)
-                    try await admitSync(generation, account: account, services: services)
-                    content = try ClipboardSyncCodec.open(record, chunks: chunks, account: account, control: control, key: key)
-                    try await waitForWriteTurn()
-                    try admitSync(generation)
-                    try importSyncContent(content, record: record, account: account)
-                }
-                catch ClipboardSyncServiceError.recordUnavailable {
-                    unavailableContent = true
-                    continue
-                } catch ClipboardSyncServiceError.corruptData {
-                    try await admitSync(generation, account: account, services: services)
-                    try deferSyncFileWork(work, error: ClipboardSyncServiceError.corruptData,
-                        account: account, control: control, generation: generation)
-                    corruptContent = true
-                    continue
-                }
-                if case .deletion = content { try await resumeSyncFilePreservations() }
+                toDownload.append(record)
             }
-            // An unreadable envelope may contain deletion or sharing authority.
-            // Apply other verified retirement events, but do not advance the
-            // cursor or publish while that authority remains unknown.
+            if !toDownload.isEmpty {
+                let downloaded = try await services.transport.downloadMany(toDownload, for: account)
+                try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
+                var outcomes: [ClipboardSyncOpenedRecord] = []
+                outcomes.reserveCapacity(toDownload.count)
+                var toOpen: [(record: ClipboardSyncRemoteRecord, chunks: [Data])] = []
+                toOpen.reserveCapacity(toDownload.count)
+                for record in toDownload {
+                    switch downloaded[record.recordID] {
+                    case .success(let chunks):
+                        toOpen.append((record, chunks))
+                    case .failure(ClipboardSyncServiceError.recordUnavailable), nil:
+                        outcomes.append(.recordUnavailable(record))
+                    case .failure(ClipboardSyncServiceError.corruptData):
+                        outcomes.append(.corruptData(record))
+                    case .failure(let error):
+                        throw error
+                    }
+                }
+                if !toOpen.isEmpty {
+                    let maxConcurrency = min(6, toOpen.count)
+                    let openedRecords = try await withThrowingTaskGroup(of: ClipboardSyncOpenedRecord.self) { group in
+                        var nextIndex = 0
+                        func enqueue(
+                            _ item: (record: ClipboardSyncRemoteRecord, chunks: [Data]),
+                            into group: inout ThrowingTaskGroup<ClipboardSyncOpenedRecord, Error>
+                        ) {
+                            group.addTask {
+                                let decryption = Task.detached(priority: .utility) {
+                                    try Task.checkCancellation()
+                                    return try ClipboardSyncCodec.open(item.record, chunks: item.chunks,
+                                        account: account, control: control, key: key)
+                                }
+                                do {
+                                    let content = try await withTaskCancellationHandler {
+                                        try await decryption.value
+                                    } onCancel: {
+                                        decryption.cancel()
+                                    }
+                                    return .opened(item.record, content)
+                                } catch ClipboardSyncServiceError.recordUnavailable {
+                                    return .recordUnavailable(item.record)
+                                } catch ClipboardSyncServiceError.corruptData {
+                                    return .corruptData(item.record)
+                                }
+                            }
+                        }
+                        while nextIndex < maxConcurrency {
+                            enqueue(toOpen[nextIndex], into: &group)
+                            nextIndex += 1
+                        }
+                        var results: [ClipboardSyncOpenedRecord] = []
+                        results.reserveCapacity(toOpen.count)
+                        for try await outcome in group {
+                            results.append(outcome)
+                            if nextIndex < toOpen.count {
+                                enqueue(toOpen[nextIndex], into: &group)
+                                nextIndex += 1
+                            }
+                        }
+                        return results
+                    }
+                    outcomes.append(contentsOf: openedRecords)
+                }
+                outcomes.sort { $0.recordID < $1.recordID }
+                for outcome in outcomes {
+                    switch outcome {
+                    case .recordUnavailable:
+                        unavailableContent = true
+                    case .corruptData(let record):
+                        try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
+                        try deferSyncFileWork(.content(record.operationID), error: ClipboardSyncServiceError.corruptData,
+                            account: account, control: control, generation: generation)
+                        corruptContent = true
+                    case .opened(let record, let content):
+                        do {
+                            try await waitForWriteTurn()
+                            try admitSync(generation)
+                            try importSyncContent(content, record: record, account: account)
+                        } catch ClipboardSyncServiceError.recordUnavailable {
+                            unavailableContent = true
+                            continue
+                        } catch ClipboardSyncServiceError.corruptData {
+                            try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
+                            try deferSyncFileWork(.content(record.operationID), error: ClipboardSyncServiceError.corruptData,
+                                account: account, control: control, generation: generation)
+                            corruptContent = true
+                            continue
+                        }
+                        if case .deletion = content { try await resumeSyncFilePreservations() }
+                    }
+                }
+            }
             guard !corruptContent else { throw ClipboardSyncServiceError.corruptData }
-            // A content operation can disappear after metadata discovery. Apply
-            // available retirement events, but do not acknowledge a missing body.
-            // The next discovery must confirm its removal instead of hiding loss.
             guard !unavailableContent else { throw ClipboardSyncServiceError.recordUnavailable }
             state.cursor = page.cursor
             try syncWrite { try saveSyncAccount(state, in: $0) }
+            publishSyncStatus()
             more = page.hasMore
         }
         return state
@@ -562,43 +668,118 @@ extension ClipboardHistoryModule {
             try admitSync(generation)
             var conflicts = 0
             var stagedRevision: Int64?
+            var hasMoreBackfill = false
             var unavailableRestorations: Set<ClipboardSyncFileRestorationIdentity> = []
+            let maxUploadItems = services.transport.supportsBatchedCommits ? 40 : 1
             while true {
                 if !prioritizedSyncFileDownloads.isEmpty {
                     let requested = prioritizedSyncFileDownloads
-                    // Drain before suspending so requests admitted during this
-                    // download remain queued for the following checkpoint.
                     prioritizedSyncFileDownloads.removeAll()
                     try await receivePendingSyncFiles(account: account, control: control, key: key,
                         services: services, generation: generation, requestedVersions: requested)
                     try await waitForWriteTurn()
                     try admitSync(generation)
                 }
-                // Drain mutations made while a provider request was suspended,
-                // including rejoining during cleanup. An unchanged history does
-                // not need another full backfill scan for every uploaded record.
                 let revision = try syncFileRead { try Self.historyRevision(in: $0) }
                 if stagedRevision != revision {
-                    stagedRevision = try await stageSyncBackfill(account: account, control: control, key: key,
+                    let staged = try await stageSyncBackfill(account: account, control: control, key: key,
                         generation: generation)
+                    stagedRevision = staged.revision
+                    hasMoreBackfill = staged.hasMore
                 }
-                let ordinary = try nextSyncUpload(account: account, control: control)
+                var ordinary = try nextSyncUploadBatch(account: account, control: control, maxItems: maxUploadItems)
+                if ordinary == nil && hasMoreBackfill {
+                    let staged = try await stageSyncBackfill(account: account, control: control, key: key,
+                        generation: generation)
+                    stagedRevision = staged.revision
+                    hasMoreBackfill = staged.hasMore
+                    ordinary = try nextSyncUploadBatch(account: account, control: control, maxItems: maxUploadItems)
+                }
                 let preparedRestoration = ordinary == nil ? try await nextSyncFileRestoration(account: account,
                     control: control, key: key, generation: generation, excluding: unavailableRestorations) : nil
                 if let preparedRestoration, preparedRestoration.upload == nil {
-                    // A missing retained body gets one attempt per activation in
-                    // this pass. A fallback child or concurrent local edit still
-                    // advances the history revision and is staged next turn.
                     unavailableRestorations.insert(preparedRestoration.identity)
                     continue
                 }
                 let restoration = preparedRestoration?.upload
                 if ordinary == nil, restoration == nil,
                    stagedRevision != (try syncFileRead { try Self.historyRevision(in: $0) }) { continue }
-                if let upload = ordinary ?? restoration {
+                let singleUpload: ClipboardSyncPendingUpload?
+                if case .file(let value) = ordinary { singleUpload = .file(value) }
+                else { singleUpload = restoration }
+                if case .inline(let batchUploads) = ordinary {
+                    var failedRecords: [ClipboardSyncRemoteRecord] = batchUploads.map(\.record)
+                    do {
+                        try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
+                        let authorizedUploads: [ClipboardSyncUpload] = try syncWrite { database in
+                            let ids = batchUploads.map(\.record.recordID)
+                            let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+                            let validIDs = Set(try String.fetchAll(database, SQLRequest<String>(literal: """
+                                SELECT outbox.record_id FROM clipboard_sync_outbox AS outbox
+                                WHERE outbox.record_id IN (\(SQL(sql: placeholders, arguments: StatementArguments(ids))))
+                                  AND outbox.account_id = \(account.identifier)
+                                  AND outbox.acknowledged = 0
+                                  AND (\(Self.syncFileOutboxAuthority(accountID: account.identifier)))
+                                """)))
+                            return batchUploads.filter { validIDs.contains($0.record.recordID) }
+                        }
+                        guard !authorizedUploads.isEmpty else { continue }
+                        failedRecords = authorizedUploads.map(\.record)
+                        let committed = try await services.transport.commitMany(authorizedUploads, for: account, control: control)
+                        try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
+                        guard committed.epoch == control.epoch, committed.keyID == control.keyID else {
+                            throw ClipboardSyncServiceError.missingRemoteState
+                        }
+                        control = committed
+                        state.control = committed
+                        _ = try await writableDatabase()
+                        try admitSync(generation)
+                        let hasFileBody = authorizedUploads.contains { $0.record.kind == .fileBody }
+                        try syncWrite { database in
+                            let ids = authorizedUploads.map(\.record.recordID)
+                            let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+                            let arguments = StatementArguments(ids)
+                            try database.execute(
+                                sql: "UPDATE clipboard_sync_outbox SET acknowledged = 1 WHERE record_id IN (\(placeholders))",
+                                arguments: arguments
+                            )
+                            try database.execute(
+                                sql: "DELETE FROM clipboard_sync_chunks WHERE record_id IN (\(placeholders))",
+                                arguments: arguments
+                            )
+                            for upload in authorizedUploads where upload.record.kind == .fileBody {
+                                try recordSyncFileRestorationAcknowledged(upload.record, account: account, in: database)
+                            }
+                            try saveSyncAccount(state, in: database)
+                            if hasFileBody { try Self.bumpHistoryRevision(in: database) }
+                        }
+                        if hasFileBody { publishMutation() }
+                        publishSyncStatus()
+                        conflicts = 0
+                    } catch ClipboardSyncServiceError.conflict {
+                        conflicts += 1
+                        guard conflicts <= 8 else { throw ClipboardSyncServiceError.network(retryAfter: nil) }
+                        try await Task.sleep(for: .milliseconds(Int.random(in: 100...500)))
+                        try await admitSync(generation, account: account, services: services)
+                        guard let refreshed = try await services.transport.control(for: account),
+                              refreshed.epoch == control.epoch, refreshed.keyID == control.keyID, refreshed.phase == "active" else {
+                            throw ClipboardSyncServiceError.missingRemoteState
+                        }
+                        try await admitSync(generation, account: account, services: services)
+                        control = refreshed
+                        state.control = refreshed
+                        state = try await receiveSyncChanges(account: account, control: control, key: key,
+                            state: state, services: services, generation: generation)
+                    } catch {
+                        for record in failedRecords {
+                            try recordSyncFileUploadFailure(error, record: record, generation: generation)
+                        }
+                        throw error
+                    }
+                } else if let upload = singleUpload {
                     let restoring = restoration != nil
                     do {
-                        try await admitSync(generation, account: account, services: services)
+                        try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
                         guard try syncWrite({ database in
                             if restoring {
                                 guard try syncFileRestorationIsPending(upload.record, account: account, control: control,
@@ -616,7 +797,7 @@ extension ClipboardHistoryModule {
                         let committed: ClipboardSyncControl
                         switch upload {
                         case .inline(let value):
-                            committed = try await services.transport.commit(value, for: account, control: control)
+                            committed = try await services.transport.commitMany([value], for: account, control: control)
                         case .file(let value):
                             committed = try await services.transport.commitFile(value, for: account, control: control) { bytes in
                                 if restoring {
@@ -626,7 +807,7 @@ extension ClipboardHistoryModule {
                                 }
                             }
                         }
-                        try await admitSync(generation, account: account, services: services)
+                        try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
                         guard committed.epoch == control.epoch, committed.keyID == control.keyID else {
                             throw ClipboardSyncServiceError.missingRemoteState
                         }
@@ -649,10 +830,13 @@ extension ClipboardHistoryModule {
                             if upload.record.kind == .fileBody { try Self.bumpHistoryRevision(in: database) }
                         }
                         if upload.record.kind == .fileBody { publishMutation() }
+                        publishSyncStatus()
                         conflicts = 0
                     } catch ClipboardSyncServiceError.conflict {
                         conflicts += 1
-                        guard conflicts < 4 else { throw ClipboardSyncServiceError.network(retryAfter: nil) }
+                        guard conflicts <= 8 else { throw ClipboardSyncServiceError.network(retryAfter: nil) }
+                        try await Task.sleep(for: .milliseconds(Int.random(in: 100...500)))
+                        try await admitSync(generation, account: account, services: services)
                         guard let refreshed = try await services.transport.control(for: account),
                               refreshed.epoch == control.epoch, refreshed.keyID == control.keyID, refreshed.phase == "active" else {
                             throw ClipboardSyncServiceError.missingRemoteState
@@ -660,8 +844,6 @@ extension ClipboardHistoryModule {
                         try await admitSync(generation, account: account, services: services)
                         control = refreshed
                         state.control = refreshed
-                        // A new control token may authorize a deletion or withdrawal.
-                        // Import that authority before deciding whether the old outbox still exists.
                         state = try await receiveSyncChanges(account: account, control: control, key: key,
                             state: state, services: services, generation: generation)
                     } catch {
@@ -670,9 +852,9 @@ extension ClipboardHistoryModule {
                     }
                 } else if let retired = try nextDeletedSyncContent(account: account, control: control) {
                     do {
-                        try await admitSync(generation, account: account, services: services)
+                        try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
                         let cleaned = try await services.transport.purge(retired, for: account, control: control)
-                        try await admitSync(generation, account: account, services: services)
+                        try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
                         guard cleaned.epoch == control.epoch, cleaned.keyID == control.keyID, cleaned.phase == "active" else {
                             throw ClipboardSyncServiceError.missingRemoteState
                         }
@@ -688,7 +870,9 @@ extension ClipboardHistoryModule {
                         conflicts = 0
                     } catch ClipboardSyncServiceError.conflict {
                         conflicts += 1
-                        guard conflicts < 4 else { throw ClipboardSyncServiceError.network(retryAfter: nil) }
+                        guard conflicts <= 8 else { throw ClipboardSyncServiceError.network(retryAfter: nil) }
+                        try await Task.sleep(for: .milliseconds(Int.random(in: 100...500)))
+                        try await admitSync(generation, account: account, services: services)
                         guard let refreshed = try await services.transport.control(for: account),
                               refreshed.epoch == control.epoch, refreshed.keyID == control.keyID, refreshed.phase == "active" else {
                             throw ClipboardSyncServiceError.missingRemoteState
@@ -759,10 +943,15 @@ extension ClipboardHistoryModule {
               try requiredDatabase().read({ try syncSettings(in: $0).enabled }) else { throw CancellationError() }
     }
 
-    func admitSync(_ generation: UInt64, account: ClipboardSyncAccount, services: ClipboardSyncServices) async throws {
+    func admitSync(_ generation: UInt64, account: ClipboardSyncAccount, services: ClipboardSyncServices,
+                   allowCachedAccount: Bool = false) async throws {
         try admitSync(generation)
         let observed: ClipboardSyncAccount
-        do { observed = try await services.transport.account() }
+        do {
+            observed = allowCachedAccount
+                ? try await services.transport.cachedAccount()
+                : try await services.transport.account()
+        }
         catch ClipboardSyncServiceError.corruptData { throw ClipboardSyncServiceError.corruptAuthority }
         guard observed == account else { throw ClipboardSyncServiceError.accountChanged }
         try await waitForWriteTurn()
