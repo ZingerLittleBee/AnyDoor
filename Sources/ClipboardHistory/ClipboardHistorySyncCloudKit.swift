@@ -25,6 +25,46 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         let add: @Sendable (CKDatabaseOperation) -> Void
     }
 
+    private struct CachedAccount: Sendable {
+        let account: ClipboardSyncAccount
+        let expiresAt: ContinuousClock.Instant
+    }
+
+    private final class AccountChangeObserver: @unchecked Sendable {
+        private let token: NSObjectProtocol
+
+        init(onChange: @escaping @Sendable () -> Void) {
+            self.token = NotificationCenter.default.addObserver(
+                forName: .CKAccountChanged,
+                object: nil,
+                queue: nil
+            ) { _ in
+                onChange()
+            }
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    private enum AdaptiveBatchSignal: Error {
+        case limitExceeded
+    }
+
+    private struct PreparedInlineUpload {
+        let upload: ClipboardSyncUpload
+        let chunkRecords: [CKRecord]
+        let manifestRecord: CKRecord
+    }
+
+    private struct StagedFileChunk {
+        let index: Int
+        let id: CKRecord.ID
+        let digest: Data
+        let url: URL
+    }
+
     private static let controlName = "control.v1"
     private static let controlType = "ClipboardSyncControlV1"
     private static let objectType = "ClipboardSyncObjectV1"
@@ -34,11 +74,20 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
     ]
     private static let chunkMetadataKeys = ["operationID", "epoch", "keyID", "chunkIndex", "chunkDigest"]
     private static let metadataKeys = controlKeys + chunkMetadataKeys + ["metadata"]
-    private static let batchSize = 100
+    private static let maxBatchRecords = 100
+    private static let maxContentBatchRecords = 99
+    private static let maxBatchAssetBytes: Int64 = 16 * 1_024 * 1_024
+    private static let changeResultsLimit = 200
+    private static let maxConcurrentDownloadBatches = 3
+    private static let accountCacheTTL: Duration = .seconds(15)
+
+    nonisolated var supportsBatchedCommits: Bool { true }
 
     private var container: CKContainer?
     private var cancellationGeneration = 0
     private var operations: [UUID: CKDatabaseOperation] = [:]
+    private let accountCache = OSAllocatedUnfairLock<CachedAccount?>(initialState: nil)
+    private var accountChangeObserver: AccountChangeObserver?
     private let recordReader: RecordReader?
     private let nativeOperations: NativeOperations?
 
@@ -69,11 +118,29 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
                 owner: owner
             )
             try ClipboardSyncNativeConfiguration.validate(account)
+            if nativeOperations == nil {
+                ensureAccountChangeObserver()
+                let expiresAt = ContinuousClock.now.advanced(by: Self.accountCacheTTL)
+                accountCache.withLock { $0 = CachedAccount(account: account, expiresAt: expiresAt) }
+            }
             return account
         } catch {
+            invalidateAccountCache()
             try checkCancellation(generation)
             throw Self.failure(error)
         }
+    }
+
+    func cachedAccount() async throws -> ClipboardSyncAccount {
+        if nativeOperations != nil {
+            return try await account()
+        }
+        let generation = cancellationGeneration
+        try checkCancellation(generation)
+        if let cached = accountCache.withLock({ $0 }), ContinuousClock.now < cached.expiresAt {
+            return cached.account
+        }
+        return try await account()
     }
 
     func control(for account: ClipboardSyncAccount) async throws -> ClipboardSyncControl? {
@@ -99,7 +166,7 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         _ candidate: ClipboardSyncControl, for account: ClipboardSyncAccount
     ) async throws -> ClipboardSyncControl {
         let generation = cancellationGeneration
-        let database = try await checkedDatabase(for: account)
+        let database = try await checkedDatabase(for: account, requireFreshAccount: true)
         try checkCancellation(generation)
         guard candidate.accountID == account.identifier, candidate.serverToken == nil,
               candidate.phase == "active", candidate.keyCheck.count == 32
@@ -225,22 +292,34 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         var chunks: [Data] = []
         var byteCount: Int64 = 0
         var digest = SHA256()
-        for start in stride(from: 0, to: record.chunkCount, by: Self.batchSize) {
+        let estimatedChunkBytes = Self.estimatedChunkBytes(for: record)
+        let indexBatches = Self.indexBatches(
+            Array(0..<record.chunkCount),
+            estimatedBytesPerItem: estimatedChunkBytes,
+            maxRecords: Self.maxBatchRecords,
+            maxBytes: Self.maxBatchAssetBytes
+        )
+        for batchIndices in indexBatches {
             try checkCancellation(generation)
-            let end = start + min(Self.batchSize, record.chunkCount - start)
-            let ids = (start..<end).map { chunkID(record, index: $0, account: account) }
+            let ids = batchIndices.map { chunkID(record, index: $0, account: account) }
             let fetched: [CKRecord.ID: Result<CKRecord, Error>]
             do {
-                fetched = try await fetch(ids, Self.chunkMetadataKeys + ["asset"])
+                fetched = try await fetchRecordsAdaptive(
+                    ids,
+                    desiredKeys: Self.chunkMetadataKeys + ["asset"],
+                    fetch: fetch,
+                    generation: generation
+                )
             } catch {
                 try checkCancellation(generation)
                 throw Self.failure(error)
             }
             try checkCancellation(generation)
-            for (offset, id) in ids.enumerated() {
+            for (offset, index) in batchIndices.enumerated() {
+                let id = ids[offset]
                 guard let result = fetched[id] else { throw ClipboardSyncServiceError.corruptData }
                 let chunk = try Self.requiredChunk(result)
-                try validateChunk(chunk, remote: record, index: start + offset)
+                try Self.validateChunk(chunk, remote: record, index: index)
                 guard let asset = chunk["asset"] as? CKAsset, let url = asset.fileURL else {
                     throw ClipboardSyncServiceError.corruptData
                 }
@@ -265,6 +344,171 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         return chunks
     }
 
+    func downloadMany(
+        _ records: [ClipboardSyncRemoteRecord], for account: ClipboardSyncAccount
+    ) async throws -> [String: Result<[Data], Error>] {
+        guard !records.isEmpty else { return [:] }
+        let generation = cancellationGeneration
+        let fetch = try await recordFetcher(for: account)
+        try checkCancellation(generation)
+
+        var output: [String: Result<[Data], Error>] = [:]
+        output.reserveCapacity(records.count)
+        var validRecords: [ClipboardSyncRemoteRecord] = []
+        var seenRecordIDs: [String: ClipboardSyncRemoteRecord] = [:]
+
+        for record in records {
+            if let existing = seenRecordIDs[record.recordID] {
+                if existing != record {
+                    output[record.recordID] = .failure(ClipboardSyncServiceError.corruptData)
+                }
+                continue
+            }
+            do {
+                try validateMetadata(record)
+                seenRecordIDs[record.recordID] = record
+                validRecords.append(record)
+            } catch {
+                output[record.recordID] = .failure(ClipboardSyncServiceError.corruptData)
+            }
+        }
+        validRecords.removeAll { output[$0.recordID] != nil }
+        guard !validRecords.isEmpty else { return output }
+
+        var targetsByChunkID: [CKRecord.ID: [(record: ClipboardSyncRemoteRecord, index: Int)]] = [:]
+        var batches: [[CKRecord.ID]] = []
+        var currentBatch: [CKRecord.ID] = []
+        var currentBytes: Int64 = 0
+        var scheduledChunkIDs: Set<CKRecord.ID> = []
+
+        for record in validRecords {
+            let chunkBytes = Self.estimatedChunkBytes(for: record)
+            for index in 0..<record.chunkCount {
+                let id = chunkID(record, index: index, account: account)
+                targetsByChunkID[id, default: []].append((record: record, index: index))
+                if scheduledChunkIDs.insert(id).inserted {
+                    if !currentBatch.isEmpty && (
+                        currentBatch.count >= Self.maxBatchRecords ||
+                        currentBytes + chunkBytes > Self.maxBatchAssetBytes
+                    ) {
+                        batches.append(currentBatch)
+                        currentBatch = []
+                        currentBytes = 0
+                    }
+                    currentBatch.append(id)
+                    currentBytes += chunkBytes
+                }
+            }
+        }
+        if !currentBatch.isEmpty {
+            batches.append(currentBatch)
+        }
+
+        var chunksByRecordID: [String: [Int: Data]] = [:]
+        chunksByRecordID.reserveCapacity(validRecords.count)
+        let desiredKeys = Self.chunkMetadataKeys + ["asset"]
+
+        do {
+            if batches.count == 1 {
+                let batch = batches[0]
+                let fetched = try await fetchRecordsAdaptive(
+                    batch,
+                    desiredKeys: desiredKeys,
+                    fetch: fetch,
+                    generation: generation
+                )
+                try checkCancellation(generation)
+                try Self.absorbDownloadBatch(
+                    batch,
+                    fetched: fetched,
+                    targetsByChunkID: targetsByChunkID,
+                    output: &output,
+                    chunksByRecordID: &chunksByRecordID
+                )
+            } else {
+                try await withThrowingTaskGroup(
+                    of: ([CKRecord.ID], [CKRecord.ID: Result<CKRecord, Error>]).self
+                ) { group in
+                    var nextIndex = 0
+                    let initialCount = min(Self.maxConcurrentDownloadBatches, batches.count)
+                    for _ in 0..<initialCount {
+                        let batch = batches[nextIndex]
+                        nextIndex += 1
+                        group.addTask {
+                            let fetched = try await self.fetchRecordsAdaptive(
+                                batch,
+                                desiredKeys: desiredKeys,
+                                fetch: fetch,
+                                generation: generation
+                            )
+                            return (batch, fetched)
+                        }
+                    }
+                    while let (batch, fetched) = try await group.next() {
+                        try checkCancellation(generation)
+                        try Self.absorbDownloadBatch(
+                            batch,
+                            fetched: fetched,
+                            targetsByChunkID: targetsByChunkID,
+                            output: &output,
+                            chunksByRecordID: &chunksByRecordID
+                        )
+                        if nextIndex < batches.count {
+                            let nextBatch = batches[nextIndex]
+                            nextIndex += 1
+                            group.addTask {
+                                let fetched = try await self.fetchRecordsAdaptive(
+                                    nextBatch,
+                                    desiredKeys: desiredKeys,
+                                    fetch: fetch,
+                                    generation: generation
+                                )
+                                return (nextBatch, fetched)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch {
+            try checkCancellation(generation)
+            throw Self.failure(error)
+        }
+        try checkCancellation(generation)
+
+        for record in validRecords where output[record.recordID] == nil {
+            guard let recordChunks = chunksByRecordID.removeValue(forKey: record.recordID),
+                  recordChunks.count == record.chunkCount else {
+                output[record.recordID] = .failure(ClipboardSyncServiceError.corruptData)
+                continue
+            }
+            var ordered: [Data] = []
+            ordered.reserveCapacity(record.chunkCount)
+            var byteCount: Int64 = 0
+            var digest = SHA256()
+            var valid = true
+            for index in 0..<record.chunkCount {
+                guard let data = recordChunks[index] else {
+                    valid = false
+                    break
+                }
+                let addition = byteCount.addingReportingOverflow(Int64(data.count))
+                guard !addition.overflow, addition.partialValue <= record.encryptedByteCount else {
+                    valid = false
+                    break
+                }
+                byteCount = addition.partialValue
+                digest.update(data: data)
+                ordered.append(data)
+            }
+            if valid && byteCount == record.encryptedByteCount && Data(digest.finalize()) == record.digest {
+                output[record.recordID] = .success(ordered)
+            } else {
+                output[record.recordID] = .failure(ClipboardSyncServiceError.corruptData)
+            }
+        }
+        return output
+    }
+
     func commit(
         _ upload: ClipboardSyncUpload,
         for account: ClipboardSyncAccount,
@@ -285,64 +529,13 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
             try checkCancellation(generation)
             let staging = try makeStagingDirectory()
             defer { try? FileManager.default.removeItem(at: staging) }
-            var currentControl = control
-            // Chunks may exceed a provider operation's record count. Each
-            // bounded batch is fenced by the same control CAS. The manifest
-            // becomes visible only after every chunk has been acknowledged.
-            for start in stride(from: 0, to: upload.chunks.count, by: Self.batchSize) {
-                try checkCancellation(generation)
-                let end = start + min(Self.batchSize, upload.chunks.count - start)
-                let ids = (start..<end).map { chunkID(upload.record, index: $0, account: account) }
-                let previous = try await fetchRecords(
-                    ids, desiredKeys: Self.chunkMetadataKeys, database: database
-                )
-                try checkCancellation(generation)
-                var pending: [CKRecord] = []
-                for (offset, index) in (start..<end).enumerated() {
-                    let id = ids[offset]
-                    let chunkDigest = Data(SHA256.hash(data: upload.chunks[index]))
-                    guard let existing = previous[id] else {
-                        throw ClipboardSyncServiceError.corruptData
-                    }
-                    switch existing {
-                    case .success(let record):
-                        try validateChunk(record, remote: upload.record, index: index)
-                        guard record["chunkDigest"] as? Data == chunkDigest else {
-                            throw ClipboardSyncServiceError.corruptData
-                        }
-                    case .failure(let error):
-                        guard Self.hasCode(error, .unknownItem) else { throw error }
-                        let url = staging.appendingPathComponent("\(index).ciphertext")
-                        do {
-                            try upload.chunks[index].write(to: url, options: .withoutOverwriting)
-                            try FileManager.default.setAttributes(
-                                [.posixPermissions: 0o600], ofItemAtPath: url.path
-                            )
-                        } catch { throw ClipboardSyncServiceError.localStorage }
-                        let record = CKRecord(recordType: Self.chunkType, recordID: id)
-                        record["operationID"] = upload.record.operationID.uuidString as NSString
-                        record["epoch"] = upload.record.epoch.uuidString as NSString
-                        record["keyID"] = upload.record.keyID.uuidString as NSString
-                        record["chunkIndex"] = index as NSNumber
-                        record["chunkDigest"] = chunkDigest as NSData
-                        record["asset"] = CKAsset(fileURL: url)
-                        pending.append(record)
-                    }
-                }
-                if !pending.isEmpty {
-                    currentControl = try await commitBatch(
-                        pending, control: currentControl, account: account, database: database
-                    )
-                    try checkCancellation(generation)
-                }
-            }
-            let manifest = CKRecord(
-                recordType: Self.objectType,
-                recordID: CKRecord.ID(recordName: upload.record.recordID, zoneID: zoneID(account))
-            )
-            manifest["metadata"] = try JSONEncoder().encode(upload.record) as NSData
-            let result = try await commitBatch(
-                [manifest], control: currentControl, account: account, database: database
+            let result = try await commitReconciledUpload(
+                upload,
+                control: control,
+                account: account,
+                database: database,
+                staging: staging,
+                generation: generation
             )
             try checkCancellation(generation)
             return result
@@ -363,10 +556,101 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         }
     }
 
+    func commitMany(
+        _ uploads: [ClipboardSyncUpload],
+        for account: ClipboardSyncAccount,
+        control: ClipboardSyncControl
+    ) async throws -> ClipboardSyncControl {
+        let generation = cancellationGeneration
+        let database = try await checkedDatabase(for: account)
+        try checkCancellation(generation)
+        try validateControl(control, account: account)
+        guard !uploads.isEmpty else { return control }
+
+        var seenRecordIDs: Set<String> = []
+        var seenOperationIDs: Set<UUID> = []
+        for upload in uploads {
+            try validateUpload(upload, control: control)
+            guard seenRecordIDs.insert(upload.record.recordID).inserted,
+                  seenOperationIDs.insert(upload.record.operationID).inserted else {
+                throw ClipboardSyncServiceError.corruptData
+            }
+        }
+
+        let staging = try makeStagingDirectory()
+        defer { try? FileManager.default.removeItem(at: staging) }
+
+        var currentControl = control
+        var pendingGroup: [ClipboardSyncUpload] = []
+        var pendingRecordCount = 0
+        var pendingAssetBytes: Int64 = 0
+
+        for upload in uploads {
+            try checkCancellation(generation)
+            let uploadRecordCount = upload.chunks.count + 1
+            let uploadAssetBytes = upload.record.encryptedByteCount
+            if uploadRecordCount <= Self.maxContentBatchRecords && uploadAssetBytes <= Self.maxBatchAssetBytes {
+                if !pendingGroup.isEmpty && (
+                    pendingRecordCount + uploadRecordCount > Self.maxContentBatchRecords ||
+                    pendingAssetBytes + uploadAssetBytes > Self.maxBatchAssetBytes
+                ) {
+                    currentControl = try await commitUploadGroup(
+                        pendingGroup,
+                        control: currentControl,
+                        account: account,
+                        database: database,
+                        staging: staging,
+                        generation: generation
+                    )
+                    pendingGroup.removeAll(keepingCapacity: true)
+                    pendingRecordCount = 0
+                    pendingAssetBytes = 0
+                }
+                pendingGroup.append(upload)
+                pendingRecordCount += uploadRecordCount
+                pendingAssetBytes += uploadAssetBytes
+            } else {
+                if !pendingGroup.isEmpty {
+                    currentControl = try await commitUploadGroup(
+                        pendingGroup,
+                        control: currentControl,
+                        account: account,
+                        database: database,
+                        staging: staging,
+                        generation: generation
+                    )
+                    pendingGroup.removeAll(keepingCapacity: true)
+                    pendingRecordCount = 0
+                    pendingAssetBytes = 0
+                }
+                currentControl = try await commitLargeInlineUpload(
+                    upload,
+                    control: currentControl,
+                    account: account,
+                    database: database,
+                    staging: staging,
+                    generation: generation
+                )
+            }
+        }
+        if !pendingGroup.isEmpty {
+            currentControl = try await commitUploadGroup(
+                pendingGroup,
+                control: currentControl,
+                account: account,
+                database: database,
+                staging: staging,
+                generation: generation
+            )
+        }
+        try checkCancellation(generation)
+        return currentControl
+    }
+
     func transition(_ control: ClipboardSyncControl, to phase: String, epoch: UUID,
                     for account: ClipboardSyncAccount) async throws -> ClipboardSyncControl {
         let generation = cancellationGeneration
-        let database = try await checkedDatabase(for: account)
+        let database = try await checkedDatabase(for: account, requireFreshAccount: true)
         try checkCancellation(generation)
         let allowed = (control.phase == "active" && phase == "resetting" && epoch != control.epoch)
             || (control.phase == "resetting" && phase == "stopped" && epoch == control.epoch)
@@ -391,7 +675,7 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
     func rotateStoppedControl(_ control: ClipboardSyncControl, keyID: UUID, keyCheck: Data, epoch: UUID,
                               for account: ClipboardSyncAccount) async throws -> ClipboardSyncControl {
         let generation = cancellationGeneration
-        let database = try await checkedDatabase(for: account)
+        let database = try await checkedDatabase(for: account, requireFreshAccount: true)
         try checkCancellation(generation)
         guard control.phase == "stopped",
               control.accountID == account.identifier,
@@ -419,7 +703,7 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
     func clearPage(for account: ClipboardSyncAccount, control: ClipboardSyncControl,
                    cursor: Data?) async throws -> ClipboardSyncCleanupPage {
         let generation = cancellationGeneration
-        let database = try await checkedDatabase(for: account)
+        let database = try await checkedDatabase(for: account, requireFreshAccount: true)
         try checkCancellation(generation)
         do {
             guard let current = try await self.control(for: account), current.phase == "resetting",
@@ -458,11 +742,23 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
                 default: throw ClipboardSyncServiceError.unsupportedVersion
                 }
             }
-            // The page may be replayed after an ambiguous successful deletion.
-            // Refetch metadata only and omit already absent records. A concurrent
-            // cleaner must still win the same control CAS before deleting any.
             if !ids.isEmpty {
-                let live = try await fetchRecords(ids, desiredKeys: Self.metadataKeys, database: database)
+                var live: [CKRecord.ID: Result<CKRecord, Error>] = [:]
+                live.reserveCapacity(ids.count)
+                for start in stride(from: 0, to: ids.count, by: Self.maxBatchRecords) {
+                    try checkCancellation(generation)
+                    let end = min(start + Self.maxBatchRecords, ids.count)
+                    let batchIDs = Array(ids[start..<end])
+                    let fetchedLive = try await fetchRecordsAdaptive(
+                        batchIDs,
+                        desiredKeys: Self.metadataKeys,
+                        database: database,
+                        generation: generation
+                    )
+                    for (id, result) in fetchedLive {
+                        live[id] = result
+                    }
+                }
                 try checkCancellation(generation)
                 ids = try ids.filter { id in
                     guard let result = live[id] else { throw ClipboardSyncServiceError.corruptData }
@@ -476,11 +772,20 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
             }
             var advanced = current
             if !ids.isEmpty {
-                let fence = try controlRecord(current, account: account)
-                let saved = try await saveAtomically([fence], deleting: ids, database: database)
-                try checkCancellation(generation)
-                guard let result = saved[fence.recordID] else { throw ClipboardSyncServiceError.corruptData }
-                advanced = try decodeControl(result, account: account)
+                for start in stride(from: 0, to: ids.count, by: Self.maxContentBatchRecords) {
+                    try checkCancellation(generation)
+                    let end = min(start + Self.maxContentBatchRecords, ids.count)
+                    let batchIDs = Array(ids[start..<end])
+                    advanced = try await deleteBatchAdaptive(
+                        batchIDs,
+                        control: advanced,
+                        account: account,
+                        database: database,
+                        generation: generation,
+                        requireActivePhase: false
+                    )
+                    try checkCancellation(generation)
+                }
             }
             let token = try NSKeyedArchiver.archivedData(withRootObject: fetched.token, requiringSecureCoding: true)
             return ClipboardSyncCleanupPage(control: advanced, cursor: token, deletedRecordCount: ids.count,
@@ -503,30 +808,38 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         }
         var current = control
         do {
-            // Keep the manifest until every chunk batch has been removed. A
-            // lost response can repeat each batch without losing its identity.
-            for start in stride(from: 0, to: record.chunkCount, by: Self.batchSize) {
-                let end = start + min(Self.batchSize, record.chunkCount - start)
+            for start in stride(from: 0, to: record.chunkCount, by: Self.maxContentBatchRecords) {
+                try checkCancellation(generation)
+                let end = start + min(Self.maxContentBatchRecords, record.chunkCount - start)
                 let ids = (start..<end).map { chunkID(record, index: $0, account: account) }
-                let fetched = try await fetchRecords(ids, desiredKeys: Self.chunkMetadataKeys, database: database)
+                let fetched = try await fetchRecordsAdaptive(
+                    ids,
+                    desiredKeys: Self.chunkMetadataKeys,
+                    database: database,
+                    generation: generation
+                )
                 try checkCancellation(generation)
                 var present: [CKRecord.ID] = []
                 for (offset, id) in ids.enumerated() {
                     guard let result = fetched[id] else { throw ClipboardSyncServiceError.corruptData }
                     switch result {
                     case .success(let chunk):
-                        try validateChunk(chunk, remote: record, index: start + offset)
+                        try Self.validateChunk(chunk, remote: record, index: start + offset)
                         present.append(id)
                     case .failure(let error):
                         guard Self.hasCode(error, .unknownItem) else { throw error }
                     }
                 }
                 if !present.isEmpty {
-                    let fence = try controlRecord(current, account: account)
-                    let saved = try await saveAtomically([fence], deleting: present, database: database)
+                    current = try await deleteBatchAdaptive(
+                        present,
+                        control: current,
+                        account: account,
+                        database: database,
+                        generation: generation,
+                        requireActivePhase: true
+                    )
                     try checkCancellation(generation)
-                    guard let authoritative = saved[fence.recordID] else { throw ClipboardSyncServiceError.corruptData }
-                    current = try decodeControl(authoritative, account: account)
                 }
             }
             let id = CKRecord.ID(recordName: record.recordID, zoneID: zoneID(account))
@@ -568,43 +881,57 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
             var current = control
             var digest = SHA256()
             var byteCount: Int64 = 0
-            for start in stride(from: 0, to: upload.record.chunkCount, by: Self.batchSize) {
+            var staged: [StagedFileChunk] = []
+            var stagedBytes: Int64 = 0
+
+            for index in 0..<upload.record.chunkCount {
                 try checkCancellation(generation)
-                let end = start + min(Self.batchSize, upload.record.chunkCount - start)
-                let ids = (start..<end).map { chunkID(upload.record, index: $0, account: account) }
-                let existing = try await fetchRecords(ids, desiredKeys: Self.chunkMetadataKeys, database: database)
-                try checkCancellation(generation)
-                var pending: [CKRecord] = []
-                for (offset, index) in (start..<end).enumerated() {
+                let bytes = try ClipboardSyncFileTransfer.readSegment(in: upload.directory, index: index)
+                let chunkSize = Int64(bytes.count)
+                if !staged.isEmpty && (
+                    staged.count >= Self.maxContentBatchRecords ||
+                    stagedBytes + chunkSize > Self.maxBatchAssetBytes
+                ) {
+                    current = try await flushStagedFileBatch(
+                        staged,
+                        upload: upload,
+                        control: current,
+                        account: account,
+                        database: database,
+                        generation: generation
+                    )
+                    staged.removeAll(keepingCapacity: true)
+                    stagedBytes = 0
                     try checkCancellation(generation)
-                    let bytes = try ClipboardSyncFileTransfer.readSegment(in: upload.directory, index: index)
-                    let chunkDigest = Data(SHA256.hash(data: bytes))
-                    digest.update(data: bytes)
-                    let addition = byteCount.addingReportingOverflow(Int64(bytes.count))
-                    guard !addition.overflow, addition.partialValue <= upload.record.encryptedByteCount else {
-                        throw ClipboardSyncServiceError.corruptData
-                    }
-                    byteCount = addition.partialValue
-                    guard let previous = existing[ids[offset]] else { throw ClipboardSyncServiceError.corruptData }
-                    switch previous {
-                    case .success(let record):
-                        try validateChunk(record, remote: upload.record, index: index)
-                        guard record["chunkDigest"] as? Data == chunkDigest else { throw ClipboardSyncServiceError.corruptData }
-                    case .failure(let error):
-                        guard Self.hasCode(error, .unknownItem) else { throw error }
-                        let record = CKRecord(recordType: Self.chunkType, recordID: ids[offset])
-                        record["operationID"] = upload.record.operationID.uuidString as NSString
-                        record["epoch"] = upload.record.epoch.uuidString as NSString
-                        record["keyID"] = upload.record.keyID.uuidString as NSString
-                        record["chunkIndex"] = index as NSNumber
-                        record["chunkDigest"] = chunkDigest as NSData
-                        record["asset"] = CKAsset(fileURL: ClipboardSyncFileTransfer.segmentURL(in: upload.directory, index: index))
-                        pending.append(record)
-                    }
+                    try await progress(byteCount)
+                    try checkCancellation(generation)
                 }
-                if !pending.isEmpty {
-                    current = try await commitBatch(pending, control: current, account: account, database: database)
+                let chunkDigest = Data(SHA256.hash(data: bytes))
+                digest.update(data: bytes)
+                let addition = byteCount.addingReportingOverflow(chunkSize)
+                guard !addition.overflow, addition.partialValue <= upload.record.encryptedByteCount else {
+                    throw ClipboardSyncServiceError.corruptData
                 }
+                byteCount = addition.partialValue
+                staged.append(StagedFileChunk(
+                    index: index,
+                    id: chunkID(upload.record, index: index, account: account),
+                    digest: chunkDigest,
+                    url: ClipboardSyncFileTransfer.segmentURL(in: upload.directory, index: index)
+                ))
+                stagedBytes += chunkSize
+            }
+            if !staged.isEmpty {
+                current = try await flushStagedFileBatch(
+                    staged,
+                    upload: upload,
+                    control: current,
+                    account: account,
+                    database: database,
+                    generation: generation
+                )
+                staged.removeAll(keepingCapacity: true)
+                stagedBytes = 0
                 try checkCancellation(generation)
                 try await progress(byteCount)
                 try checkCancellation(generation)
@@ -648,7 +975,7 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
             try checkCancellation(generation)
             guard let result = results[id] else { throw ClipboardSyncServiceError.corruptData }
             let chunk = try Self.requiredChunk(result)
-            try validateChunk(chunk, remote: record, index: index)
+            try Self.validateChunk(chunk, remote: record, index: index)
             guard let url = (chunk["asset"] as? CKAsset)?.fileURL else {
                 throw ClipboardSyncServiceError.corruptData
             }
@@ -664,11 +991,88 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         }
     }
 
+    func downloadFileSegments(
+        _ record: ClipboardSyncRemoteRecord, indices: [Int], for account: ClipboardSyncAccount
+    ) async throws -> [Int: Data] {
+        guard !indices.isEmpty else { return [:] }
+        let generation = cancellationGeneration
+        let fetch = try await recordFetcher(for: account)
+        try checkCancellation(generation)
+        try validateMetadata(record)
+
+        var uniqueIndices: [Int] = []
+        uniqueIndices.reserveCapacity(indices.count)
+        var seen: Set<Int> = []
+        for index in indices {
+            guard index >= 0, index < record.chunkCount else { throw ClipboardSyncServiceError.corruptData }
+            if seen.insert(index).inserted {
+                uniqueIndices.append(index)
+            }
+        }
+
+        let estimatedSegmentBytes = min(
+            Int64(ClipboardSyncCodec.chunkByteCount),
+            Self.estimatedChunkBytes(for: record)
+        )
+        let batches = Self.indexBatches(
+            uniqueIndices,
+            estimatedBytesPerItem: estimatedSegmentBytes,
+            maxRecords: Self.maxBatchRecords,
+            maxBytes: Self.maxBatchAssetBytes
+        )
+        var output: [Int: Data] = [:]
+        output.reserveCapacity(uniqueIndices.count)
+
+        do {
+            for batchIndices in batches {
+                try checkCancellation(generation)
+                let ids = batchIndices.map { chunkID(record, index: $0, account: account) }
+                let results = try await fetchRecordsAdaptive(
+                    ids,
+                    desiredKeys: Self.chunkMetadataKeys + ["asset"],
+                    fetch: fetch,
+                    generation: generation
+                )
+                try checkCancellation(generation)
+                for (offset, index) in batchIndices.enumerated() {
+                    let id = ids[offset]
+                    guard let result = results[id] else { throw ClipboardSyncServiceError.corruptData }
+                    let chunk = try Self.requiredChunk(result)
+                    try Self.validateChunk(chunk, remote: record, index: index)
+                    guard let url = (chunk["asset"] as? CKAsset)?.fileURL else {
+                        throw ClipboardSyncServiceError.corruptData
+                    }
+                    let bytes = try ClipboardSyncFileTransfer.readAsset(at: url)
+                    guard chunk["chunkDigest"] as? Data == Data(SHA256.hash(data: bytes)) else {
+                        throw ClipboardSyncServiceError.corruptData
+                    }
+                    output[index] = bytes
+                }
+            }
+            try checkCancellation(generation)
+            return output
+        } catch {
+            try checkCancellation(generation)
+            throw Self.failure(error)
+        }
+    }
+
     func cancel() {
-        // Safe before activation: cancelling must not construct a container,
-        // inspect the system account, or touch synchronizable Keychain items.
+        invalidateAccountCache()
         cancellationGeneration += 1
         for operation in operations.values { operation.cancel() }
+    }
+
+    private func ensureAccountChangeObserver() {
+        guard nativeOperations == nil, accountChangeObserver == nil else { return }
+        let cache = accountCache
+        accountChangeObserver = AccountChangeObserver {
+            cache.withLock { $0 = nil }
+        }
+    }
+
+    private func invalidateAccountCache() {
+        accountCache.withLock { $0 = nil }
     }
 
     private func checkedContainer() throws -> CKContainer {
@@ -680,12 +1084,17 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         return created
     }
 
-    private func checkedDatabase(for expected: ClipboardSyncAccount) async throws -> Database {
+    private func checkedDatabase(
+        for expected: ClipboardSyncAccount, requireFreshAccount: Bool = false
+    ) async throws -> Database {
         let generation = cancellationGeneration
         try ClipboardSyncNativeConfiguration.validate(expected)
-        let observed = try await account()
+        let observed = requireFreshAccount ? try await account() : try await cachedAccount()
         try checkCancellation(generation)
-        guard observed == expected else { throw ClipboardSyncServiceError.accountChanged }
+        guard observed == expected else {
+            invalidateAccountCache()
+            throw ClipboardSyncServiceError.accountChanged
+        }
         if let nativeOperations { return Database(account: expected, add: nativeOperations.add) }
         let database = try checkedContainer().privateCloudDatabase
         return Database(account: expected, add: { database.add($0) })
@@ -825,7 +1234,7 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         else { throw ClipboardSyncServiceError.corruptData }
     }
 
-    private func validateChunk(_ chunk: CKRecord, remote: ClipboardSyncRemoteRecord, index: Int) throws {
+    private nonisolated static func validateChunk(_ chunk: CKRecord, remote: ClipboardSyncRemoteRecord, index: Int) throws {
         guard chunk.recordType == Self.chunkType,
               chunk["operationID"] as? String == remote.operationID.uuidString,
               chunk["epoch"] as? String == remote.epoch.uuidString,
@@ -894,19 +1303,783 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         return record
     }
 
+    private func commitUploadGroup(
+        _ group: [ClipboardSyncUpload],
+        control: ClipboardSyncControl,
+        account: ClipboardSyncAccount,
+        database: Database,
+        staging: URL,
+        generation: Int
+    ) async throws -> ClipboardSyncControl {
+        let prepared = try group.map { try prepareInlineUpload($0, account: account, staging: staging) }
+        do {
+            let committed = try await commitPreparedGroupAdaptive(
+                prepared,
+                control: control,
+                account: account,
+                database: database,
+                generation: generation
+            )
+            try checkCancellation(generation)
+            return committed
+        } catch {
+            try checkCancellation(generation)
+            let mapped = Self.failure(error)
+            if Self.blocksCompletedCommitRecovery(mapped) {
+                throw mapped
+            }
+            return try await reconcileFailedUploadGroup(
+                group,
+                initialControl: control,
+                mappedError: mapped,
+                account: account,
+                database: database,
+                staging: staging,
+                generation: generation
+            )
+        }
+    }
+
+    private func commitPreparedGroupAdaptive(
+        _ prepared: [PreparedInlineUpload],
+        control: ClipboardSyncControl,
+        account: ClipboardSyncAccount,
+        database: Database,
+        generation: Int
+    ) async throws -> ClipboardSyncControl {
+        guard !prepared.isEmpty else { return control }
+        try checkCancellation(generation)
+        let allRecords = prepared.flatMap { $0.chunkRecords + [$0.manifestRecord] }
+        do {
+            return try await commitBatch(
+                allRecords,
+                control: control,
+                account: account,
+                database: database,
+                allowLimitSplit: allRecords.count > 1
+            )
+        } catch AdaptiveBatchSignal.limitExceeded {
+            try checkCancellation(generation)
+            if prepared.count > 1 {
+                let mid = prepared.count / 2
+                let nextControl = try await commitPreparedGroupAdaptive(
+                    Array(prepared[..<mid]),
+                    control: control,
+                    account: account,
+                    database: database,
+                    generation: generation
+                )
+                return try await commitPreparedGroupAdaptive(
+                    Array(prepared[mid...]),
+                    control: nextControl,
+                    account: account,
+                    database: database,
+                    generation: generation
+                )
+            }
+            guard let single = prepared.first else { return control }
+            var current = control
+            if !single.chunkRecords.isEmpty {
+                current = try await commitBatchAdaptive(
+                    single.chunkRecords,
+                    control: current,
+                    account: account,
+                    database: database,
+                    generation: generation
+                )
+            }
+            return try await commitBatch(
+                [single.manifestRecord],
+                control: current,
+                account: account,
+                database: database,
+                allowLimitSplit: false
+            )
+        }
+    }
+
+    private func commitLargeInlineUpload(
+        _ upload: ClipboardSyncUpload,
+        control: ClipboardSyncControl,
+        account: ClipboardSyncAccount,
+        database: Database,
+        staging: URL,
+        generation: Int
+    ) async throws -> ClipboardSyncControl {
+        var currentControl = control
+        do {
+            let chunkBatches = Self.chunkBatches(
+                for: upload.chunks,
+                maxRecords: Self.maxContentBatchRecords,
+                maxBytes: Self.maxBatchAssetBytes
+            )
+            let manifest = try manifestRecord(upload.record, account: account)
+            for (batchOffset, range) in chunkBatches.enumerated() {
+                try checkCancellation(generation)
+                let chunkRecords = try range.map { index in
+                    try buildChunkRecord(
+                        upload.chunks[index],
+                        remote: upload.record,
+                        index: index,
+                        account: account,
+                        staging: staging,
+                        filePrefix: "direct-\(upload.record.operationID.uuidString)"
+                    )
+                }
+                let isLastBatch = batchOffset == chunkBatches.count - 1
+                if isLastBatch && chunkRecords.count + 1 <= Self.maxContentBatchRecords {
+                    do {
+                        currentControl = try await commitBatch(
+                            chunkRecords + [manifest],
+                            control: currentControl,
+                            account: account,
+                            database: database,
+                            allowLimitSplit: true
+                        )
+                    } catch AdaptiveBatchSignal.limitExceeded {
+                        try checkCancellation(generation)
+                        currentControl = try await commitBatchAdaptive(
+                            chunkRecords,
+                            control: currentControl,
+                            account: account,
+                            database: database,
+                            generation: generation
+                        )
+                        currentControl = try await commitBatch(
+                            [manifest],
+                            control: currentControl,
+                            account: account,
+                            database: database,
+                            allowLimitSplit: false
+                        )
+                    }
+                    try checkCancellation(generation)
+                    return currentControl
+                } else {
+                    currentControl = try await commitBatchAdaptive(
+                        chunkRecords,
+                        control: currentControl,
+                        account: account,
+                        database: database,
+                        generation: generation
+                    )
+                    try checkCancellation(generation)
+                }
+            }
+            let result = try await commitBatch(
+                [manifest],
+                control: currentControl,
+                account: account,
+                database: database,
+                allowLimitSplit: false
+            )
+            try checkCancellation(generation)
+            return result
+        } catch {
+            try checkCancellation(generation)
+            let mapped = Self.failure(error)
+            if Self.blocksCompletedCommitRecovery(mapped) {
+                throw mapped
+            }
+            if let completed = try? await completedCommit(
+                upload.record, account: account, database: database
+            ) {
+                try checkCancellation(generation)
+                return completed
+            }
+            try checkCancellation(generation)
+            if mapped as? ClipboardSyncServiceError == .conflict,
+               let authoritative = try? await self.control(for: account),
+               authoritative.epoch == currentControl.epoch,
+               authoritative.keyID == currentControl.keyID,
+               authoritative.phase == "active",
+               authoritative.serverToken == currentControl.serverToken {
+                try checkCancellation(generation)
+                do {
+                    return try await commitReconciledUpload(
+                        upload,
+                        control: authoritative,
+                        account: account,
+                        database: database,
+                        staging: staging,
+                        generation: generation
+                    )
+                } catch {
+                    try checkCancellation(generation)
+                    let reconciledMapped = Self.failure(error)
+                    if Self.blocksCompletedCommitRecovery(reconciledMapped) {
+                        throw reconciledMapped
+                    }
+                    if let completed = try? await completedCommit(
+                        upload.record, account: account, database: database
+                    ) {
+                        try checkCancellation(generation)
+                        return completed
+                    }
+                    try checkCancellation(generation)
+                    throw reconciledMapped
+                }
+            }
+            try checkCancellation(generation)
+            throw mapped
+        }
+    }
+
+    private func reconcileFailedUploadGroup(
+        _ group: [ClipboardSyncUpload],
+        initialControl: ClipboardSyncControl,
+        mappedError: Error,
+        account: ClipboardSyncAccount,
+        database: Database,
+        staging: URL,
+        generation: Int
+    ) async throws -> ClipboardSyncControl {
+        let manifestIDs = group.map {
+            CKRecord.ID(recordName: $0.record.recordID, zoneID: zoneID(account))
+        }
+        let manifests: [CKRecord.ID: Result<CKRecord, Error>]
+        do {
+            manifests = try await fetchRecordsAdaptive(
+                manifestIDs,
+                desiredKeys: ["metadata"],
+                database: database,
+                generation: generation
+            )
+        } catch {
+            try checkCancellation(generation)
+            let fetchMapped = Self.failure(error)
+            if Self.blocksCompletedCommitRecovery(fetchMapped) {
+                throw fetchMapped
+            }
+            throw mappedError
+        }
+        try checkCancellation(generation)
+        var remaining: [ClipboardSyncUpload] = []
+        for (offset, upload) in group.enumerated() {
+            guard let result = manifests[manifestIDs[offset]] else {
+                throw ClipboardSyncServiceError.corruptData
+            }
+            switch result {
+            case .success(let record):
+                guard try decodeMetadata(record) == upload.record else {
+                    throw ClipboardSyncServiceError.corruptData
+                }
+            case .failure(let error):
+                if Self.hasCode(error, .unknownItem) {
+                    remaining.append(upload)
+                } else {
+                    let itemMapped = Self.failure(error)
+                    if Self.blocksCompletedCommitRecovery(itemMapped) {
+                        throw itemMapped
+                    }
+                    throw mappedError
+                }
+            }
+        }
+        let authoritative: ClipboardSyncControl?
+        do {
+            authoritative = try await self.control(for: account)
+        } catch {
+            try checkCancellation(generation)
+            let controlMapped = Self.failure(error)
+            if Self.blocksCompletedCommitRecovery(controlMapped) {
+                throw controlMapped
+            }
+            throw mappedError
+        }
+        try checkCancellation(generation)
+        if remaining.isEmpty {
+            guard let current = authoritative,
+                  current.epoch == initialControl.epoch,
+                  current.keyID == initialControl.keyID,
+                  current.phase == "active" else {
+                throw ClipboardSyncServiceError.missingRemoteState
+            }
+            return current
+        }
+        guard mappedError as? ClipboardSyncServiceError == .conflict,
+              let current = authoritative,
+              current.epoch == initialControl.epoch,
+              current.keyID == initialControl.keyID,
+              current.phase == "active",
+              current.serverToken == initialControl.serverToken else {
+            throw mappedError
+        }
+        var advanced = current
+        for upload in remaining {
+            do {
+                advanced = try await commitReconciledUpload(
+                    upload,
+                    control: advanced,
+                    account: account,
+                    database: database,
+                    staging: staging,
+                    generation: generation
+                )
+            } catch {
+                try checkCancellation(generation)
+                let reconciledMapped = Self.failure(error)
+                if Self.blocksCompletedCommitRecovery(reconciledMapped) {
+                    throw reconciledMapped
+                }
+                if let completed = try? await completedCommit(
+                    upload.record, account: account, database: database
+                ) {
+                    try checkCancellation(generation)
+                    advanced = completed
+                    continue
+                }
+                try checkCancellation(generation)
+                throw reconciledMapped
+            }
+        }
+        return advanced
+    }
+
+    private func commitReconciledUpload(
+        _ upload: ClipboardSyncUpload,
+        control: ClipboardSyncControl,
+        account: ClipboardSyncAccount,
+        database: Database,
+        staging: URL,
+        generation: Int
+    ) async throws -> ClipboardSyncControl {
+        var currentControl = control
+        let chunkBatches = Self.chunkBatches(
+            for: upload.chunks,
+            maxRecords: Self.maxContentBatchRecords,
+            maxBytes: Self.maxBatchAssetBytes
+        )
+        let prefix = "reconcile-\(UUID().uuidString)"
+        for range in chunkBatches {
+            try checkCancellation(generation)
+            let ids = range.map { chunkID(upload.record, index: $0, account: account) }
+            let previous = try await fetchRecordsAdaptive(
+                ids,
+                desiredKeys: Self.chunkMetadataKeys,
+                database: database,
+                generation: generation
+            )
+            try checkCancellation(generation)
+            var pending: [CKRecord] = []
+            for (offset, index) in range.enumerated() {
+                let id = ids[offset]
+                let chunkDigest = Data(SHA256.hash(data: upload.chunks[index]))
+                guard let existing = previous[id] else {
+                    throw ClipboardSyncServiceError.corruptData
+                }
+                switch existing {
+                case .success(let record):
+                    try Self.validateChunk(record, remote: upload.record, index: index)
+                    guard record["chunkDigest"] as? Data == chunkDigest else {
+                        throw ClipboardSyncServiceError.corruptData
+                    }
+                case .failure(let error):
+                    guard Self.hasCode(error, .unknownItem) else { throw error }
+                    let record = try buildChunkRecord(
+                        upload.chunks[index],
+                        chunkDigest: chunkDigest,
+                        remote: upload.record,
+                        index: index,
+                        account: account,
+                        staging: staging,
+                        filePrefix: prefix
+                    )
+                    pending.append(record)
+                }
+            }
+            if !pending.isEmpty {
+                currentControl = try await commitBatchAdaptive(
+                    pending,
+                    control: currentControl,
+                    account: account,
+                    database: database,
+                    generation: generation
+                )
+                try checkCancellation(generation)
+            }
+        }
+        let manifest = try manifestRecord(upload.record, account: account)
+        let result = try await commitBatch(
+            [manifest],
+            control: currentControl,
+            account: account,
+            database: database,
+            allowLimitSplit: false
+        )
+        try checkCancellation(generation)
+        return result
+    }
+
+    private func prepareInlineUpload(
+        _ upload: ClipboardSyncUpload,
+        account: ClipboardSyncAccount,
+        staging: URL
+    ) throws -> PreparedInlineUpload {
+        let prefix = "batch-\(upload.record.operationID.uuidString)"
+        let chunkRecords = try (0..<upload.chunks.count).map { index in
+            try buildChunkRecord(
+                upload.chunks[index],
+                remote: upload.record,
+                index: index,
+                account: account,
+                staging: staging,
+                filePrefix: prefix
+            )
+        }
+        let manifest = try manifestRecord(upload.record, account: account)
+        return PreparedInlineUpload(
+            upload: upload,
+            chunkRecords: chunkRecords,
+            manifestRecord: manifest
+        )
+    }
+
+    private func buildChunkRecord(
+        _ data: Data,
+        chunkDigest: Data? = nil,
+        remote: ClipboardSyncRemoteRecord,
+        index: Int,
+        account: ClipboardSyncAccount,
+        staging: URL,
+        filePrefix: String
+    ) throws -> CKRecord {
+        let digest = chunkDigest ?? Data(SHA256.hash(data: data))
+        let url = staging.appendingPathComponent("\(filePrefix)-\(index).ciphertext")
+        do {
+            try data.write(to: url, options: .withoutOverwriting)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o600], ofItemAtPath: url.path
+            )
+        } catch { throw ClipboardSyncServiceError.localStorage }
+        let record = CKRecord(recordType: Self.chunkType, recordID: chunkID(remote, index: index, account: account))
+        record["operationID"] = remote.operationID.uuidString as NSString
+        record["epoch"] = remote.epoch.uuidString as NSString
+        record["keyID"] = remote.keyID.uuidString as NSString
+        record["chunkIndex"] = index as NSNumber
+        record["chunkDigest"] = digest as NSData
+        record["asset"] = CKAsset(fileURL: url)
+        return record
+    }
+
+    private func manifestRecord(
+        _ remote: ClipboardSyncRemoteRecord, account: ClipboardSyncAccount
+    ) throws -> CKRecord {
+        let manifest = CKRecord(
+            recordType: Self.objectType,
+            recordID: CKRecord.ID(recordName: remote.recordID, zoneID: zoneID(account))
+        )
+        manifest["metadata"] = try JSONEncoder().encode(remote) as NSData
+        return manifest
+    }
+
     private func commitBatch(
         _ content: [CKRecord], control: ClipboardSyncControl,
-        account: ClipboardSyncAccount, database: Database
+        account: ClipboardSyncAccount, database: Database,
+        allowLimitSplit: Bool = false
     ) async throws -> ClipboardSyncControl {
         let generation = cancellationGeneration
         try validateControl(control, account: account)
         let fence = try controlRecord(control, account: account)
-        let saved = try await saveAtomically([fence] + content, database: database)
+        let saved = try await saveAtomically(
+            [fence] + content, database: database, allowLimitSplit: allowLimitSplit
+        )
         try checkCancellation(generation)
         guard let authoritative = saved[fence.recordID] else {
             throw ClipboardSyncServiceError.corruptData
         }
         return try decodeControl(authoritative, account: account)
+    }
+
+    private func commitBatchAdaptive(
+        _ content: [CKRecord],
+        control: ClipboardSyncControl,
+        account: ClipboardSyncAccount,
+        database: Database,
+        generation: Int
+    ) async throws -> ClipboardSyncControl {
+        guard !content.isEmpty else { return control }
+        try checkCancellation(generation)
+        do {
+            return try await commitBatch(
+                content,
+                control: control,
+                account: account,
+                database: database,
+                allowLimitSplit: content.count > 1
+            )
+        } catch AdaptiveBatchSignal.limitExceeded {
+            try checkCancellation(generation)
+            guard content.count > 1 else {
+                throw ClipboardSyncServiceError.providerRejected
+            }
+            let mid = content.count / 2
+            let nextControl = try await commitBatchAdaptive(
+                Array(content[..<mid]),
+                control: control,
+                account: account,
+                database: database,
+                generation: generation
+            )
+            return try await commitBatchAdaptive(
+                Array(content[mid...]),
+                control: nextControl,
+                account: account,
+                database: database,
+                generation: generation
+            )
+        }
+    }
+
+    private func deleteBatchAdaptive(
+        _ ids: [CKRecord.ID],
+        control: ClipboardSyncControl,
+        account: ClipboardSyncAccount,
+        database: Database,
+        generation: Int,
+        requireActivePhase: Bool
+    ) async throws -> ClipboardSyncControl {
+        guard !ids.isEmpty else { return control }
+        try checkCancellation(generation)
+        if requireActivePhase {
+            try validateControl(control, account: account)
+        }
+        do {
+            let fence = try controlRecord(control, account: account)
+            let saved = try await saveAtomically(
+                [fence],
+                deleting: ids,
+                database: database,
+                allowLimitSplit: ids.count > 1
+            )
+            try checkCancellation(generation)
+            guard let authoritative = saved[fence.recordID] else {
+                throw ClipboardSyncServiceError.corruptData
+            }
+            return try decodeControl(authoritative, account: account)
+        } catch AdaptiveBatchSignal.limitExceeded {
+            try checkCancellation(generation)
+            guard ids.count > 1 else {
+                throw ClipboardSyncServiceError.providerRejected
+            }
+            let mid = ids.count / 2
+            let nextControl = try await deleteBatchAdaptive(
+                Array(ids[..<mid]),
+                control: control,
+                account: account,
+                database: database,
+                generation: generation,
+                requireActivePhase: requireActivePhase
+            )
+            return try await deleteBatchAdaptive(
+                Array(ids[mid...]),
+                control: nextControl,
+                account: account,
+                database: database,
+                generation: generation,
+                requireActivePhase: requireActivePhase
+            )
+        }
+    }
+
+    private func fetchRecordsAdaptive(
+        _ ids: [CKRecord.ID],
+        desiredKeys: [String],
+        database: Database,
+        generation: Int
+    ) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
+        try await fetchRecordsAdaptive(
+            ids,
+            desiredKeys: desiredKeys,
+            fetch: { requested, keys in
+                try await self.fetchRecords(requested, desiredKeys: keys, database: database)
+            },
+            generation: generation
+        )
+    }
+
+    private func fetchRecordsAdaptive(
+        _ ids: [CKRecord.ID],
+        desiredKeys: [String],
+        fetch: RecordFetch,
+        generation: Int
+    ) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
+        guard !ids.isEmpty else { return [:] }
+        try checkCancellation(generation)
+        do {
+            let fetched = try await fetch(ids, desiredKeys)
+            try checkCancellation(generation)
+            if ids.count > 1 {
+                let itemErrors = fetched.values.compactMap { result -> Error? in
+                    if case .failure(let error) = result { return error }
+                    return nil
+                }
+                if itemErrors.contains(where: Self.isSplittableLimitExceeded),
+                   !itemErrors.contains(where: Self.hasOtherPermanentFailure) {
+                    let mid = ids.count / 2
+                    let left = try await fetchRecordsAdaptive(
+                        Array(ids[..<mid]),
+                        desiredKeys: desiredKeys,
+                        fetch: fetch,
+                        generation: generation
+                    )
+                    let right = try await fetchRecordsAdaptive(
+                        Array(ids[mid...]),
+                        desiredKeys: desiredKeys,
+                        fetch: fetch,
+                        generation: generation
+                    )
+                    return left.merging(right) { _, newer in newer }
+                }
+            }
+            return fetched
+        } catch {
+            try checkCancellation(generation)
+            guard ids.count > 1, Self.isSplittableLimitExceeded(error) else {
+                throw error
+            }
+            let mid = ids.count / 2
+            let left = try await fetchRecordsAdaptive(
+                Array(ids[..<mid]),
+                desiredKeys: desiredKeys,
+                fetch: fetch,
+                generation: generation
+            )
+            let right = try await fetchRecordsAdaptive(
+                Array(ids[mid...]),
+                desiredKeys: desiredKeys,
+                fetch: fetch,
+                generation: generation
+            )
+            return left.merging(right) { _, newer in newer }
+        }
+    }
+
+    private nonisolated static func estimatedChunkBytes(for record: ClipboardSyncRemoteRecord) -> Int64 {
+        let count = Int64(max(1, record.chunkCount))
+        return max(Int64(1), (record.encryptedByteCount + count - 1) / count)
+    }
+
+    private nonisolated static func indexBatches(
+        _ indices: [Int],
+        estimatedBytesPerItem: Int64,
+        maxRecords: Int,
+        maxBytes: Int64
+    ) -> [[Int]] {
+        guard !indices.isEmpty else { return [] }
+        var batches: [[Int]] = []
+        var current: [Int] = []
+        var currentBytes: Int64 = 0
+        for index in indices {
+            if !current.isEmpty && (
+                current.count >= maxRecords ||
+                currentBytes + estimatedBytesPerItem > maxBytes
+            ) {
+                batches.append(current)
+                current = []
+                currentBytes = 0
+            }
+            current.append(index)
+            currentBytes += estimatedBytesPerItem
+        }
+        if !current.isEmpty {
+            batches.append(current)
+        }
+        return batches
+    }
+
+    private nonisolated static func chunkBatches(
+        for chunks: [Data],
+        maxRecords: Int,
+        maxBytes: Int64
+    ) -> [Range<Int>] {
+        guard !chunks.isEmpty else { return [] }
+        var batches: [Range<Int>] = []
+        var start = 0
+        var count = 0
+        var bytes: Int64 = 0
+        for index in chunks.indices {
+            let chunkSize = Int64(chunks[index].count)
+            if count > 0 && (count >= maxRecords || bytes + chunkSize > maxBytes) {
+                batches.append(start..<index)
+                start = index
+                count = 0
+                bytes = 0
+            }
+            count += 1
+            bytes += chunkSize
+        }
+        if count > 0 {
+            batches.append(start..<chunks.count)
+        }
+        return batches
+    }
+
+    private nonisolated static func configureActiveOperation(_ operation: CKDatabaseOperation) {
+        let configuration = operation.configuration ?? CKOperation.Configuration()
+        configuration.qualityOfService = .userInitiated
+        operation.configuration = configuration
+    }
+
+    private nonisolated static func shouldInvalidateAccountCache(for error: Error) -> Bool {
+        if let service = error as? ClipboardSyncServiceError {
+            switch service {
+            case .accountUnavailable, .accountChanged, .accessDenied, .capabilityUnavailable:
+                return true
+            default:
+                return false
+            }
+        }
+        guard let cloud = error as? CKError else { return false }
+        let codes: [CKError.Code] = [
+            .notAuthenticated, .accountTemporarilyUnavailable, .permissionFailure,
+            .missingEntitlement, .badContainer, .badDatabase, .managedAccountRestricted,
+        ]
+        return codes.contains(where: { hasCode(cloud, $0) })
+    }
+
+    private nonisolated static func isSplittableLimitExceeded(_ error: Error) -> Bool {
+        if error is AdaptiveBatchSignal { return true }
+        guard hasCode(error, .limitExceeded) else { return false }
+        return !hasOtherPermanentFailure(error)
+    }
+
+    private nonisolated static func isSplittableLimitExceeded(
+        saveErrors: [Error], deleteErrors: [Error], operationError: Error?
+    ) -> Bool {
+        let allErrors = saveErrors + deleteErrors + (operationError.map { [$0] } ?? [])
+        guard allErrors.contains(where: { hasCode($0, .limitExceeded) }) else { return false }
+        return !allErrors.contains(where: hasOtherPermanentFailure)
+    }
+
+    private nonisolated static func hasOtherPermanentFailure(_ error: Error) -> Bool {
+        if let service = error as? ClipboardSyncServiceError {
+            switch service {
+            case .accountChanged, .corruptData, .providerRejected, .unsupportedVersion:
+                return true
+            default:
+                return false
+            }
+        }
+        guard let cloud = error as? CKError else {
+            if let url = error as? URLError {
+                switch url.code {
+                case .cancelled, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+                     .networkConnectionLost, .notConnectedToInternet, .resourceUnavailable,
+                     .internationalRoamingOff, .callIsActive, .dataNotAllowed:
+                    return false
+                default:
+                    return true
+                }
+            }
+            return true
+        }
+        if hasCode(error, .incompatibleVersion) { return true }
+        if [.internalError, .serverRejectedRequest, .invalidArguments,
+            .constraintViolation, .managedAccountRestricted].contains(where: { hasCode(error, $0) }) {
+            return true
+        }
+        return cloud.partialErrorsByItemID?.values.contains(where: hasOtherPermanentFailure) ?? false
     }
 
     private nonisolated static func blocksCompletedCommitRecovery(_ error: Error) -> Bool {
@@ -986,10 +2159,121 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         }
     }
 
+    private nonisolated static func absorbDownloadBatch(
+        _ batchIDs: [CKRecord.ID],
+        fetched: [CKRecord.ID: Result<CKRecord, Error>],
+        targetsByChunkID: [CKRecord.ID: [(record: ClipboardSyncRemoteRecord, index: Int)]],
+        output: inout [String: Result<[Data], Error>],
+        chunksByRecordID: inout [String: [Int: Data]]
+    ) throws {
+        for id in batchIDs {
+            guard let targets = targetsByChunkID[id] else { continue }
+            guard let result = fetched[id] else {
+                for target in targets where output[target.record.recordID] == nil {
+                    output[target.record.recordID] = .failure(ClipboardSyncServiceError.corruptData)
+                    chunksByRecordID.removeValue(forKey: target.record.recordID)
+                }
+                continue
+            }
+            let chunk: CKRecord
+            do {
+                chunk = try Self.requiredChunk(result)
+            } catch ClipboardSyncServiceError.recordUnavailable {
+                for target in targets where output[target.record.recordID] == nil {
+                    output[target.record.recordID] = .failure(ClipboardSyncServiceError.recordUnavailable)
+                    chunksByRecordID.removeValue(forKey: target.record.recordID)
+                }
+                continue
+            } catch ClipboardSyncServiceError.corruptData {
+                for target in targets where output[target.record.recordID] == nil {
+                    output[target.record.recordID] = .failure(ClipboardSyncServiceError.corruptData)
+                    chunksByRecordID.removeValue(forKey: target.record.recordID)
+                }
+                continue
+            }
+            guard let asset = chunk["asset"] as? CKAsset, let url = asset.fileURL else {
+                for target in targets where output[target.record.recordID] == nil {
+                    output[target.record.recordID] = .failure(ClipboardSyncServiceError.corruptData)
+                    chunksByRecordID.removeValue(forKey: target.record.recordID)
+                }
+                continue
+            }
+            let data: Data
+            do { data = try Data(contentsOf: url) }
+            catch { throw ClipboardSyncServiceError.localStorage }
+            let computedDigest = Data(SHA256.hash(data: data))
+            let digestMatches = (chunk["chunkDigest"] as? Data) == computedDigest
+            for target in targets where output[target.record.recordID] == nil {
+                guard digestMatches else {
+                    output[target.record.recordID] = .failure(ClipboardSyncServiceError.corruptData)
+                    chunksByRecordID.removeValue(forKey: target.record.recordID)
+                    continue
+                }
+                do {
+                    try Self.validateChunk(chunk, remote: target.record, index: target.index)
+                    chunksByRecordID[target.record.recordID, default: [:]][target.index] = data
+                } catch {
+                    output[target.record.recordID] = .failure(ClipboardSyncServiceError.corruptData)
+                    chunksByRecordID.removeValue(forKey: target.record.recordID)
+                }
+            }
+        }
+    }
+
+    private func flushStagedFileBatch(
+        _ staged: [StagedFileChunk],
+        upload: ClipboardSyncFileUpload,
+        control: ClipboardSyncControl,
+        account: ClipboardSyncAccount,
+        database: Database,
+        generation: Int
+    ) async throws -> ClipboardSyncControl {
+        guard !staged.isEmpty else { return control }
+        try checkCancellation(generation)
+        let ids = staged.map(\.id)
+        let existing = try await fetchRecordsAdaptive(
+            ids,
+            desiredKeys: Self.chunkMetadataKeys,
+            database: database,
+            generation: generation
+        )
+        try checkCancellation(generation)
+        var pending: [CKRecord] = []
+        for item in staged {
+            guard let previous = existing[item.id] else { throw ClipboardSyncServiceError.corruptData }
+            switch previous {
+            case .success(let record):
+                try Self.validateChunk(record, remote: upload.record, index: item.index)
+                guard record["chunkDigest"] as? Data == item.digest else {
+                    throw ClipboardSyncServiceError.corruptData
+                }
+            case .failure(let error):
+                guard Self.hasCode(error, .unknownItem) else { throw error }
+                let record = CKRecord(recordType: Self.chunkType, recordID: item.id)
+                record["operationID"] = upload.record.operationID.uuidString as NSString
+                record["epoch"] = upload.record.epoch.uuidString as NSString
+                record["keyID"] = upload.record.keyID.uuidString as NSString
+                record["chunkIndex"] = item.index as NSNumber
+                record["chunkDigest"] = item.digest as NSData
+                record["asset"] = CKAsset(fileURL: item.url)
+                pending.append(record)
+            }
+        }
+        guard !pending.isEmpty else { return control }
+        return try await commitBatchAdaptive(
+            pending,
+            control: control,
+            account: account,
+            database: database,
+            generation: generation
+        )
+    }
+
     private func fetchRecords(
         _ ids: [CKRecord.ID], desiredKeys: [String], database: Database
     ) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
         let operation = CKFetchRecordsOperation(recordIDs: ids)
+        Self.configureActiveOperation(operation)
         operation.desiredKeys = desiredKeys
         let results = OSAllocatedUnfairLock(initialState: [CKRecord.ID: Result<CKRecord, Error>]())
         operation.perRecordResultBlock = { id, result in results.withLock { $0[id] = result } }
@@ -1007,11 +2291,24 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
                 } catch { continuation.resume(throwing: error) }
             }
         }
-        return try Self.normalizedRecords(fetched, requested: ids, account: database.account)
+        let normalized = try Self.normalizedRecords(fetched, requested: ids, account: database.account)
+        for result in normalized.values {
+            if case .failure(let error) = result, Self.shouldInvalidateAccountCache(for: error) {
+                invalidateAccountCache()
+                break
+            }
+        }
+        return normalized
     }
 
-    private func saveAtomically(_ records: [CKRecord], deleting ids: [CKRecord.ID] = [], database: Database) async throws -> [CKRecord.ID: CKRecord] {
+    private func saveAtomically(
+        _ records: [CKRecord],
+        deleting ids: [CKRecord.ID] = [],
+        database: Database,
+        allowLimitSplit: Bool = false
+    ) async throws -> [CKRecord.ID: CKRecord] {
         let operation = CKModifyRecordsOperation(recordsToSave: records, recordIDsToDelete: ids)
+        Self.configureActiveOperation(operation)
         operation.savePolicy = .ifServerRecordUnchanged
         operation.isAtomic = true
         let results = OSAllocatedUnfairLock(initialState: [CKRecord.ID: Result<CKRecord, Error>]())
@@ -1021,14 +2318,10 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         return try await run(operation, database: database) { continuation in
             operation.modifyRecordsResultBlock = { outcome in
                 do {
-                    // Validate every callback identity even when the provider
-                    // reports a partial failure before all items have replied.
                     let collected = try Self.normalizedRecords(results.withLock { $0 }, requested: records.map(\.recordID),
                         account: database.account, allowIncomplete: true)
                     let deleted = try Self.normalizedResults(deletions.withLock { $0 }, requested: ids,
                         account: database.account, allowIncomplete: true)
-                    // Prefer the actual CAS/account error over sibling
-                    // batchRequestFailed errors in an atomic operation.
                     let deleteErrors = deleted.values.compactMap { result -> Error? in
                         if case .failure(let error) = result { return error }; return nil
                     }
@@ -1038,6 +2331,14 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
                     }
                     let operationError: Error?
                     if case .failure(let error) = outcome { operationError = error } else { operationError = nil }
+                    if allowLimitSplit,
+                       Self.isSplittableLimitExceeded(
+                           saveErrors: saveErrors,
+                           deleteErrors: deleteErrors,
+                           operationError: operationError
+                       ) {
+                        throw AdaptiveBatchSignal.limitExceeded
+                    }
                     if let error = Self.atomicModificationFailure(saveErrors: saveErrors, deleteErrors: deleteErrors,
                         operationError: operationError) { throw error }
                     try outcome.get()
@@ -1110,10 +2411,11 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         let configuration = CKFetchRecordZoneChangesOperation.ZoneConfiguration()
         configuration.previousServerChangeToken = token
         configuration.desiredKeys = Self.metadataKeys
-        configuration.resultsLimit = Self.batchSize
+        configuration.resultsLimit = Self.changeResultsLimit
         let operation = CKFetchRecordZoneChangesOperation(
             recordZoneIDs: [id], configurationsByRecordZoneID: [id: configuration]
         )
+        Self.configureActiveOperation(operation)
         operation.fetchAllChanges = false
         let state = OSAllocatedUnfairLock(initialState: ChangeAccumulator())
         operation.recordWasChangedBlock = { id, result in
@@ -1190,16 +2492,23 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
         let id = UUID()
         operations[id] = operation
         defer { operations.removeValue(forKey: id) }
-        let value: Value = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                configure(continuation)
-                database.add(operation)
+        do {
+            let value: Value = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    configure(continuation)
+                    database.add(operation)
+                }
+            } onCancel: {
+                operation.cancel()
             }
-        } onCancel: {
-            operation.cancel()
+            try checkCancellation(generation)
+            return value
+        } catch {
+            if Self.shouldInvalidateAccountCache(for: error) {
+                invalidateAccountCache()
+            }
+            throw error
         }
-        try checkCancellation(generation)
-        return value
     }
 
     nonisolated static func atomicModificationFailure(saveErrors: [Error], deleteErrors: [Error], operationError: Error? = nil) -> Error? {
@@ -1265,6 +2574,7 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
     }
 
     private nonisolated static func failure(_ error: Error) -> Error {
+        if error is AdaptiveBatchSignal { return ClipboardSyncServiceError.providerRejected }
         if error is CancellationError || error is ClipboardSyncServiceError { return error }
         if ClipboardSyncFileErrors.isAccessDenied(error) { return ClipboardSyncServiceError.localFileAccessDenied }
         if case .fileOperationFailed = error as? ClipboardHistoryStorageError { return ClipboardSyncServiceError.localStorage }

@@ -96,7 +96,9 @@ enum ClipboardSyncServiceError: Error, Equatable, Sendable {
 }
 
 protocol ClipboardSyncTransport: Sendable {
+    var supportsBatchedCommits: Bool { get }
     func account() async throws -> ClipboardSyncAccount
+    func cachedAccount() async throws -> ClipboardSyncAccount
     func control(for account: ClipboardSyncAccount) async throws -> ClipboardSyncControl?
     /// Creates only when absent. On a competing initializer, returns the
     /// authoritative winner; never replaces an existing key identity.
@@ -110,11 +112,19 @@ protocol ClipboardSyncTransport: Sendable {
     func download(
         _ record: ClipboardSyncRemoteRecord, for account: ClipboardSyncAccount
     ) async throws -> [Data]
+    func downloadMany(
+        _ records: [ClipboardSyncRemoteRecord], for account: ClipboardSyncAccount
+    ) async throws -> [String: Result<[Data], Error>]
     /// Commits immutable content and advances control in the same atomic custom
     /// zone CAS. Replay of the same operation/digest is success; another epoch
     /// or a stale control never permits an unconditional overwrite.
     func commit(
         _ upload: ClipboardSyncUpload,
+        for account: ClipboardSyncAccount,
+        control: ClipboardSyncControl
+    ) async throws -> ClipboardSyncControl
+    func commitMany(
+        _ uploads: [ClipboardSyncUpload],
         for account: ClipboardSyncAccount,
         control: ClipboardSyncControl
     ) async throws -> ClipboardSyncControl
@@ -126,6 +136,9 @@ protocol ClipboardSyncTransport: Sendable {
     func downloadFileSegment(
         _ record: ClipboardSyncRemoteRecord, index: Int, for account: ClipboardSyncAccount
     ) async throws -> Data
+    func downloadFileSegments(
+        _ record: ClipboardSyncRemoteRecord, indices: [Int], for account: ClipboardSyncAccount
+    ) async throws -> [Int: Data]
     /// Removes a retired content operation and its chunks, with active control
     /// CAS on every bounded batch. Only authenticated domain receipts qualify.
     func purge(_ record: ClipboardSyncRemoteRecord, for account: ClipboardSyncAccount,
@@ -141,6 +154,52 @@ protocol ClipboardSyncTransport: Sendable {
 }
 
 extension ClipboardSyncTransport {
+    var supportsBatchedCommits: Bool { false }
+
+    func cachedAccount() async throws -> ClipboardSyncAccount {
+        try await account()
+    }
+
+    func commitMany(
+        _ uploads: [ClipboardSyncUpload],
+        for account: ClipboardSyncAccount,
+        control: ClipboardSyncControl
+    ) async throws -> ClipboardSyncControl {
+        var current = control
+        for upload in uploads {
+            current = try await commit(upload, for: account, control: current)
+        }
+        return current
+    }
+
+    func downloadMany(
+        _ records: [ClipboardSyncRemoteRecord], for account: ClipboardSyncAccount
+    ) async throws -> [String: Result<[Data], Error>] {
+        var results: [String: Result<[Data], Error>] = [:]
+        results.reserveCapacity(records.count)
+        for record in records {
+            do {
+                results[record.recordID] = .success(try await download(record, for: account))
+            } catch ClipboardSyncServiceError.recordUnavailable {
+                results[record.recordID] = .failure(ClipboardSyncServiceError.recordUnavailable)
+            } catch ClipboardSyncServiceError.corruptData {
+                results[record.recordID] = .failure(ClipboardSyncServiceError.corruptData)
+            }
+        }
+        return results
+    }
+
+    func downloadFileSegments(
+        _ record: ClipboardSyncRemoteRecord, indices: [Int], for account: ClipboardSyncAccount
+    ) async throws -> [Int: Data] {
+        var results: [Int: Data] = [:]
+        results.reserveCapacity(indices.count)
+        for index in indices {
+            results[index] = try await downloadFileSegment(record, index: index, for: account)
+        }
+        return results
+    }
+
     func purge(_ record: ClipboardSyncRemoteRecord, for account: ClipboardSyncAccount,
                control: ClipboardSyncControl) async throws -> ClipboardSyncControl {
         throw ClipboardSyncServiceError.capabilityUnavailable
