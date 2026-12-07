@@ -100,9 +100,17 @@ struct ClipboardSyncSettingsView: View {
                 if isTransferring {
                     ProgressView().controlSize(.small)
                 }
-                LocalizedText(statusKey)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    LocalizedText(statusKey)
+                        .foregroundStyle(.secondary)
+                    if let transferProgressText {
+                        Text(transferProgressText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if model.offersRetry {
                     Button {
                         Task { await model.retry() }
@@ -198,7 +206,8 @@ struct ClipboardSyncSettingsView: View {
                 recoveryKeyImportControls
             }
 
-            if model.status.uploadedEntryCount > 0
+            if transferProgressText == nil,
+               model.status.uploadedEntryCount > 0
                 || model.status.receivedEntryCount > 0
             {
                 Text(L(
@@ -208,6 +217,7 @@ struct ClipboardSyncSettingsView: View {
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .monospacedDigit()
             }
 
             if let date = model.status.lastCompletedAt {
@@ -284,7 +294,7 @@ struct ClipboardSyncSettingsView: View {
                 named: .clipboardHistorySyncDidChange
             )
             for await _ in changes {
-                await model.refresh()
+                await model.handleSyncNotification()
             }
         }
         .task {
@@ -292,7 +302,7 @@ struct ClipboardSyncSettingsView: View {
                 named: .clipboardHistoryV2DidMutate
             )
             for await _ in mutations {
-                await model.refresh()
+                await model.handleHistoryMutationNotification()
             }
         }
         .alert(L(.settingsClipboardSyncMergeTitle), isPresented: Binding(
@@ -359,6 +369,7 @@ struct ClipboardSyncSettingsView: View {
             recoveryKeyImportSheet
         }
         .onDisappear {
+            model.cancelPendingRefresh()
             model.dismissExportedRecoveryKey()
             model.cancelRecoveryKeyImport()
         }
@@ -542,6 +553,24 @@ struct ClipboardSyncSettingsView: View {
 
     private var canSubmitRecoveryKeyImport: Bool {
         !model.recoveryKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var transferProgressText: String? {
+        guard model.status.isEnabled else { return nil }
+        let uploaded = model.status.uploadedEntryCount
+        let received = model.status.receivedEntryCount
+        let pending = model.status.pendingUploadCount
+        guard model.status.phase == .transferring || pending > 0 else {
+            return nil
+        }
+        if pending > 0 {
+            if uploaded > 0 || received > 0 {
+                return L(.settingsClipboardSyncProgressWithPending, uploaded, received, pending)
+            }
+            return L(.settingsClipboardSyncPendingUploads, pending)
+        }
+        guard uploaded > 0 || received > 0 else { return nil }
+        return L(.settingsClipboardSyncCounts, uploaded, received)
     }
 
     private var isTransferring: Bool {

@@ -13,6 +13,10 @@ system clipboard; copy or paste an entry when you want to use it.
 3. Enable Clipboard Sync separately on each other Mac. The selected Sync Tags are
    shared across participating Macs; signing into the account alone does not join one.
 
+Large backfills and updates transfer in batches. While syncing, Clipboard Sync settings
+displays live uploaded, received, and remaining upload counts alongside the status
+indicator.
+
 Tags keep their identities when renamed. Two independently created tags with the
 same name remain separate. Select the intended tag or use the explicit merge
 confirmation; a matching name does not enroll another Mac's local history. Tags

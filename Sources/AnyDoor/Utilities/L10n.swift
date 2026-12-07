@@ -480,6 +480,8 @@ enum L10n {
         case settingsClipboardSyncPreservedDismiss = "settings.clipboard.sync.preserved.dismiss"
         case settingsClipboardClearShared = "settings.clipboard.clear.shared"
         case settingsClipboardSyncCounts = "settings.clipboard.sync.counts"
+        case settingsClipboardSyncPendingUploads = "settings.clipboard.sync.pendingUploads"
+        case settingsClipboardSyncProgressWithPending = "settings.clipboard.sync.progressWithPending"
         case settingsClipboardSyncLastCompleted = "settings.clipboard.sync.lastCompleted"
         case settingsClipboardSyncOperationFailed = "settings.clipboard.sync.operationFailed"
         case settingsClipboardSyncDisabled = "settings.clipboard.sync.status.disabled"

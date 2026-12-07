@@ -18,6 +18,9 @@ final class ClipboardSyncSettingsModel {
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var actionGeneration = 0
     @ObservationIgnored private var recoveryKeyExportGeneration = 0
+    @ObservationIgnored private var throttledRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var lastTransferringRefreshAt: ContinuousClock.Instant?
+    private static let transferringRefreshInterval: Duration = .milliseconds(180)
 
     private(set) var resetConfirmation: ClipboardHistoryCloudResetConfirmation?
     private(set) var missingCollectionConfirmation: ClipboardHistoryMissingCloudCollectionRecoveryConfirmation?
@@ -81,6 +84,7 @@ final class ClipboardSyncSettingsModel {
     func setEnabled(_ enabled: Bool) async {
         guard !enabled || !isPerformingAction else { return }
         if !enabled {
+            cancelPendingRefresh()
             resetConfirmation = nil
             mergePreview = nil
             missingCollectionConfirmation = nil
@@ -371,10 +375,83 @@ final class ClipboardSyncSettingsModel {
         await performAction { try await module.clearCloudDataAndStopSync(confirmation) }
     }
 
+    func cancelPendingRefresh() {
+        throttledRefreshTask?.cancel()
+        throttledRefreshTask = nil
+    }
+
+    func handleSyncNotification() async {
+        guard status.phase == .transferring else {
+            await refresh()
+            return
+        }
+        let generationBeforeCheck = refreshGeneration
+        let currentStatus = await module.syncStatus()
+        guard !Task.isCancelled else { return }
+        if refreshGeneration != generationBeforeCheck {
+            if status.phase != .transferring || currentStatus.phase != .transferring {
+                await refresh()
+            } else if let lastRefresh = lastTransferringRefreshAt {
+                let elapsed = lastRefresh.duration(to: .now)
+                if elapsed < Self.transferringRefreshInterval {
+                    scheduleThrottledRefresh(after: Self.transferringRefreshInterval - elapsed)
+                } else {
+                    await refresh()
+                }
+            } else {
+                await refresh()
+            }
+            return
+        }
+        let phaseChanged = currentStatus.phase != status.phase
+            || currentStatus.isEnabled != status.isEnabled
+            || currentStatus.cloudReset != status.cloudReset
+        if phaseChanged {
+            await refresh(clearingOperationFailure: false, prefetchedStatus: currentStatus)
+            return
+        }
+        if let lastRefresh = lastTransferringRefreshAt {
+            let elapsed = lastRefresh.duration(to: .now)
+            if elapsed < Self.transferringRefreshInterval {
+                scheduleThrottledRefresh(after: Self.transferringRefreshInterval - elapsed)
+                return
+            }
+        }
+        await refresh(clearingOperationFailure: false, prefetchedStatus: currentStatus)
+    }
+
+    func handleHistoryMutationNotification() async {
+        if status.phase == .transferring, let lastRefresh = lastTransferringRefreshAt {
+            let elapsed = lastRefresh.duration(to: .now)
+            if elapsed < Self.transferringRefreshInterval {
+                scheduleThrottledRefresh(after: Self.transferringRefreshInterval - elapsed)
+                return
+            }
+        }
+        await refresh()
+    }
+
     func refresh(clearingOperationFailure: Bool = false) async {
+        await refresh(clearingOperationFailure: clearingOperationFailure, prefetchedStatus: nil)
+    }
+
+    private func refresh(
+        clearingOperationFailure: Bool,
+        prefetchedStatus: ClipboardHistorySyncStatus?
+    ) async {
+        cancelPendingRefresh()
         refreshGeneration += 1
         let generation = refreshGeneration
-        let currentStatus = await module.syncStatus()
+        let currentStatus: ClipboardHistorySyncStatus
+        if let prefetchedStatus {
+            currentStatus = prefetchedStatus
+        } else {
+            currentStatus = await module.syncStatus()
+        }
+        guard generation == refreshGeneration, !Task.isCancelled else {
+            return
+        }
+        lastTransferringRefreshAt = currentStatus.phase == .transferring ? .now : nil
         do {
             let currentTags = try await module.syncTags()
             let currentPreservedEdits = try await module.preservedSyncEdits()
@@ -382,17 +459,19 @@ final class ClipboardSyncSettingsModel {
             guard generation == refreshGeneration, !Task.isCancelled else {
                 return
             }
-            status = currentStatus
+            if status != currentStatus {
+                status = currentStatus
+            }
             if status.isEnabled {
-                didRecoverMissingCollection = false
-                didRecoverReplacedCollection = false
+                if didRecoverMissingCollection { didRecoverMissingCollection = false }
+                if didRecoverReplacedCollection { didRecoverReplacedCollection = false }
             } else {
-                didRotateStoppedCollectionKey = false
+                if didRotateStoppedCollectionKey { didRotateStoppedCollectionKey = false }
             }
             if !status.canExportSyncRecoveryKey {
-                exportedRecoveryKey = nil
-                didCopyExportedRecoveryKey = false
-                if !isPerformingAction {
+                if exportedRecoveryKey != nil { exportedRecoveryKey = nil }
+                if didCopyExportedRecoveryKey { didCopyExportedRecoveryKey = false }
+                if !isPerformingAction, recoveryKeyExportErrorKey != nil {
                     recoveryKeyExportErrorKey = nil
                 }
             }
@@ -401,20 +480,46 @@ final class ClipboardSyncSettingsModel {
                 cancelRecoveryKeyImport()
             }
             if !status.canRotateStoppedCloudCollectionKey && !isPerformingAction && !isTransientlySyncing {
-                stoppedCollectionKeyRotationConfirmation = nil
+                if stoppedCollectionKeyRotationConfirmation != nil {
+                    stoppedCollectionKeyRotationConfirmation = nil
+                }
             }
-            tags = currentTags
-            preservedEdits = currentPreservedEdits
-            workingOutputRecoveries = currentWorkingOutputRecoveries
-            if clearingOperationFailure {
+            if tags != currentTags {
+                tags = currentTags
+            }
+            if preservedEdits != currentPreservedEdits {
+                preservedEdits = currentPreservedEdits
+            }
+            if workingOutputRecoveries != currentWorkingOutputRecoveries {
+                workingOutputRecoveries = currentWorkingOutputRecoveries
+            }
+            if clearingOperationFailure, operationFailed {
                 operationFailed = false
             }
         } catch {
             guard generation == refreshGeneration, !Task.isCancelled else {
                 return
             }
-            status = currentStatus
-            operationFailed = true
+            if status != currentStatus {
+                status = currentStatus
+            }
+            if !operationFailed {
+                operationFailed = true
+            }
+        }
+    }
+
+    private func scheduleThrottledRefresh(after delay: Duration) {
+        guard throttledRefreshTask == nil else { return }
+        throttledRefreshTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.throttledRefreshTask = nil
+            await self.refresh()
         }
     }
 

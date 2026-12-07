@@ -16505,6 +16505,40 @@
         }
       }
     },
+    "settings.clipboard.sync.pendingUploads": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld remaining to upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余 %lld 条待上传"
+          }
+        }
+      }
+    },
+    "settings.clipboard.sync.progressWithPending": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploaded %lld · Received %lld · %lld remaining"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已上传 %lld 条 · 已接收 %lld 条 · 剩余 %lld 条待上传"
+          }
+        }
+      }
+    },
     "settings.clipboard.sync.lastCompleted": {
       "extractionState": "manual",
       "localizations": {
