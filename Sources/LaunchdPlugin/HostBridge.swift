@@ -10,6 +10,7 @@ enum L10n {
 
         case commandPaletteSectionLaunchd = "commandPalette.section.launchd"
         case commandPaletteActionInspect = "commandPalette.launchd.action.inspect"
+        case commandPaletteEntrySubtitle = "commandPalette.launchd.entry.subtitle"
 
         case breadcrumbRoot = "launchd.breadcrumb.root"
         case pageTitle = "launchd.page.title"

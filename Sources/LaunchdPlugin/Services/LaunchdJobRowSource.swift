@@ -7,6 +7,7 @@ final class LaunchdJobRowSource: PluginRowSource {
 
     let id = LaunchdJobRowSource.sourceID
     let sectionTitleKey = L10n.Key.commandPaletteSectionLaunchd.rawValue
+    let matchesSectionTitleAtRoot = false
 
     private let host: PluginHostContext
     private let store: LaunchdStore

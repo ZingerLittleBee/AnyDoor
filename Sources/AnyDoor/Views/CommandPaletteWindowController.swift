@@ -725,8 +725,11 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         var sections: [CommandPaletteSection] = []
 
         let commands = store.topLevelEntries.filter { entry in
-            guard entry.isVisible else { return false }
             guard case .builtin(let item) = entry.source else { return false }
+            if CommandPaletteExtensions.shared.isPageParent(item) {
+                return true
+            }
+            guard entry.isVisible else { return false }
             switch item.kind {
             case .toggle, .action:
                 return true

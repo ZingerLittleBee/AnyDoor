@@ -182,6 +182,8 @@ public protocol PluginRowSource: AnyObject {
     /// catalog; the host resolves the key against the active language).
     var sectionTitleKey: String { get }
 
+    var matchesSectionTitleAtRoot: Bool { get }
+
     /// One refresh at palette open (e.g. re-fetch the backing rows).
     /// `rows()` runs on every query pass and must stay cheap, so any real
     /// fetch belongs here.
@@ -227,6 +229,7 @@ public protocol PluginRowSource: AnyObject {
 }
 
 extension PluginRowSource {
+    public var matchesSectionTitleAtRoot: Bool { true }
     public func reload() {}
     public var loadState: PluginRowLoadState { .ready }
     public func performRow(id: String, argument: String) async {

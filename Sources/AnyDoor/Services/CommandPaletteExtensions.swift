@@ -23,9 +23,14 @@ struct CommandPaletteOptionParent {
 }
 
 struct CommandPalettePageParent {
+    let subtitle: @MainActor () -> String?
     let buildPage: @MainActor (_ route: String?) -> PluginPalettePage?
 
-    init(buildPage: @escaping @MainActor (_ route: String?) -> PluginPalettePage?) {
+    init(
+        subtitle: @escaping @MainActor () -> String? = { nil },
+        buildPage: @escaping @MainActor (_ route: String?) -> PluginPalettePage?
+    ) {
+        self.subtitle = subtitle
         self.buildPage = buildPage
     }
 }
@@ -48,7 +53,20 @@ final class CommandPaletteExtensions {
     struct RowSourceRegistration {
         let key: PluginRowSourceKey
         let sectionTitleKey: String
+        let matchesSectionTitleAtRoot: Bool
         let source: any PluginRowSource
+
+        init(
+            key: PluginRowSourceKey,
+            sectionTitleKey: String,
+            matchesSectionTitleAtRoot: Bool = true,
+            source: any PluginRowSource
+        ) {
+            self.key = key
+            self.sectionTitleKey = sectionTitleKey
+            self.matchesSectionTitleAtRoot = matchesSectionTitleAtRoot
+            self.source = source
+        }
     }
 
     private var optionParents: [BuiltinItem: CommandPaletteOptionParent] = [:]
@@ -84,6 +102,10 @@ final class CommandPaletteExtensions {
         pageParents[item]?.buildPage(route)
     }
 
+    func pageSubtitle(for item: BuiltinItem) -> String? {
+        pageParents[item]?.subtitle()
+    }
+
     /// Items that drill into a second level instead of acting directly.
     func isOptionParent(_ item: BuiltinItem) -> Bool {
         optionParents[item] != nil
@@ -112,7 +134,12 @@ final class CommandPaletteExtensions {
         let key = PluginRowSourceKey(pluginID: ownerID, localID: source.id)
         rowSources.removeAll { $0.key == key }
         rowSources.append(
-            RowSourceRegistration(key: key, sectionTitleKey: source.sectionTitleKey, source: source)
+            RowSourceRegistration(
+                key: key,
+                sectionTitleKey: source.sectionTitleKey,
+                matchesSectionTitleAtRoot: source.matchesSectionTitleAtRoot,
+                source: source
+            )
         )
         revision &+= 1
     }
@@ -160,9 +187,12 @@ final class CommandPaletteExtensions {
             ))
         }
         for parent in plugin.palettePageParents {
-            registerPageParent(for: parent, CommandPalettePageParent(buildPage: { route in
-                plugin.palettePage(for: parent, route: route)
-            }))
+            registerPageParent(for: parent, CommandPalettePageParent(
+                subtitle: { plugin.palettePageSubtitle(for: parent) },
+                buildPage: { route in
+                    plugin.palettePage(for: parent, route: route)
+                }
+            ))
         }
         for source in plugin.paletteRowSources {
             registerRowSource(source, ownerID: plugin.id)

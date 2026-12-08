@@ -848,6 +848,7 @@ final class CommandPaletteState {
         return zip(lhs, rhs).allSatisfy { left, right in
             left.key == right.key
                 && left.sectionTitleKey == right.sectionTitleKey
+                && left.matchesSectionTitleAtRoot == right.matchesSectionTitleAtRoot
                 && ObjectIdentifier(left.source) == ObjectIdentifier(right.source)
         }
     }
@@ -1029,6 +1030,7 @@ final class CommandPaletteState {
     private struct PluginRowSnapshot: Equatable {
         let key: PluginRowSourceKey
         let sectionTitleKey: String
+        let matchesSectionTitleAtRoot: Bool
         let loadState: PluginRowLoadState
         let rows: [PluginRowDescriptor]
     }
@@ -1141,6 +1143,7 @@ final class CommandPaletteState {
             return PluginRowSnapshot(
                 key: registration.key,
                 sectionTitleKey: registration.sectionTitleKey,
+                matchesSectionTitleAtRoot: registration.matchesSectionTitleAtRoot,
                 loadState: loadState,
                 rows: rows
             )
@@ -1243,7 +1246,7 @@ final class CommandPaletteState {
         query: String,
         pluginRowSnapshots: [PluginRowSnapshot]
     ) -> [CommandPaletteSection] {
-        let combined = pluginRowSections(matching: query, snapshots: pluginRowSnapshots) + allSections
+        let combined = allSections + pluginRowSections(matching: query, snapshots: pluginRowSnapshots)
         return CommandPaletteQueryMatch.rankedBySection(combined, items: \.entries) {
             rankedRootRank(of: $0, query: query)
         }.map { section, entries in
@@ -1289,7 +1292,10 @@ final class CommandPaletteState {
             case .ready:
                 let sectionTitle = L(raw: snapshot.sectionTitleKey)
                 content = .rows(Self.filterRootPluginRows(
-                    snapshot.rows, query: trimmed, sectionTitle: sectionTitle
+                    snapshot.rows,
+                    query: trimmed,
+                    sectionTitle: sectionTitle,
+                    matchesSectionTitle: snapshot.matchesSectionTitleAtRoot
                 ))
             }
             let entries = Self.pluginContentEntries(sourceKey: snapshot.key, content: content)
@@ -1337,11 +1343,12 @@ final class CommandPaletteState {
     nonisolated static func filterRootPluginRows(
         _ rows: [PluginRowDescriptor],
         query: String,
-        sectionTitle: String
+        sectionTitle: String,
+        matchesSectionTitle: Bool = true
     ) -> [PluginRowDescriptor] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let filtered = if sectionTitle.localizedCaseInsensitiveContains(trimmed) {
+        let filtered = if matchesSectionTitle, sectionTitle.localizedCaseInsensitiveContains(trimmed) {
             rows
         } else {
             rows.filter { pluginRowMatches($0, query: trimmed) }

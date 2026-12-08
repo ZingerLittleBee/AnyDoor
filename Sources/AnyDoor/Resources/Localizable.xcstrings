@@ -16981,6 +16981,23 @@
         }
       }
     },
+    "commandPalette.launchd.entry.subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage launchd agents, daemons & scheduled jobs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理 macOS 代理、守护进程与定时任务"
+          }
+        }
+      }
+    },
     "launchd.breadcrumb.root": {
       "extractionState": "manual",
       "localizations": {

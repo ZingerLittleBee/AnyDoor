@@ -348,6 +348,9 @@ struct CommandPalettePicker: View {
             if state.option(id: id)?.role == .destructive { return L(.commandPaletteActionQuit) }
             return L(.commandPaletteActionSelect)
         case .builtin(let item):
+            if CommandPaletteExtensions.shared.isPageParent(item) {
+                return L(.commandPaletteActionOpen)
+            }
             switch item.kind {
             case .toggle: return L(.commandPaletteActionToggle)
             case .action: return L(.commandPaletteActionRun)
@@ -789,9 +792,14 @@ private struct CommandPaletteRow: View {
                                 .fill(Color.secondary.opacity(0.12))
                         )
                         .foregroundStyle(.secondary)
-                } else if let hotkey = entry.hotkey {
-                    ForEach(Array(hotkey.displayParts(hyperFlags: hyperFlags).enumerated()), id: \.offset) { _, part in
-                        keycap(Text(part).font(.system(size: 12, design: .rounded)), lit: isSelected)
+                } else {
+                    if let panelBadge = builtinPanelBadge {
+                        panelBadgeView(panelBadge)
+                    }
+                    if let hotkey = entry.hotkey {
+                        ForEach(Array(hotkey.displayParts(hyperFlags: hyperFlags).enumerated()), id: \.offset) { _, part in
+                            keycap(Text(part).font(.system(size: 12, design: .rounded)), lit: isSelected)
+                        }
                     }
                 }
                 // Return commits the selected row; the hint marks which one.
@@ -840,7 +848,7 @@ private struct CommandPaletteRow: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(titleStyle)
                 .lineLimit(1)
-            if showsSubtitle, let subtitle = entry.subtitle, !subtitle.isEmpty {
+            if let subtitle = resolvedSubtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -945,6 +953,44 @@ private struct CommandPaletteRow: View {
         guard case .pluginRow(_, let descriptor) = entry.source,
               let badge = descriptor.badge, !badge.isEmpty else { return nil }
         return badge
+    }
+
+    private var builtinPanelBadge: PluginPanelBadge? {
+        guard case .builtin(let item) = entry.source,
+              CommandPaletteExtensions.shared.isPageParent(item) else { return nil }
+        return PluginRegistry.shared.panelRowBadge(for: item)
+    }
+
+    private func panelBadgeView(_ badge: PluginPanelBadge) -> some View {
+        let foreground: Color
+        let fill: Color
+        switch badge.tone {
+        case .critical:
+            foreground = .red
+            fill = Color.red.opacity(0.16)
+        case .warning:
+            foreground = .orange
+            fill = Color.orange.opacity(0.16)
+        case .neutral:
+            foreground = .secondary
+            fill = Color.secondary.opacity(0.14)
+        }
+        return Text(badge.text)
+            .font(.system(size: 10, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule(style: .continuous).fill(fill))
+    }
+
+    private var resolvedSubtitle: String? {
+        if case .builtin(let item) = entry.source,
+           let pageSubtitle = CommandPaletteExtensions.shared.pageSubtitle(for: item) {
+            return pageSubtitle
+        }
+        guard showsSubtitle else { return nil }
+        return entry.subtitle
     }
 
     private func currentAppIcon(for path: String) -> NSImage? {

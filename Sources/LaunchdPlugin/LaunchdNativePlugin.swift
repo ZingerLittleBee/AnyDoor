@@ -70,6 +70,23 @@ public final class LaunchdNativePlugin: NativePlugin {
         )
     }
 
+    public func palettePageSubtitle(for parent: BuiltinItem) -> String? {
+        guard parent == .launchdManager else { return nil }
+        guard store.hasLoadedOnce || !store.jobs.isEmpty else {
+            return L(hostContext, .commandPaletteEntrySubtitle)
+        }
+        let running = store.runningCount
+        let broken = store.brokenCount
+        if broken > 0 {
+            return "\(L(hostContext, .popoverSummaryRunning, running)) · \(L(hostContext, .popoverSummaryBroken, broken))"
+        }
+        let scheduled = store.scheduledCount
+        if scheduled > 0 {
+            return "\(L(hostContext, .popoverSummaryRunning, running)) · \(L(hostContext, .popoverSummaryScheduled, scheduled))"
+        }
+        return L(hostContext, .popoverSummaryRunning, running)
+    }
+
     public func panelRowBadge(for command: BuiltinItem) -> PluginPanelBadge? {
         guard command == .launchdManager else { return nil }
         let broken = store.brokenCount

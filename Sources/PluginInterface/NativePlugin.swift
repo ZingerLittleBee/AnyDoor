@@ -71,6 +71,8 @@ public protocol NativePlugin: AnyObject {
 
     func palettePage(for parent: BuiltinItem, route: String?) -> PluginPalettePage?
 
+    func palettePageSubtitle(for parent: BuiltinItem) -> String?
+
     func panelRowBadge(for command: BuiltinItem) -> PluginPanelBadge?
 
     /// The menu-panel popover contributed for a claimed submenu command, or
@@ -152,6 +154,8 @@ extension NativePlugin {
     public var palettePageParents: Set<BuiltinItem> { [] }
 
     public func palettePage(for parent: BuiltinItem, route: String?) -> PluginPalettePage? { nil }
+
+    public func palettePageSubtitle(for parent: BuiltinItem) -> String? { nil }
 
     public func panelRowBadge(for command: BuiltinItem) -> PluginPanelBadge? { nil }
 
