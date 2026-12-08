@@ -37,6 +37,10 @@ public final class PluginHostContext {
         try await services.runAppleScript(source)
     }
 
+    public func openPalettePage(for command: BuiltinItem, route: String? = nil) {
+        services.openPalettePage(for: command, route: route)
+    }
+
     public func localizedString(_ key: String, arguments: [CVarArg] = []) -> String {
         Self.resolve(key: key, arguments: arguments, services: services)
     }

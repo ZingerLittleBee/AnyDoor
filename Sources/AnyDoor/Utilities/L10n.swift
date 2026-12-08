@@ -38,6 +38,7 @@ enum L10n {
         case builtinImageConversion = "builtin.imageConversion"
         case builtinKeepAwake = "builtin.keepAwake"
         case builtinKeyboardLock = "builtin.keyboardLock"
+        case builtinLaunchdManager = "builtin.launchdManager"
         case builtinLockScreen = "builtin.lockScreen"
         case builtinMuteAudio = "builtin.muteAudio"
         case builtinOCR = "builtin.ocr"

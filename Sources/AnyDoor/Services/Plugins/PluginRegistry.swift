@@ -187,6 +187,13 @@ final class PluginRegistry {
         return plugin.panelPopover(for: command)
     }
 
+    func panelRowBadge(for command: BuiltinItem) -> PluginPanelBadge? {
+        guard let owner = claims[command],
+              core.contains(owner.rawValue),
+              let plugin = plugin(withID: owner) else { return nil }
+        return plugin.panelRowBadge(for: command)
+    }
+
     /// Context-menu actions installed plugins contribute for a
     /// clipboard-history entry, each paired with its owner for commit
     /// routing. An uninstalled plugin contributes nothing.

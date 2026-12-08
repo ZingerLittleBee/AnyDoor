@@ -19,6 +19,7 @@ enum CommandPaletteCommitIntent: Equatable {
     /// An option parent (Keep Awake, Brightness, Hosts, …): enter its
     /// second-level option list.
     case drillIntoOptions(BuiltinItem)
+    case pushPluginPage(parent: BuiltinItem, route: String?)
     /// A drilled-in second-level option: run it, or raise its confirmation
     /// card first when it's destructive (port kill).
     case runOrConfirmOption(id: String)
@@ -87,6 +88,7 @@ enum CommandPaletteCommitIntent: Equatable {
             // Option parents drill in regardless of kind — Keep Awake and
             // Scheduled Shutdown are toggle-kind but still open their
             // duration list instead of flipping directly.
+            if extensions.isPageParent(item) { return .pushPluginPage(parent: item, route: nil) }
             if extensions.isOptionParent(item) { return .drillIntoOptions(item) }
             switch item.kind {
             case .toggle: return .toggleBuiltin(item)

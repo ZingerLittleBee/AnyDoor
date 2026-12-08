@@ -29,19 +29,16 @@ struct CommandPalettePicker: View {
     /// Fired by a failed pushed list's retry button; the controller re-requests
     /// the rows through the state's retry gate.
     let onRetryList: () -> Void
-    /// Notifies the controller when the Detail level is entered/left so it can
-    /// hide the overlaid AppKit search field (no text input in Detail) and
-    /// restore focus on return.
-    let onDetailActiveChange: (Bool) -> Void
+    let onSearchFieldActiveChange: (Bool) -> Void
+    let makeCustomPageContext: () -> PluginPalettePageContext
     let registerSearchAnchor: (CommandPaletteSearchAnchorView, String, String) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            if state.isInDetail {
-                // The Detail level replaces the root search chrome entirely: only
-                // the back header and the rendered markdown occupy the surface, so
-                // the search field, its placeholder/caret, and the root list can
-                // neither show through nor accept stray input.
+            if let customPage = state.customPageLevel {
+                customPage.page.makeContent(makeCustomPageContext())
+                    .id(customPage.token)
+            } else if state.isInDetail {
                 backHeader
                 CommandPaletteDivider()
                 detailView
@@ -101,8 +98,8 @@ struct CommandPalettePicker: View {
             state.selectedIndex = 0
             state.refreshPortsIfNeeded()
         }
-        .onChange(of: state.isInDetail) { _, inDetail in
-            onDetailActiveChange(inDetail)
+        .onChange(of: state.hidesRootSearchField) { _, hides in
+            onSearchFieldActiveChange(!hides)
         }
         .focusEffectDisabled()
     }
@@ -367,7 +364,7 @@ struct CommandPalettePicker: View {
         case .options(let optionsLevel): return optionsLevel.parentTitle
         case .detail(let detailLevel): return detailLevel.content.title
         case .list(let listLevel): return listLevel.title
-        case .root, .argumentInput, .pluginArgumentInput: return nil
+        case .root, .argumentInput, .pluginArgumentInput, .customPage: return nil
         }
     }
 

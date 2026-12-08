@@ -62,6 +62,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
     case windowMovePreviousDisplay
     case windowLayout
     case hostsManager
+    case launchdManager
     case bluetoothBattery
     case translate
     case screenshotTranslate
@@ -78,7 +79,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
 
     public var kind: Kind {
         switch self {
-        case .appShortcuts, .portManager, .windowLayout, .hostsManager, .bluetoothBattery: return .submenu
+        case .appShortcuts, .portManager, .windowLayout, .hostsManager, .launchdManager, .bluetoothBattery: return .submenu
         case .keepAwake, .muteAudio, .microphoneMute, .hideDesktopIcons, .showHiddenFiles, .darkMode,
              .hideDock, .autoHideMenuBar, .keyboardLock, .scheduledShutdown: return .toggle
         case .clipboardMonitoring: return .toggle
@@ -157,6 +158,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
         case .windowMovePreviousDisplay: return "rectangle.on.rectangle"
         case .windowLayout: return "macwindow"
         case .hostsManager: return "list.bullet.rectangle"
+        case .launchdManager: return "gearshape.2"
         case .bluetoothBattery: return "battery.100"
         case .translate: return "character.bubble"
         case .screenshotTranslate: return "text.viewfinder"
@@ -223,6 +225,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
         case .windowMovePreviousDisplay: return 2190
         case .windowLayout:    return 2000
         case .hostsManager:    return 1950
+        case .launchdManager:  return 1960
         case .bluetoothBattery: return 1980
         case .translate: return 980
         case .screenshotTranslate: return 982

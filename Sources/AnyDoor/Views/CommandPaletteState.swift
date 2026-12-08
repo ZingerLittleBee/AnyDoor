@@ -140,18 +140,32 @@ final class CommandPaletteState {
         }
     }
 
+    struct CustomPageLevel: Equatable {
+        let parent: BuiltinItem
+        let route: String?
+        let token: UUID
+        let page: PluginPalettePage
+
+        init(parent: BuiltinItem, route: String?, token: UUID = UUID(), page: PluginPalettePage) {
+            self.parent = parent
+            self.route = route
+            self.token = token
+            self.page = page
+        }
+
+        static func == (lhs: CustomPageLevel, rhs: CustomPageLevel) -> Bool {
+            lhs.parent == rhs.parent && lhs.route == rhs.route && lhs.token == rhs.token
+        }
+    }
+
     enum Level: Equatable {
         case root
         case options(OptionsLevel)
         case argumentInput(quicklinkID: UUID, title: String, link: String, openWithBundleID: String?, badge: String)
-        /// A plugin row's Argument input mode: the entered text is passed to the
-        /// row's plugin action (mirrors `.argumentInput` for Quicklinks).
         case pluginArgumentInput(sourceKey: PluginRowSourceKey, rowID: String, title: String, badge: String)
-        /// A plugin row's pushed markdown Detail.
         case detail(DetailLevel)
-        /// A plugin row's pushed searchable second-level list (a `.pushList`
-        /// drill-in). Sits between the root and a Detail drilled out of it.
         case list(ListLevel)
+        case customPage(CustomPageLevel)
     }
 
     private(set) var level: Level = .root
@@ -174,6 +188,17 @@ final class CommandPaletteState {
     var isInDetail: Bool {
         if case .detail = level { return true }
         return false
+    }
+    var isInCustomPage: Bool {
+        if case .customPage = level { return true }
+        return false
+    }
+    var customPageLevel: CustomPageLevel? {
+        if case .customPage(let pageLevel) = level { return pageLevel }
+        return nil
+    }
+    var hidesRootSearchField: Bool {
+        isInDetail || isInCustomPage
     }
     var listLevel: ListLevel? {
         if case .list(let listLevel) = level { return listLevel }
@@ -226,6 +251,18 @@ final class CommandPaletteState {
             parent: parent,
             options: options
         )))
+    }
+
+    func enterCustomPage(parent: BuiltinItem, route: String?, page: PluginPalettePage) {
+        push(.customPage(CustomPageLevel(parent: parent, route: route, page: page)))
+    }
+
+    func replaceCustomPage(parent: BuiltinItem, route: String?, page: PluginPalettePage) {
+        level = .customPage(CustomPageLevel(parent: parent, route: route, page: page))
+        activeDevToolScope = nil
+        query = ""
+        selectedIndex = 0
+        navigationRevision += 1
     }
 
     /// Page actions remain available even when the query matches no list rows.
@@ -605,17 +642,16 @@ final class CommandPaletteState {
     /// parent that can rebuild their actions; transient argument inputs reset.
     var isResumablePage: Bool {
         switch level {
-        case .detail, .list: return true
+        case .detail, .list, .customPage: return true
         case .options(let options): return options.parent != nil
         case .root, .argumentInput, .pluginArgumentInput: return false
         }
     }
 
-    /// Every source and option parent in the retained navigation must still be
-    /// registered. Uninstalling an owner while hidden invalidates its pages.
     func canResume(
         sourceExists: (PluginRowSourceKey) -> Bool,
-        optionParentExists: (BuiltinItem) -> Bool = { _ in false }
+        optionParentExists: (BuiltinItem) -> Bool = { _ in false },
+        pageParentExists: (BuiltinItem) -> Bool = { _ in false }
     ) -> Bool {
         guard isResumablePage else { return false }
         return (navigationStack.map(\.level) + [level]).allSatisfy { frame in
@@ -623,25 +659,19 @@ final class CommandPaletteState {
             case .detail(let detailLevel): return sourceExists(detailLevel.sourceKey)
             case .list(let listLevel): return sourceExists(listLevel.sourceKey)
             case .options(let options): return options.parent.map(optionParentExists) ?? false
+            case .customPage(let pageLevel): return pageParentExists(pageLevel.parent)
             case .root, .argumentInput, .pluginArgumentInput: return true
             }
         }
     }
 
-    /// A level the controller must rebuild after resuming: options always need
-    /// fresh state/actions, while lists and Details only retry interrupted loads.
     enum ResumeRepair: Equatable {
         case reloadOptions(parent: BuiltinItem, selectedID: String?, generation: Int)
         case reloadDetail(sourceKey: PluginRowSourceKey, rowID: String, title: String, generation: Int)
         case reloadList(sourceKey: PluginRowSourceKey, listID: String, generation: Int)
+        case appearCustomPage(parent: BuiltinItem, token: UUID, generation: Int)
     }
 
-    /// Prepare a retained navigation for a fresh presentation: drop any pending
-    /// confirmation (its perform closure belongs to the dismissed presentation),
-    /// bump the navigation revision so every pre-close in-flight result is
-    /// rejected by its generation token, and clear the Detail fetching flag so
-    /// the bottom sentinel can re-arm. Old options are removed before rebuilding
-    /// so a stale toggle or destructive action cannot run during the refresh.
     func prepareForResume() -> ResumeRepair? {
         pendingConfirmation = nil
         navigationRevision += 1
@@ -671,6 +701,12 @@ final class CommandPaletteState {
                 )
             }
             return nil
+        case .customPage(let pageLevel):
+            return .appearCustomPage(
+                parent: pageLevel.parent,
+                token: pageLevel.token,
+                generation: navigationRevision
+            )
         case .root, .argumentInput, .pluginArgumentInput:
             return nil
         }
@@ -750,6 +786,28 @@ final class CommandPaletteState {
             link: link,
             openWithBundleID: openWithBundleID
         )
+    }
+
+    func enterFreshCustomPage(
+        parent: BuiltinItem,
+        route: String?,
+        page: PluginPalettePage,
+        hyperFlags: Int? = nil
+    ) {
+        if let hyperFlags {
+            updateHyperFlags(hyperFlags)
+        }
+        portRefreshTask?.cancel()
+        portRefreshTask = nil
+        if pendingConfirmation != nil {
+            pendingConfirmation = nil
+        }
+        level = .root
+        navigationStack = []
+        activeDevToolScope = nil
+        query = ""
+        selectedIndex = 0
+        enterCustomPage(parent: parent, route: route, page: page)
     }
 
     @discardableResult
@@ -1164,7 +1222,7 @@ final class CommandPaletteState {
                 flatEntries: pluginArgumentInputEntry().map { [$0] } ?? [],
                 isCurrencyContext: false
             )
-        case .detail:
+        case .detail, .customPage:
             return DerivedSnapshot(
                 filteredSections: [],
                 flattenedItems: [],

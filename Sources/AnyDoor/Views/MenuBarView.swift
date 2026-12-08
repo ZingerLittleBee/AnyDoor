@@ -131,12 +131,14 @@ struct MenuBarView: View {
             )
         } else if case let .builtin(item) = entry.source, item.kind == .submenu {
             let target = HoverPopoverTarget.submenu(item)
+            let badge = PluginRegistry.shared.panelRowBadge(for: item)
             PanelRowView(
                 entry: entry,
                 onToggle: {},
                 onAction: {},
                 onSubmenu: { triggerSubmenu(item) },
-                onPermission: openPermissionsSettings
+                onPermission: openPermissionsSettings,
+                trailingAccessory: badge.map { AnyView(panelBadgeView($0)) }
             )
             .background(
                 ScreenFrameReader { frame in
@@ -298,6 +300,29 @@ struct MenuBarView: View {
     private func durationMenuLabel(_ key: L10n.Key, checked: Bool) -> String {
         let title = L(key)
         return checked ? "✓ " + title : title
+    }
+
+    private func panelBadgeView(_ badge: PluginPanelBadge) -> some View {
+        let foreground: Color
+        let fill: Color
+        switch badge.tone {
+        case .critical:
+            foreground = .red
+            fill = Color.red.opacity(0.16)
+        case .warning:
+            foreground = .orange
+            fill = Color.orange.opacity(0.16)
+        case .neutral:
+            foreground = .secondary
+            fill = Color.secondary.opacity(0.14)
+        }
+        return Text(badge.text)
+            .font(.system(size: 10, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule(style: .continuous).fill(fill))
     }
 
     private func wireGate() {

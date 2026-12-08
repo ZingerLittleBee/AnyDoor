@@ -67,6 +67,12 @@ public protocol NativePlugin: AnyObject {
     /// descriptor-based per ADR-0007.
     var paletteRowSources: [any PluginRowSource] { get }
 
+    var palettePageParents: Set<BuiltinItem> { get }
+
+    func palettePage(for parent: BuiltinItem, route: String?) -> PluginPalettePage?
+
+    func panelRowBadge(for command: BuiltinItem) -> PluginPanelBadge?
+
     /// The menu-panel popover contributed for a claimed submenu command, or
     /// nil when that command has no popover.
     func panelPopover(for command: BuiltinItem) -> PluginPanelPopover?
@@ -142,6 +148,12 @@ extension NativePlugin {
     public func performPaletteOption(parent: BuiltinItem, id: String) async {}
 
     public var paletteRowSources: [any PluginRowSource] { [] }
+
+    public var palettePageParents: Set<BuiltinItem> { [] }
+
+    public func palettePage(for parent: BuiltinItem, route: String?) -> PluginPalettePage? { nil }
+
+    public func panelRowBadge(for command: BuiltinItem) -> PluginPanelBadge? { nil }
 
     public func panelPopover(for command: BuiltinItem) -> PluginPanelPopover? { nil }
 
