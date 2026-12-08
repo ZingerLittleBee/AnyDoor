@@ -8,6 +8,10 @@ versioning.
 
 ### Added
 
+- Add the native Launchd Manager plugin to browse, inspect, diagnose, create,
+  and control macOS LaunchAgents and LaunchDaemons from the menu bar, command
+  palette, and a dedicated manager window, with natural-language schedule
+  parsing, live log streaming, and pinned jobs.
 - Hosts options in the command palette include a fixed Open Hosts Manager
   footer action with a Command-O shortcut, available even with no profiles
   or matching search results.
