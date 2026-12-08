@@ -146,9 +146,14 @@ struct PanelRowView: View {
                 }
             }
         case .submenu:
-            Image(systemName: "chevron.right")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
+            HStack(spacing: 6) {
+                if let trailingAccessory {
+                    trailingAccessory
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
         case .brightnessControl:
             Image(systemName: "chevron.right")
                 .font(.system(size: 10, weight: .semibold))

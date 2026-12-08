@@ -10,6 +10,7 @@ import ScriptPluginRuntime
 @MainActor
 final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate {
     static let shared = CommandPaletteWindowController()
+    private static let defaultPanelSize = CGSize(width: 680, height: 460)
     private static let paletteControlKeyCodes: Set<UInt16> = [125, 126, 36, 76, 48, 51, 53]
     private static let perfEnabled = ProcessInfo.processInfo.environment["ANYDOOR_PALETTE_PERF"] == "1"
     private static let perfLogger = Logger(subsystem: "dev.bybee.AnyDoor", category: "commandPalette.perf")
@@ -134,6 +135,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
     private var isClosing = false
     private var isPresented = false
     private var isSyncingSearchField = false
+    private var isApplyingPanelSize = false
     private var presentationID: UInt64 = 0
     private var hasOpenedOnce = false
     private var hasResumablePage = false
@@ -146,7 +148,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
 
     static func makePanel() -> NSPanel {
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 460),
+            contentRect: NSRect(origin: .zero, size: defaultPanelSize),
             styleMask: [.titled, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -221,10 +223,29 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         ))
     }
 
+    func showPluginPage(parent: BuiltinItem, route: String?) {
+        guard CommandPaletteExtensions.shared.isPageParent(parent),
+              let page = CommandPaletteExtensions.shared.page(for: parent, route: route) else {
+            return
+        }
+        if window?.isVisible == true, !isClosing, state != nil {
+            presentCustomPageInVisibleWindow(parent: parent, route: route, page: page)
+            window?.makeKeyAndOrderFront(nil)
+        } else {
+            show(initialMode: .pluginPage(parent: parent, route: route, page: page))
+        }
+    }
+
     func refreshPluginSurfaces() {
         guard let state, window?.isVisible == true else { return }
         if !state.isAtRoot {
+            let hadCustomPage = state.customPageLevel != nil
+            state.customPageLevel?.page.onDisappear?()
             state.popToRoot()
+            if hadCustomPage {
+                applyPanelSize(nil)
+            }
+            setSearchFieldActive(true)
         }
         let sections = collectSections()
         state.updateSections(
@@ -240,6 +261,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
     private enum InitialMode {
         case root
         case argumentInput(quicklinkID: UUID, title: String, link: String, openWithBundleID: String?)
+        case pluginPage(parent: BuiltinItem, route: String?, page: PluginPalettePage)
     }
 
     private func ensureViewHierarchy(populateSections: Bool) -> CommandPaletteState {
@@ -311,8 +333,15 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             onRetryList: { [weak self] in
                 self?.retryList()
             },
-            onDetailActiveChange: { [weak self] inDetail in
-                self?.setSearchFieldActive(!inDetail)
+            onSearchFieldActiveChange: { [weak self] active in
+                self?.setSearchFieldActive(active)
+            },
+            makeCustomPageContext: { [weak self] in
+                self?.makeCustomPageContext() ?? PluginPalettePageContext(
+                    popPage: {},
+                    closePalette: {},
+                    setPreferredSize: { _ in }
+                )
             },
             registerSearchAnchor: { [weak self] anchor, text, placeholder in
                 self?.registerSearchAnchor(anchor, text: text, placeholder: placeholder)
@@ -377,7 +406,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             resumeRepair = pickerState.prepareForResume()
             syncSearchFieldText(pickerState.query)
             if let searchField {
-                searchField.isHidden = pickerState.isInDetail
+                searchField.isHidden = pickerState.hidesRootSearchField
             }
         } else {
             hasResumablePage = false
@@ -430,6 +459,28 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
                 if let searchField, searchField.isHidden {
                     searchField.isHidden = false
                 }
+            case .pluginPage(let parent, let route, let page):
+                modeLabel = "pluginPage"
+                let fingerprint = currentSectionFingerprint()
+                if stateAppliedFingerprint != fingerprint {
+                    let sections = collectSections()
+                    pickerState.updateSections(
+                        sections,
+                        quicklinkTemplateCandidates: QuicklinkStore.shared.templateCandidates(),
+                        pluginRowSources: CommandPaletteExtensions.shared.rowSources
+                    )
+                    stateAppliedFingerprint = fingerprint
+                }
+                pickerState.enterFreshCustomPage(
+                    parent: parent,
+                    route: route,
+                    page: page,
+                    hyperFlags: currentHyperFlags
+                )
+                syncSearchFieldText("")
+                if let searchField {
+                    searchField.isHidden = true
+                }
             }
         }
 
@@ -441,7 +492,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         layoutSearchField()
         perf?.markLayout()
 
-        restorePosition()
+        restorePosition(targetSize: pickerState.customPageLevel?.page.preferredSize)
         if let front = NSWorkspace.shared.frontmostApplication,
            front.processIdentifier != NSRunningApplication.current.processIdentifier {
             previousApp = front
@@ -458,7 +509,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
                   let pickerState, self.state === pickerState else { return }
             self.installKeyMonitor()
             self.window?.makeKeyAndOrderFront(nil)
-            if pickerState.isInDetail {
+            if pickerState.hidesRootSearchField {
                 self.setSearchFieldActive(false)
             } else {
                 self.searchField?.isHidden = false
@@ -474,6 +525,8 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             self.refreshSections(for: pickerState, session: session, perf: perf)
             if let repair {
                 self.performResumeRepair(repair, session: session)
+            } else if let custom = pickerState.customPageLevel {
+                self.triggerCustomPageAppear(page: custom.page, token: custom.token, session: session)
             }
         }
     }
@@ -483,7 +536,8 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         guard hasResumablePage else { return false }
         return state.canResume(
             sourceExists: { CommandPaletteExtensions.shared.rowSource(for: $0) != nil },
-            optionParentExists: { CommandPaletteExtensions.shared.isOptionParent($0) }
+            optionParentExists: { CommandPaletteExtensions.shared.isOptionParent($0) },
+            pageParentExists: { CommandPaletteExtensions.shared.isPageParent($0) }
         )
     }
 
@@ -512,6 +566,9 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             resolveDetail(sourceKey: sourceKey, rowID: rowID, title: title, generation: generation, session: session)
         case .reloadList(let sourceKey, let listID, let generation):
             resolveList(sourceKey: sourceKey, listID: listID, generation: generation, session: session)
+        case .appearCustomPage(_, let token, _):
+            guard let custom = state?.customPageLevel, custom.token == token else { return }
+            triggerCustomPageAppear(page: custom.page, token: token, session: session)
         }
     }
 
@@ -596,14 +653,17 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         guard let searchField else { return }
         if active {
             searchField.isHidden = false
-            // Defer a runloop so the re-rendered SwiftUI anchor has registered
-            // its frame before we position and focus the field.
             DispatchQueue.main.async { [weak self] in
-                self?.layoutSearchField()
-                self?.focusSearchField()
+                guard let self, self.window?.isVisible == true,
+                      !(self.state?.hidesRootSearchField ?? false) else { return }
+                self.layoutSearchField()
+                self.focusSearchField()
             }
         } else {
-            window?.makeFirstResponder(window)
+            if let window,
+               window.firstResponder === searchField || window.firstResponder === searchField.currentEditor() {
+                window.makeFirstResponder(window)
+            }
             searchField.isHidden = true
         }
     }
@@ -755,35 +815,87 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         return sections
     }
 
-    private func restorePosition() {
+    private static func sizedFrame(
+        from currentFrame: NSRect,
+        targetSize: CGSize?,
+        visibleFrame: NSRect?
+    ) -> NSRect {
+        let desired = targetSize ?? defaultPanelSize
+        var width = desired.width
+        var height = desired.height
+        if let visibleFrame {
+            width = min(width, visibleFrame.width)
+            height = min(height, visibleFrame.height)
+        }
+        var originX = currentFrame.midX - width / 2
+        var originY = currentFrame.maxY - height
+        if let visibleFrame {
+            originX = min(max(originX, visibleFrame.minX), visibleFrame.maxX - width)
+            originY = min(max(originY, visibleFrame.minY), visibleFrame.maxY - height)
+        }
+        return NSRect(x: originX.rounded(), y: originY.rounded(), width: width, height: height)
+    }
+
+    private func applyPanelSize(_ targetSize: CGSize?) {
+        guard let window else { return }
+        let currentFrame = window.frame
+        let screen = window.screen
+            ?? NSScreen.screens.first(where: { $0.visibleFrame.intersects(currentFrame) })
+            ?? NSScreen.main
+        let newFrame = Self.sizedFrame(
+            from: currentFrame,
+            targetSize: targetSize,
+            visibleFrame: screen?.visibleFrame
+        )
+        guard window.frame != newFrame else { return }
+        isApplyingPanelSize = true
+        window.setFrame(newFrame, display: true)
+        isApplyingPanelSize = false
+    }
+
+    private func restorePosition(targetSize: CGSize? = nil) {
         guard let window else { return }
         let screens = NSScreen.screens
-        let windowSize = window.frame.size
+        let baseSize = Self.defaultPanelSize
+        let baseFrame: NSRect
+        let screen: NSScreen?
 
         if let restoredFrame = windowPlacement.restoredFrame(
-            windowSize: windowSize,
+            windowSize: baseSize,
             visibleFrames: screens.map(\.visibleFrame)
-        ), let screen = screens.first(where: { $0.visibleFrame.intersects(restoredFrame) }) {
-            let constrainedFrame = window.constrainFrameRect(restoredFrame, to: screen)
-            if window.frame != constrainedFrame {
-                window.setFrame(constrainedFrame, display: false)
-            }
+        ), let matchedScreen = screens.first(where: { $0.visibleFrame.intersects(restoredFrame) }) {
+            baseFrame = window.constrainFrameRect(restoredFrame, to: matchedScreen)
+            screen = matchedScreen
+        } else if let mainScreen = NSScreen.main {
+            baseFrame = CommandPaletteWindowPlacement.defaultFrame(
+                windowSize: baseSize,
+                visibleFrame: mainScreen.visibleFrame
+            )
+            screen = mainScreen
+        } else {
             return
         }
 
-        guard let visibleFrame = NSScreen.main?.visibleFrame else { return }
-        let defaultFrame = CommandPaletteWindowPlacement.defaultFrame(
-            windowSize: windowSize,
-            visibleFrame: visibleFrame
+        let finalFrame = Self.sizedFrame(
+            from: baseFrame,
+            targetSize: targetSize,
+            visibleFrame: screen?.visibleFrame
         )
-        if window.frame != defaultFrame {
-            window.setFrame(defaultFrame, display: false)
+        if window.frame != finalFrame {
+            isApplyingPanelSize = true
+            window.setFrame(finalFrame, display: false)
+            isApplyingPanelSize = false
         }
     }
 
     private func savePosition() {
-        guard let window, window.isVisible else { return }
-        windowPlacement.save(origin: window.frame.origin)
+        guard !isApplyingPanelSize, let window, window.isVisible else { return }
+        let frame = window.frame
+        let normalizedOrigin = NSPoint(
+            x: frame.midX - Self.defaultPanelSize.width / 2,
+            y: frame.maxY - Self.defaultPanelSize.height
+        )
+        windowPlacement.save(origin: normalizedOrigin)
     }
 
     private func installKeyMonitor() {
@@ -819,6 +931,19 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             default: break
             }
             return true
+        }
+
+        if let custom = state.customPageLevel {
+            let isComposing = window.hasIMEComposition
+            if let handler = custom.page.handleKeyDown,
+               handler(keyCode, modifiers, characters, isComposing) {
+                return true
+            }
+            if keyCode == 53, !isComposing {
+                leaveCustomPage()
+                return true
+            }
+            return false
         }
 
         if let entry = state.optionFooterShortcut(
@@ -907,6 +1032,8 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
                     self.close()
                 }
             }
+        case .pushPluginPage(let parent, let route):
+            enterPluginPage(parent: parent, route: route)
         case .runOrConfirmOption(let id):
             guard let state, let option = state.option(id: id) else { close(); return }
             if let confirmation = option.confirmation {
@@ -1127,6 +1254,62 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         SettingsOpener.shared.tryOpenRecordingHotkey(forAppShortcut: shortcutID)
     }
 
+    private func makeCustomPageContext() -> PluginPalettePageContext {
+        PluginPalettePageContext(
+            popPage: { [weak self] in
+                self?.leaveCustomPage()
+            },
+            closePalette: { [weak self] in
+                self?.close()
+            },
+            setPreferredSize: { [weak self] size in
+                self?.applyPanelSize(size)
+            }
+        )
+    }
+
+    private func enterPluginPage(parent: BuiltinItem, route: String?) {
+        guard CommandPaletteExtensions.shared.isPageParent(parent),
+              let page = CommandPaletteExtensions.shared.page(for: parent, route: route) else {
+            close()
+            return
+        }
+        presentCustomPageInVisibleWindow(parent: parent, route: route, page: page)
+    }
+
+    private func presentCustomPageInVisibleWindow(parent: BuiltinItem, route: String?, page: PluginPalettePage) {
+        guard let state else { return }
+        if let previous = state.customPageLevel {
+            previous.page.onDisappear?()
+            state.replaceCustomPage(parent: parent, route: route, page: page)
+        } else {
+            state.enterCustomPage(parent: parent, route: route, page: page)
+        }
+        setSearchFieldActive(false)
+        applyPanelSize(page.preferredSize)
+        triggerCustomPageAppear(page: page, token: state.customPageLevel?.token, session: presentationID)
+    }
+
+    private func leaveCustomPage() {
+        guard let state, let custom = state.customPageLevel else { return }
+        custom.page.onDisappear?()
+        state.popLevel()
+        applyPanelSize(state.customPageLevel?.page.preferredSize)
+        if !state.hidesRootSearchField {
+            setSearchFieldActive(true)
+        }
+    }
+
+    private func triggerCustomPageAppear(page: PluginPalettePage, token: UUID?, session: UInt64) {
+        guard let onAppear = page.onAppear else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.presentationID == session,
+                  self.state?.customPageLevel?.token == token,
+                  self.window?.isVisible == true else { return }
+            await onAppear()
+        }
+    }
+
     private func pushPluginDetail(sourceKey: PluginRowSourceKey, rowID: String, title: String) {
         guard let generation = state?.enterDetail(sourceKey: sourceKey, rowID: rowID, title: title) else { return }
         resolveDetail(sourceKey: sourceKey, rowID: rowID, title: title, generation: generation, session: presentationID)
@@ -1317,6 +1500,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         window?.orderOut(nil)
         if !hasResumablePage, let state {
             state.resetToRoot()
+            applyPanelSize(nil)
             syncSearchFieldText("")
             if let searchField, searchField.isHidden {
                 searchField.isHidden = false
@@ -1341,6 +1525,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
         activePerf?.cancel()
         activePerf = nil
         if let state {
+            state.customPageLevel?.page.onDisappear?()
             hasResumablePage = state.isResumablePage
             if state.isConfirming {
                 state.cancelConfirmation()

@@ -24,6 +24,7 @@ struct NativePluginCatalogTests {
         #expect(ids == [
             NativePluginID(rawValue: "imageConversion"),
             NativePluginID(rawValue: "hosts"),
+            NativePluginID(rawValue: "launchd"),
         ])
         #expect(ids.count == Set(ids).count)
     }

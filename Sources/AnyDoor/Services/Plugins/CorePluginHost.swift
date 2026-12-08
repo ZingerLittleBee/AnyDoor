@@ -58,6 +58,10 @@ final class CorePluginHost: PluginHostServices {
     }
 
     let privilegedHelper: any PrivilegedHelperAccess = CorePrivilegedHelper()
+
+    func openPalettePage(for command: BuiltinItem, route: String?) {
+        CommandPaletteWindowController.shared.showPluginPage(parent: command, route: route)
+    }
 }
 
 /// Adapter exposing the Core's shared privileged helper daemon to plugin
