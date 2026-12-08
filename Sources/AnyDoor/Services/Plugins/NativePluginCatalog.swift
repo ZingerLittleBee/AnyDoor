@@ -1,5 +1,6 @@
 import HostsPlugin
 import ImageConversionPlugin
+import LaunchdPlugin
 import PluginInterface
 import SwiftData
 
@@ -28,6 +29,12 @@ enum NativePluginCatalog {
                 modelSchemaTypes: HostsNativePlugin.modelSchemaTypes,
                 syncedDefaults: HostsNativePlugin.syncedDefaults,
                 makePlugin: { HostsNativePlugin(host: $0) }
+            ),
+            Registration(
+                id: LaunchdNativePlugin.pluginID,
+                modelSchemaTypes: LaunchdNativePlugin.modelSchemaTypes,
+                syncedDefaults: LaunchdNativePlugin.syncedDefaults,
+                makePlugin: { LaunchdNativePlugin(host: $0) }
             ),
         ]
     }
