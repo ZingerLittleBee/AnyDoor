@@ -242,919 +242,443 @@
     "settings.clipboard.sync.failure.sourceChanged": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The source changed while it was being read. Retry after saving finishes."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "读取期间源内容发生了变化，请在保存完成后重试。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The source changed while it was being read. Retry after saving finishes." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "读取期间源内容发生了变化，请在保存完成后重试。" } }
       }
     },
     "settings.clipboard.sync.failure.fileAccess": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Can't access a file or folder on this Mac. Check file permissions and AnyDoor's access in System Settings, then retry."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法访问这台 Mac 上的文件或文件夹。请检查文件权限及系统设置中的 AnyDoor 访问权限，然后重试。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Can't access a file or folder on this Mac. Check file permissions and AnyDoor's access in System Settings, then retry." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法访问这台 Mac 上的文件或文件夹。请检查文件权限及系统设置中的 AnyDoor 访问权限，然后重试。" } }
       }
     },
-    "clipboard.linkedFile.reassociate": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reassociate File…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重新关联文件…"
-          }
-        }
-      }
-    },
-    "clipboard.linkedFile.reassociateMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose the file to link. Its current contents will be preserved."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请选择要关联的文件，其当前内容会保留。"
+      "clipboard.linkedFile.reassociate": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Reassociate File…"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "重新关联文件…"
+            }
           }
         }
-      }
-    },
-    "clipboard.linkedFile.pause": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pause Tracking"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂停跟踪"
-          }
-        }
-      }
-    },
-    "clipboard.linkedFile.resume": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resume Tracking"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复跟踪"
+      },
+      "clipboard.linkedFile.reassociateMessage": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Choose the file to link. Its current contents will be preserved."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "请选择要关联的文件，其当前内容会保留。"
+            }
           }
         }
-      }
-    },
-    "clipboard.linkedFile.retry": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Retry"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重试"
-          }
-        }
-      }
-    },
-    "clipboard.linkedFile.paused": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "File tracking paused"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件跟踪已暂停"
+      },
+      "clipboard.linkedFile.pause": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Pause Tracking"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "暂停跟踪"
+            }
           }
         }
-      }
-    },
-    "clipboard.linkedFile.detached": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Linked location detached"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此位置已解除关联"
-          }
-        }
-      }
-    },
-    "clipboard.linkedFile.identityUncertain": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "File identity uncertain · Reassociate to continue"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件身份无法确认，请重新关联"
+      },
+      "clipboard.linkedFile.resume": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Resume Tracking"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "恢复跟踪"
+            }
           }
         }
-      }
-    },
-    "clipboard.linkedFile.actionChanged": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This linked location changed. Review its current status and try again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此关联位置的状态已变化，请查看当前状态后重试。"
-          }
-        }
-      }
-    },
-    "settings.clipboard.sync.rejoinAction": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resume Sharing"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复共享"
+      },
+      "clipboard.linkedFile.retry": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Retry"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "重试"
+            }
           }
         }
-      }
-    },
-    "settings.clipboard.sync.withdrawalScope": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Turning off withdraws %lld entries on this Mac from iCloud. Downloaded local copies remain."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭后将从 iCloud 撤回本机的 %lld 条历史，已下载的本地副本仍会保留。"
-          }
-        }
-      }
-    },
-    "settings.clipboard.sync.rejoinScope": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Selecting this tag restores %lld retained entries with their original shared identities."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择此标签将恢复 %lld 条保留历史的同步，并沿用原来的共享身份。"
+      },
+      "clipboard.linkedFile.paused": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "File tracking paused"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "文件跟踪已暂停"
+            }
           }
         }
-      }
-    },
-    "settings.clipboard.sync.sharingScope": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tag selection is shared across participating Macs, which may contain additional matching history. Another selected tag keeps an entry shared."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "标签选择会同步到参与的 Mac，其他设备可能还有更多匹配历史。记录仍匹配其他已选标签时会继续同步。"
-          }
-        }
-      }
-    },
-    "settings.clipboard.sync.withdrawnStatus": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld entries are withdrawn from sharing. Local copies remain; explicitly select their tag again to rejoin."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 条历史已撤回共享，本地副本仍保留。重新选择相应标签可恢复同步。"
+      },
+      "clipboard.linkedFile.detached": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Linked location detached"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "此位置已解除关联"
+            }
           }
         }
-      }
-    },
+      },
+      "clipboard.linkedFile.identityUncertain": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "File identity uncertain · Reassociate to continue"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "文件身份无法确认，请重新关联"
+            }
+          }
+        }
+      },
+      "clipboard.linkedFile.actionChanged": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "This linked location changed. Review its current status and try again."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "此关联位置的状态已变化，请查看当前状态后重试。"
+            }
+          }
+        }
+      },
+    "settings.clipboard.sync.rejoinAction": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Resume Sharing"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "恢复共享"}}}},
+    "settings.clipboard.sync.withdrawalScope": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Turning off withdraws %lld entries on this Mac from iCloud. Downloaded local copies remain."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "关闭后将从 iCloud 撤回本机的 %lld 条历史，已下载的本地副本仍会保留。"}}}},
+    "settings.clipboard.sync.rejoinScope": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Selecting this tag restores %lld retained entries with their original shared identities."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "选择此标签将恢复 %lld 条保留历史的同步，并沿用原来的共享身份。"}}}},
+    "settings.clipboard.sync.sharingScope": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Tag selection is shared across participating Macs, which may contain additional matching history. Another selected tag keeps an entry shared."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "标签选择会同步到参与的 Mac，其他设备可能还有更多匹配历史。记录仍匹配其他已选标签时会继续同步。"}}}},
+    "settings.clipboard.sync.withdrawnStatus": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "%lld entries are withdrawn from sharing. Local copies remain; explicitly select their tag again to rejoin."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "%lld 条历史已撤回共享，本地副本仍保留。重新选择相应标签可恢复同步。"}}}},
     "clipboard.fileConflict.title": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resolve File Conflict"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "解决文件冲突"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Resolve File Conflict" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "解决文件冲突" } }
       }
     },
     "clipboard.fileConflict.message": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose the contents to keep sharing. Review or open a version before choosing."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择要继续共享的内容。选择前可查看或打开某个版本。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Choose the contents to keep sharing. Review or open a version before choosing." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择要继续共享的内容。选择前可查看或打开某个版本。" } }
       }
     },
     "clipboard.fileConflict.sharedVersion": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Version %lld"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "版本 %lld"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Version %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "版本 %lld" } }
       }
     },
     "clipboard.fileConflict.localChanges": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local changes"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本地更改"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Local changes" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本地更改" } }
       }
     },
     "clipboard.fileConflict.available": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Available on this Mac"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已在此 Mac 上就绪"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Available on this Mac" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已在此 Mac 上就绪" } }
       }
     },
     "clipboard.fileConflict.download": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Download This Version"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "下载此版本"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Download This Version" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "下载此版本" } }
       }
     },
     "clipboard.fileConflict.requiresDownload": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Download required"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要下载"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Download required" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "需要下载" } }
       }
     },
     "clipboard.fileConflict.candidateUnavailable": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not available"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不可用"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Not available" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "不可用" } }
       }
     },
     "clipboard.fileConflict.unavailable": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "These choices are no longer available. Refresh after synchronization completes."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这些选项目前不可用。同步完成后请刷新。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "These choices are no longer available. Refresh after synchronization completes." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这些选项目前不可用。同步完成后请刷新。" } }
       }
     },
     "clipboard.fileConflict.use": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use This Version"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用此版本"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Use This Version" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用此版本" } }
       }
     },
     "clipboard.fileConflict.submitted": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choice saved. Synchronization and linked-file updates may still be pending."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择已保存。同步及关联文件的更新可能仍在等待处理。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Choice saved. Synchronization and linked-file updates may still be pending." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择已保存。同步及关联文件的更新可能仍在等待处理。" } }
       }
     },
     "clipboard.fileConflict.changed": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The file or its versions changed. Review the refreshed choices."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件或其版本已发生变化。请查看刷新后的选项。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The file or its versions changed. Review the refreshed choices." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "文件或其版本已发生变化。请查看刷新后的选项。" } }
       }
     },
     "clipboard.fileConflict.resolutionFailed": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The choice could not be saved. Review the versions and try again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法保存选择。请查看版本后重试。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The choice could not be saved. Review the versions and try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法保存选择。请查看版本后重试。" } }
       }
     },
     "clipboard.fileConflict.downloadPending": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This version is not ready yet. Retry the download or refresh after synchronization completes."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此版本尚未就绪。请重试下载，或在同步完成后刷新。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "This version is not ready yet. Retry the download or refresh after synchronization completes." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此版本尚未就绪。请重试下载，或在同步完成后刷新。" } }
       }
     },
     "clipboard.fileConflict.downloadFailed": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This version could not be downloaded. Review the choices and try again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法下载此版本。请查看选项后重试。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "This version could not be downloaded. Review the choices and try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法下载此版本。请查看选项后重试。" } }
       }
     },
     "clipboard.fileConflict.ancestry": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Waiting for version history. Refresh after synchronization completes."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在等待版本历史。同步完成后请刷新。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting for version history. Refresh after synchronization completes." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在等待版本历史。同步完成后请刷新。" } }
       }
     },
     "clipboard.fileConflict.refresh": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Refresh"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "刷新"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Refresh" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "刷新" } }
       }
     },
     "clipboard.linkedFile.locations": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Linked Locations"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关联位置"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Linked Locations" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关联位置" } }
       }
     },
     "clipboard.linkedFile.original": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Original"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "原始文件"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Original" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "原始文件" } }
       }
     },
     "clipboard.linkedFile.workingCopy": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Working Copy"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作副本"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Working Copy" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作副本" } }
       }
     },
     "clipboard.linkedFile.associated": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Associated File"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已关联文件"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Associated File" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已关联文件" } }
       }
     },
     "clipboard.linkedFile.associate": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Associate File…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关联文件…"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Associate File…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关联文件…" } }
       }
     },
     "clipboard.linkedFile.associateMessage": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved changes at this location will sync with the linked file. The chosen file’s current contents are preserved."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此位置保存的改动将与关联文件同步。所选文件的当前内容会保留。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Saved changes at this location will sync with the linked file. The chosen file’s current contents are preserved." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此位置保存的改动将与关联文件同步。所选文件的当前内容会保留。" } }
       }
     },
     "clipboard.linkedFile.localChanges": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local file changes waiting to sync"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本地文件改动等待同步"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Local file changes waiting to sync" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本地文件改动等待同步" } }
       }
     },
     "clipboard.linkedFile.conflict": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "File conflict · Local changes preserved"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件冲突 · 本地改动已保留"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "File conflict · Local changes preserved" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "文件冲突 · 本地改动已保留" } }
       }
     },
     "clipboard.linkedFile.invalid": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose an available ordinary file to associate."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请选择可用的普通文件进行关联。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Choose an available ordinary file to associate." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请选择可用的普通文件进行关联。" } }
       }
     },
     "clipboard.linkedFile.alreadyAssociated": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This location is already associated with another file."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此位置已与另一个文件关联。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "This location is already associated with another file." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此位置已与另一个文件关联。" } }
       }
     },
-    "clipboard.sync.fileRequestFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Transfer could not start. Check that Clipboard Sync is enabled, then refresh the entry and try again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法开始传输。请确认已启用剪贴板同步，然后刷新记录并重试。"
-          }
+  "clipboard.sync.fileRequestFailed": {
+    "extractionState": "manual",
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Transfer could not start. Check that Clipboard Sync is enabled, then refresh the entry and try again."
+        }
+      },
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "无法开始传输。请确认已启用剪贴板同步，然后刷新记录并重试。"
         }
       }
-    },
-    "clipboard.sync.fileDownload": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Download"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "下载"
-          }
+    }
+  },
+  "clipboard.sync.fileDownload": {
+    "extractionState": "manual",
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Download"
+        }
+      },
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "下载"
         }
       }
-    },
-    "clipboard.sync.fileUpdateAvailable": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update available; the previous version is ready to use"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "有可用更新，仍可使用上一个完整版本"
-          }
+    }
+  },
+  "clipboard.sync.fileUpdateAvailable": {
+    "extractionState": "manual",
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Update available; the previous version is ready to use"
+        }
+      },
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "有可用更新，仍可使用上一个完整版本"
         }
       }
-    },
-    "clipboard.sync.fileProgress": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ of %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ / %@"
-          }
+    }
+  },
+  "clipboard.sync.fileProgress": {
+    "extractionState": "manual",
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "%@ of %@"
+        }
+      },
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "%@ / %@"
         }
       }
-    },
-    "settings.clipboard.sync.authorizeRetained": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Include this Mac’s retained history for %@ in the current account"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "将本机为 %@ 保留的历史纳入当前账户同步"
-          }
-        }
-      }
-    },
-    "settings.clipboard.sync.merge.title": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Merge Tags…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "合并标签…"
-          }
-        }
-      }
-    },
-    "settings.clipboard.sync.merge.with": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Merge with %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "与 %@ 合并"
-          }
-        }
-      }
-    },
-    "settings.clipboard.sync.merge.confirm": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Merge Tags"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "合并标签"
-          }
-        }
-      }
-    },
-    "settings.clipboard.sync.merge.scope": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Merge the independent “%@” tags? This includes %lld additional eligible entries on this Mac. The merge is shared with participating Macs, which may have additional matching history."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "合并独立的“%@”标签？这会在本机新增同步 %lld 条符合条件的历史。合并会同步到参与的 Mac，其他设备可能还包含更多匹配历史。"
-          }
-        }
-      }
-    },
-    "clipboard.tag.chooseIdentity": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Several tags have this name. Choose the collection to use."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "多个标签使用了此名称。请选择要使用的分类。"
-          }
-        }
-      }
-    },
+    }
+  },
+    "settings.clipboard.sync.authorizeRetained": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Include this Mac’s retained history for %@ in the current account"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "将本机为 %@ 保留的历史纳入当前账户同步"}}}},
+    "settings.clipboard.sync.merge.title": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Merge Tags…"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "合并标签…"}}}},
+    "settings.clipboard.sync.merge.with": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Merge with %@"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "与 %@ 合并"}}}},
+    "settings.clipboard.sync.merge.confirm": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Merge Tags"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "合并标签"}}}},
+    "settings.clipboard.sync.merge.scope": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Merge the independent “%@” tags? This includes %lld additional eligible entries on this Mac. The merge is shared with participating Macs, which may have additional matching history."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "合并独立的“%@”标签？这会在本机新增同步 %lld 条符合条件的历史。合并会同步到参与的 Mac，其他设备可能还包含更多匹配历史。"}}}},
+    "clipboard.tag.chooseIdentity": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Several tags have this name. Choose the collection to use."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "多个标签使用了此名称。请选择要使用的分类。"}}}},
     "clipboard.sync.fileLocalUnavailable": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local working file unavailable"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本地工作文件不可用"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Local working file unavailable" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本地工作文件不可用" } }
       }
     },
     "clipboard.sync.filesPending": {
@@ -4951,18 +4475,8 @@
     "clipboard.toast.previewChanged": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Clipboard content changed while opening the preview. Try again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开预览时剪贴板内容发生了变化，请重试。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Clipboard content changed while opening the preview. Try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开预览时剪贴板内容发生了变化，请重试。" } }
       }
     },
     "clipboard.toast.copyFailed": {
@@ -6515,392 +6029,162 @@
     "hosts.action.authorize": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Authorize"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "授权"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Authorize" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "授权" } }
       }
     },
     "hosts.action.cancel": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancel"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取消"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Cancel" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "取消" } }
       }
     },
     "hosts.action.delete": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Delete" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "删除" } }
       }
     },
     "hosts.action.edit": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Edit"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "编辑"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Edit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "编辑" } }
       }
     },
     "hosts.action.openDefaultEditor": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open in Default Editor"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "用默认编辑器打开"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Open in Default Editor" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用默认编辑器打开" } }
       }
     },
     "hosts.action.rename": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rename"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重命名"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Rename" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重命名" } }
       }
     },
     "hosts.action.restore": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restore"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Restore" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "恢复" } }
       }
     },
     "hosts.action.restoreFirstBackup": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restore Initial Backup"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复首次备份"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Restore Initial Backup" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "恢复首次备份" } }
       }
     },
     "hosts.action.save": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Save" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "保存" } }
       }
     },
     "hosts.dialog.deleteProfile": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete profile ‘%@’? This action cannot be undone."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除配置「%@」？此操作不可撤销。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Delete profile ‘%@’? This action cannot be undone." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "删除配置「%@」？此操作不可撤销。" } }
       }
     },
     "hosts.dialog.restoreBackup": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restore /etc/hosts from the initial backup? External changes will be lost."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "覆盖 /etc/hosts 为首次备份？外部改动将丢失。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Restore /etc/hosts from the initial backup? External changes will be lost." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "覆盖 /etc/hosts 为首次备份？外部改动将丢失。" } }
       }
     },
     "hosts.error.backupFailed": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Failed to create a backup. A complete restore may not be possible."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "备份创建失败，可能无法完整恢复"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Failed to create a backup. A complete restore may not be possible." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "备份创建失败，可能无法完整恢复" } }
       }
     },
     "hosts.error.deleteFailed": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Failed to delete the profile. Please try again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除配置失败，请重试"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Failed to delete the profile. Please try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "删除配置失败，请重试" } }
       }
     },
     "hosts.error.liveReadFailed": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unable to read the system hosts file."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法读取系统 hosts 文件"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Unable to read the system hosts file." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法读取系统 hosts 文件" } }
       }
     },
     "hosts.error.liveChanged": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The hosts file changed outside AnyDoor. Nothing was overwritten. Refresh and try again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "hosts 文件已被其他程序修改，本次未覆盖。请刷新后重试。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The hosts file changed outside AnyDoor. Nothing was overwritten. Refresh and try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "hosts 文件已被其他程序修改，本次未覆盖。请刷新后重试。" } }
       }
     },
     "hosts.error.helperApprovalRequired": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Allow AnyDoor in System Settings > General > Login Items & Extensions, then try again. Nothing was written."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请在系统设置 > 通用 > 登录项与扩展中允许 AnyDoor 后重试。本次未写入。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Allow AnyDoor in System Settings > General > Login Items & Extensions, then try again. Nothing was written." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请在系统设置 > 通用 > 登录项与扩展中允许 AnyDoor 后重试。本次未写入。" } }
       }
     },
     "hosts.error.helperOutdated": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The background helper is outdated. Nothing was written. Restart macOS and try again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "后台帮助程序版本过旧，本次未写入。请重启 macOS 后重试。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The background helper is outdated. Nothing was written. Restart macOS and try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "后台帮助程序版本过旧，本次未写入。请重启 macOS 后重试。" } }
       }
     },
     "hosts.error.unsafeManagedBlock": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The managed block could not be safely recovered. The complete file is shown in System Hosts; writes are blocked to protect existing entries."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法安全恢复托管块。完整文件已显示在系统 Hosts 中，已阻止写入以保护现有条目。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The managed block could not be safely recovered. The complete file is shown in System Hosts; writes are blocked to protect existing entries." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法安全恢复托管块。完整文件已显示在系统 Hosts 中，已阻止写入以保护现有条目。" } }
       }
     },
     "hosts.error.noBackup": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No backup is available."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无可用备份"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "No backup is available." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无可用备份" } }
       }
     },
     "hosts.field.name": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Name"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "名称"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Name" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "名称" } }
       }
     },
     "hosts.helper.approval": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Authorize the background helper in System Settings"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要在系统设置中授权后台帮助程序"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Authorize the background helper in System Settings" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "需要在系统设置中授权后台帮助程序" } }
       }
     },
     "hosts.manager.openHelp": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Hosts Manager"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开 Hosts 管理窗口"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Open Hosts Manager" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开 Hosts 管理窗口" } }
       }
     },
     "hosts.manager.title": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hosts Manager"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hosts 管理"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Hosts Manager" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Hosts 管理" } }
       }
     },
     "hosts.profile.copyName": {
@@ -6974,69 +6258,29 @@
     "hosts.profile.newName": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "New Profile"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新配置"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "New Profile" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "新配置" } }
       }
     },
     "hosts.profile.recoveredName": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recovered Hosts"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复的 Hosts"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Recovered Hosts" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "恢复的 Hosts" } }
       }
     },
     "hosts.system.openHelp": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open in Default Editor"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "用默认编辑器打开"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Open in Default Editor" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用默认编辑器打开" } }
       }
     },
     "hosts.system.title": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "System Hosts"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "系统 Hosts"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "System Hosts" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "系统 Hosts" } }
       }
     },
     "hotkey.recorder.clear": {
@@ -11156,69 +10400,29 @@
     "settings.clipboard.legacyTags.export": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Export Original Tags…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "导出原始标签…"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Export Original Tags…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "导出原始标签…" } }
       }
     },
     "settings.clipboard.legacyTags.exportMessage": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The exported file contains the original tag preference without encryption. Save it somewhere private. It is for manual recovery, not a Config Backup."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "导出的文件包含未加密的原始标签偏好。请保存到私密位置。此文件供手动恢复使用，并非配置备份。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The exported file contains the original tag preference without encryption. Save it somewhere private. It is for manual recovery, not a Config Backup." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "导出的文件包含未加密的原始标签偏好。请保存到私密位置。此文件供手动恢复使用，并非配置备份。" } }
       }
     },
     "settings.clipboard.legacyTags.exported": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Original tag data exported. The encrypted copy remains available here."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已导出原始标签数据。加密副本仍保留在此处。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Original tag data exported. The encrypted copy remains available here." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已导出原始标签数据。加密副本仍保留在此处。" } }
       }
     },
     "settings.clipboard.legacyTags.preserved": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Some previous tag settings could not be read. Their original data is preserved in encrypted storage. Your current history and tags are available; export the original data to recover missing names manually."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "部分旧标签设置无法读取。原始数据已保存在加密存储中。当前历史和标签仍可使用；可导出原始数据并手动恢复缺失的名称。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Some previous tag settings could not be read. Their original data is preserved in encrypted storage. Your current history and tags are available; export the original data to recover missing names manually." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "部分旧标签设置无法读取。原始数据已保存在加密存储中。当前历史和标签仍可使用；可导出原始数据并手动恢复缺失的名称。" } }
       }
     },
     "settings.clipboard.operationFailed": {
@@ -16863,7 +16067,7 @@
         }
       }
     },
-    "settings.clipboard.sync.reset.action": {
+    "settings.clipboard.sync.reset.action" : {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -16879,7 +16083,7 @@
         }
       }
     },
-    "settings.clipboard.sync.reset.explanation": {
+    "settings.clipboard.sync.reset.explanation" : {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -16895,7 +16099,7 @@
         }
       }
     },
-    "settings.clipboard.sync.reset.preparing": {
+    "settings.clipboard.sync.reset.preparing" : {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -16911,7 +16115,7 @@
         }
       }
     },
-    "settings.clipboard.sync.reset.clearing": {
+    "settings.clipboard.sync.reset.clearing" : {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -16927,7 +16131,7 @@
         }
       }
     },
-    "settings.clipboard.sync.reset.completed": {
+    "settings.clipboard.sync.reset.completed" : {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -16943,7 +16147,7 @@
         }
       }
     },
-    "settings.clipboard.sync.reset.progress": {
+    "settings.clipboard.sync.reset.progress" : {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -16959,7 +16163,7 @@
         }
       }
     },
-    "settings.clipboard.sync.reset.interrupted": {
+    "settings.clipboard.sync.reset.interrupted" : {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -16975,598 +16179,248 @@
         }
       }
     },
-    "settings.clipboard.sync.reset.superseded": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The previous cloud clear has stopped. AnyDoor has not confirmed that its cloud data was cleared."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "之前的云端清理已停止。AnyDoor 尚未确认其云端数据已被清除。"
-          }
-        }
+    "settings.clipboard.sync.reset.superseded" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The previous cloud clear has stopped. AnyDoor has not confirmed that its cloud data was cleared." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "之前的云端清理已停止。AnyDoor 尚未确认其云端数据已被清除。" } }
       }
     },
     "settings.clipboard.sync.missingCollection": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The previous cloud collection is missing. Retry if it may return, or start a new collection while keeping local history."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "之前的云端同步集合缺失。若集合可能恢复，可重试；也可保留本地历史并开始新的同步集合。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The previous cloud collection is missing. Retry if it may return, or start a new collection while keeping local history." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "之前的云端同步集合缺失。若集合可能恢复，可重试；也可保留本地历史并开始新的同步集合。" } }
       }
     },
     "settings.clipboard.sync.newCollection.action": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start a New Sync Collection"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开始新的同步集合"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Start a New Sync Collection" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "开始新的同步集合" } }
       }
     },
     "settings.clipboard.sync.missingCollection.off": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The previous cloud collection is missing. Turn Clipboard Sync on to check again, or start a new collection while keeping local history."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "之前的云端同步集合缺失。请开启剪贴板同步以重新检查，或保留本地历史并开始新的同步集合。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The previous cloud collection is missing. Turn Clipboard Sync on to check again, or start a new collection while keeping local history." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "之前的云端同步集合缺失。请开启剪贴板同步以重新检查，或保留本地历史并开始新的同步集合。" } }
       }
     },
     "settings.clipboard.sync.newCollection.explanation": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This Mac will stop using the previous collection and keep local history, files, and saved changes. Sync will stay off and all Sync Tags will be deselected. Turn Clipboard Sync on and choose tags to share again. AnyDoor cannot confirm or clear data from the missing collection."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此 Mac 将停止使用之前的集合，保留本地历史、文件和已保存的修改。同步保持关闭，所有同步标签将取消选择。之后请手动开启剪贴板同步并选择标签以重新共享。AnyDoor 无法确认或清除缺失集合中的数据。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac will stop using the previous collection and keep local history, files, and saved changes. Sync will stay off and all Sync Tags will be deselected. Turn Clipboard Sync on and choose tags to share again. AnyDoor cannot confirm or clear data from the missing collection." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此 Mac 将停止使用之前的集合，保留本地历史、文件和已保存的修改。同步保持关闭，所有同步标签将取消选择。之后请手动开启剪贴板同步并选择标签以重新共享。AnyDoor 无法确认或清除缺失集合中的数据。" } }
       }
     },
     "settings.clipboard.sync.newCollection.prepared": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local history is kept. Sync is off and no Sync Tags are selected. Turn Clipboard Sync on and choose tags to start sharing again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本地历史已保留。同步已关闭，尚未选择同步标签。请手动开启剪贴板同步并选择标签以重新共享。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Local history is kept. Sync is off and no Sync Tags are selected. Turn Clipboard Sync on and choose tags to start sharing again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本地历史已保留。同步已关闭，尚未选择同步标签。请手动开启剪贴板同步并选择标签以重新共享。" } }
       }
     },
     "settings.clipboard.sync.replacedCollection": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Another sync collection is now in iCloud. Confirm joining it while keeping this Mac's local history and the existing cloud contents."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "iCloud 中现有另一个同步集合。请确认加入，保留此 Mac 的本地历史和现有云端内容。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Another sync collection is now in iCloud. Confirm joining it while keeping this Mac's local history and the existing cloud contents." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "iCloud 中现有另一个同步集合。请确认加入，保留此 Mac 的本地历史和现有云端内容。" } }
       }
     },
     "settings.clipboard.sync.replacedCollection.action": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Join the Replacement Collection"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "加入重建的同步集合"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Join the Replacement Collection" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "加入重建的同步集合" } }
       }
     },
     "settings.clipboard.sync.replacedCollection.explanation": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This Mac will retire its previous participation and keep local history, files, and saved changes. Cloud contents will not be changed. Sync will stay off and all Sync Tags will be deselected. Turn Clipboard Sync on to verify the new collection's key, then choose tags to share retained history again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此 Mac 将结束之前的同步参与，保留本地历史、文件和已保存的修改，不改变云端内容。同步保持关闭，所有同步标签将取消选择。之后请开启剪贴板同步以验证新集合的密钥，再选择标签以重新共享保留的历史。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac will retire its previous participation and keep local history, files, and saved changes. Cloud contents will not be changed. Sync will stay off and all Sync Tags will be deselected. Turn Clipboard Sync on to verify the new collection's key, then choose tags to share retained history again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此 Mac 将结束之前的同步参与，保留本地历史、文件和已保存的修改，不改变云端内容。同步保持关闭，所有同步标签将取消选择。之后请开启剪贴板同步以验证新集合的密钥，再选择标签以重新共享保留的历史。" } }
       }
     },
     "settings.clipboard.sync.rotateKey.help": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The previous cloud collection was cleared and its encryption key is unavailable on this Mac. Enter your recovery key if you saved one, or start fresh with a new encryption key while keeping local history."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "之前的云端同步集合已清空，且其加密密钥在这台 Mac 上不可用。如果你保存了恢复密钥，可输入它；也可以保留本地历史并使用新加密密钥重新开始。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The previous cloud collection was cleared and its encryption key is unavailable on this Mac. Enter your recovery key if you saved one, or start fresh with a new encryption key while keeping local history." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "之前的云端同步集合已清空，且其加密密钥在这台 Mac 上不可用。如果你保存了恢复密钥，可输入它；也可以保留本地历史并使用新加密密钥重新开始。" } }
       }
     },
     "settings.clipboard.sync.rotateKey.action": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start Fresh with a New Key"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用新密钥重新开始"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Start Fresh with a New Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用新密钥重新开始" } }
       }
     },
     "settings.clipboard.sync.rotateKey.confirm": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Generate New Key"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "生成新密钥"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Generate New Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "生成新密钥" } }
       }
     },
     "settings.clipboard.sync.rotateKey.explanation": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AnyDoor will generate a new encryption key for this iCloud account and activate a fresh collection. Local history, files, and saved changes are kept, and all Sync Tags will be deselected. Select tags afterward to share history again. Other Macs will need to join the replacement collection."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AnyDoor 将为此 iCloud 账户生成新的加密密钥并启用全新的同步集合。本地历史、文件和已保存的修改会保留，所有同步标签将取消选择。之后请重新选择标签以共享历史。其他 Mac 需要加入这个新集合。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "AnyDoor will generate a new encryption key for this iCloud account and activate a fresh collection. Local history, files, and saved changes are kept, and all Sync Tags will be deselected. Select tags afterward to share history again. Other Macs will need to join the replacement collection." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "AnyDoor 将为此 iCloud 账户生成新的加密密钥并启用全新的同步集合。本地历史、文件和已保存的修改会保留，所有同步标签将取消选择。之后请重新选择标签以共享历史。其他 Mac 需要加入这个新集合。" } }
       }
     },
     "settings.clipboard.sync.rotateKey.completed": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Started fresh with a new encryption key. Local history is kept and Sync Tags were deselected. Select tags to share again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已使用新加密密钥重新开始。本地历史已保留，同步标签已取消选择。请选择标签以重新共享。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Started fresh with a new encryption key. Local history is kept and Sync Tags were deselected. Select tags to share again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已使用新加密密钥重新开始。本地历史已保留，同步标签已取消选择。请选择标签以重新共享。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.export.help": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save a recovery key if you want a manual backup outside iCloud Keychain."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "如需在 iCloud 钥匙串之外手动备份加密密钥，可查看并保存恢复密钥。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Save a recovery key if you want a manual backup outside iCloud Keychain." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "如需在 iCloud 钥匙串之外手动备份加密密钥，可查看并保存恢复密钥。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.export.action": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View Recovery Key…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看恢复密钥…"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "View Recovery Key…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看恢复密钥…" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.export.title": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync Recovery Key"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同步恢复密钥"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Sync Recovery Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步恢复密钥" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.export.message": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Store this recovery key in a safe place, such as a password manager. Anyone with this key and access to your iCloud data can decrypt your synced clipboard history."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请将此恢复密钥妥善保存在安全位置（例如密码管理器）。任何同时拥有此密钥和你的 iCloud 数据访问权限的人都能解密你同步的剪贴板历史。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Store this recovery key in a safe place, such as a password manager. Anyone with this key and access to your iCloud data can decrypt your synced clipboard history." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请将此恢复密钥妥善保存在安全位置（例如密码管理器）。任何同时拥有此密钥和你的 iCloud 数据访问权限的人都能解密你同步的剪贴板历史。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.copyNotice": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copying marks this key as concealed so it is not added to Clipboard History."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "复制时会将此密钥标记为敏感内容，不会被记录到剪贴板历史。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Copying marks this key as concealed so it is not added to Clipboard History." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制时会将此密钥标记为敏感内容，不会被记录到剪贴板历史。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.copy": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy Recovery Key"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "复制恢复密钥"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Copy Recovery Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制恢复密钥" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.copied": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copied"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已复制"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Copied" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已复制" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.done": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Done"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "完成"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Done" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "完成" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.authReason": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "authenticate to view your Clipboard Sync recovery key"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "验证身份以查看剪贴板同步恢复密钥。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "authenticate to view your Clipboard Sync recovery key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "验证身份以查看剪贴板同步恢复密钥。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.authFailed": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Authentication failed. Verify with Touch ID or your Mac password to view the recovery key."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "身份验证失败。请使用触控 ID 或 Mac 密码验证后再查看恢复密钥。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Authentication failed. Verify with Touch ID or your Mac password to view the recovery key." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "身份验证失败。请使用触控 ID 或 Mac 密码验证后再查看恢复密钥。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.import.help": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "If iCloud Keychain hasn't synced the key yet, you can enter a saved recovery key."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "如果 iCloud 钥匙串尚未同步密钥，你可以输入已保存的恢复密钥。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "If iCloud Keychain hasn't synced the key yet, you can enter a saved recovery key." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "如果 iCloud 钥匙串尚未同步密钥，你可以输入已保存的恢复密钥。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.import.action": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter Recovery Key…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "输入恢复密钥…"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Enter Recovery Key…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输入恢复密钥…" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.import.title": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter Sync Recovery Key"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "输入同步恢复密钥"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Enter Sync Recovery Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输入同步恢复密钥" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.import.message": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Paste the recovery key from another Mac using this iCloud sync collection. Spaces, hyphens, and letter case are ignored."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请粘贴来自此 iCloud 同步集合中另一台 Mac 的恢复密钥。系统会自动忽略空格、连字符和大小写。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Paste the recovery key from another Mac using this iCloud sync collection. Spaces, hyphens, and letter case are ignored." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请粘贴来自此 iCloud 同步集合中另一台 Mac 的恢复密钥。系统会自动忽略空格、连字符和大小写。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.import.placeholder": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ANYDOOR-XXXX-XXXX-…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "粘贴恢复密钥（ANYDOOR-XXXX-XXXX-…）"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "ANYDOOR-XXXX-XXXX-…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粘贴恢复密钥（ANYDOOR-XXXX-XXXX-…）" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.import.confirm": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use Recovery Key"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用恢复密钥"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Use Recovery Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用恢复密钥" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.error.invalidFormat": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This recovery key is invalid. Check for typos or missing characters and try again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此恢复密钥无效。请检查是否输入错误或缺少字符后重试。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "This recovery key is invalid. Check for typos or missing characters and try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此恢复密钥无效。请检查是否输入错误或缺少字符后重试。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.error.unsupportedVersion": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This recovery key requires a newer version of AnyDoor."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此恢复密钥需要更新版本的 AnyDoor。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "This recovery key requires a newer version of AnyDoor." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此恢复密钥需要更新版本的 AnyDoor。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.error.wrongKey": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This recovery key does not match the current iCloud sync collection."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此恢复密钥与当前的 iCloud 同步集合不匹配。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "This recovery key does not match the current iCloud sync collection." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此恢复密钥与当前的 iCloud 同步集合不匹配。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.error.keyUnavailable": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The sync encryption key is not available in Keychain right now."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前无法从钥匙串读取同步加密密钥。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The sync encryption key is not available in Keychain right now." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前无法从钥匙串读取同步加密密钥。" } }
       }
     },
     "settings.clipboard.sync.recoveryKey.error.unavailable": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This recovery key action is not available in the current sync state."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前同步状态下无法执行此恢复密钥操作。"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "This recovery key action is not available in the current sync state." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前同步状态下无法执行此恢复密钥操作。" } }
       }
     },
     "settings.clipboard.sync.retry": {
