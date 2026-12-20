@@ -20381,6 +20381,91 @@
         }
       }
     },
+    "cpu.activity.clear": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空"
+          }
+        }
+      }
+    },
+    "cpu.activity.empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No recent scheduling events yet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无调度记录"
+          }
+        }
+      }
+    },
+    "cpu.activity.processCount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d procs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 进程"
+          }
+        }
+      }
+    },
+    "cpu.activity.restore": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还原"
+          }
+        }
+      }
+    },
+    "cpu.activity.sectionTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent Activity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近调度记录"
+          }
+        }
+      }
+    },
     "cpu.add.action.add": {
       "extractionState": "manual",
       "localizations": {
@@ -20421,30 +20506,47 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No configurable tools or active processes detected yet."
+            "value": "No active process groups detected yet."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "暂未检测到可配置工具或活跃进程"
+            "value": "暂未检测到活跃进程组"
           }
         }
       }
     },
-    "cpu.add.manualHint": {
+    "cpu.add.manualHint.always": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Matching processes will be moved to E-cores via taskpolicy -b."
+            "value": "Matching processes and children stay on E-cores via kernel setpriority (no root). Continues running in the background after closing this window."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "匹配进程将通过 taskpolicy -b 移至能效核（免 root）"
+            "value": "匹配进程及其子进程将通过内核 setpriority 常驻能效核（免 root），关窗后后台持续生效"
+          }
+        }
+      }
+    },
+    "cpu.add.manualHint.never": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Matching processes are permanently shielded from Auto Background Yield and safe background yield."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配进程将被加入白名单，永不受后台自动让路与一键让路影响"
           }
         }
       }
@@ -20455,18 +20557,52 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Process or app name, e.g. python3 / ffmpeg"
+            "value": "Process name or path, e.g. python3 / /Applications/App.app"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输入程序或进程名，如 python3 / ffmpeg"
+            "value": "输入进程名或路径，如 python3 或 /Applications/App.app"
           }
         }
       }
     },
-    "cpu.add.section.processes": {
+    "cpu.add.ruleType.always": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always Throttle"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终限速"
+          }
+        }
+      }
+    },
+    "cpu.add.ruleType.never": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Never Throttle"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永不限制"
+          }
+        }
+      }
+    },
+    "cpu.add.tab.active": {
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -20478,41 +20614,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前高占用进程"
-          }
-        }
-      }
-    },
-    "cpu.add.section.tools": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Configurable Tools"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已检测可配置工具"
-          }
-        }
-      }
-    },
-    "cpu.add.tab.detected": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Detected (This Mac)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "主动检测（本机）"
+            "value": "本机活跃进程"
           }
         }
       }
@@ -20534,6 +20636,91 @@
         }
       }
     },
+    "cpu.autoYield.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When foreground interactivity slows down, heavy non-visible background jobs move to E-cores (also throttles disk IO; auto-releases after 60s user idle so background tasks don't stall)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前台交互变慢时，自动将不可见的后台高负载任务移至能效核（同时限制磁盘 IO；连续 60 秒无人操作时自动放行全速，避免后台任务卡死）"
+          }
+        }
+      }
+    },
+    "cpu.autoYield.status.idle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Idle · Full Speed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无人操作 · 已全速放行"
+          }
+        }
+      }
+    },
+    "cpu.autoYield.status.ready": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ready · Smooth"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待命 · 前台流畅"
+          }
+        }
+      }
+    },
+    "cpu.autoYield.status.yielding": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yielding · %d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "护航中 · %d 组"
+          }
+        }
+      }
+    },
+    "cpu.autoYield.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto Background Yield"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台自动让路"
+          }
+        }
+      }
+    },
     "cpu.banner.undo": {
       "extractionState": "manual",
       "localizations": {
@@ -20547,23 +20734,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "撤销"
-          }
-        }
-      }
-    },
-    "cpu.cores.count": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%d cores"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%d 核"
           }
         }
       }
@@ -20591,13 +20761,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Decrease core cap"
+            "value": "Decrease concurrency"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "减少核心上限"
+            "value": "减少并发核数"
           }
         }
       }
@@ -20608,13 +20778,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Restore All Defaults"
+            "value": "Restore All"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "恢复全部默认"
+            "value": "恢复全部"
           }
         }
       }
@@ -20625,81 +20795,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%d throttled · %d rules · No root"
+            "value": "%d groups (%d procs) throttled · %d rules · No root"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已限速 %d 进程 · %d 条规则 · 免 root"
-          }
-        }
-      }
-    },
-    "cpu.globalCap.footnote": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Applies only to manually added tools set to Follow Global."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全局上限仅作用于已手动添加且设为「跟随全局」的可配置工具"
-          }
-        }
-      }
-    },
-    "cpu.globalCap.label": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Global Cap"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全局上限"
-          }
-        }
-      }
-    },
-    "cpu.header.capFormat": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Global cap %d cores"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全局上限 %d 核"
-          }
-        }
-      }
-    },
-    "cpu.header.unlimited": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Global unlimited"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全局不限制"
+            "value": "已限速 %d 组 (%d 进程) · %d 条规则 · 免 root"
           }
         }
       }
@@ -20710,13 +20812,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Increase core cap"
+            "value": "Increase concurrency"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "增加核心上限"
+            "value": "增加并发核数"
           }
         }
       }
@@ -20772,53 +20874,19 @@
         }
       }
     },
-    "cpu.live.addRule": {
+    "cpu.live.alwaysThrottle": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "+ Rule"
+            "value": "Always Throttle"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "+ 规则"
-          }
-        }
-      }
-    },
-    "cpu.live.batchRestore": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restore All (-B)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全部还原 (-B)"
-          }
-        }
-      }
-    },
-    "cpu.live.batchThrottle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Throttle High-CPU"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "批量移至能效核"
+            "value": "始终限速"
           }
         }
       }
@@ -20846,13 +20914,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scanning active processes..."
+            "value": "Scanning active process groups..."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在采样实时进程..."
+            "value": "正在采样活跃进程组..."
           }
         }
       }
@@ -20863,30 +20931,47 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Move busy processes to E-cores or add a rule"
+            "value": "Grouped by process tree; active apps, audio & VMs stay protected"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "一键移至能效核，或按需加入手动规则"
+            "value": "按进程树聚合；前台窗口、音频与虚拟机自动保护"
           }
         }
       }
     },
-    "cpu.live.inRules": {
+    "cpu.live.memberCount": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Added"
+            "value": "%d procs"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已在规则"
+            "value": "%d 进程"
+          }
+        }
+      }
+    },
+    "cpu.live.moreActionsHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persistent rule options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常驻规则选项"
           }
         }
       }
@@ -20897,13 +20982,47 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "E-Core"
+            "value": "Move to E-Core"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "移至能效核"
+          }
+        }
+      }
+    },
+    "cpu.live.neverThrottle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Never Throttle (Whitelist)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永不限制（白名单）"
+          }
+        }
+      }
+    },
+    "cpu.live.pCoreFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%.1f P"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%.1f P核"
           }
         }
       }
@@ -20920,7 +21039,143 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "还原"
+            "value": "恢复"
+          }
+        }
+      }
+    },
+    "cpu.live.source.auto": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动"
+          }
+        }
+      }
+    },
+    "cpu.live.source.manual": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动"
+          }
+        }
+      }
+    },
+    "cpu.live.source.override": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OS Override"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统覆盖"
+          }
+        }
+      }
+    },
+    "cpu.live.source.rule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "规则"
+          }
+        }
+      }
+    },
+    "cpu.live.whitelistBadge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Whitelist"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "白名单"
+          }
+        }
+      }
+    },
+    "cpu.live.yieldBackground": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yield Heavy Background"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台重活让路"
+          }
+        }
+      }
+    },
+    "cpu.menu.badge.auto": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动"
+          }
+        }
+      }
+    },
+    "cpu.menu.badge.idle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Idle"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空闲"
           }
         }
       }
@@ -20942,36 +21197,104 @@
         }
       }
     },
-    "cpu.metric.headroom": {
+    "cpu.metric.interactivity": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Headroom"
+            "value": "Interactivity"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "前台余量"
+            "value": "交互响应"
           }
         }
       }
     },
-    "cpu.metric.headroomValue": {
+    "cpu.metric.interactivity.highLoad": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%.1f cores"
+            "value": "High P-Load"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%.1f 核"
+            "value": "P 核满载"
+          }
+        }
+      }
+    },
+    "cpu.metric.interactivity.jitter": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jitter %.1fms"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "抖动 %.1fms"
+          }
+        }
+      }
+    },
+    "cpu.metric.interactivity.queue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queue %d%%"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排队 %d%%"
+          }
+        }
+      }
+    },
+    "cpu.metric.interactivity.smooth": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smooth"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "流畅"
+          }
+        }
+      }
+    },
+    "cpu.metric.interactivity.thermal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thermal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "过热降频"
           }
         }
       }
@@ -21010,19 +21333,53 @@
         }
       }
     },
-    "cpu.palette.globalCap": {
+    "cpu.palette.autoYield.disable": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Set Global Cap: %@"
+            "value": "Disable Auto Background Yield"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "设置全局上限：%@"
+            "value": "关闭后台自动让路"
+          }
+        }
+      }
+    },
+    "cpu.palette.autoYield.enable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Auto Background Yield"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启后台自动让路"
+          }
+        }
+      }
+    },
+    "cpu.palette.groupSubtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%.1f P-cores · %.0f%% CPU · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%.1f P核 · CPU %.0f%% · %@"
           }
         }
       }
@@ -21044,36 +21401,19 @@
         }
       }
     },
-    "cpu.palette.processSubtitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PID %@ · %.0f%% CPU · %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "进程 %@ · CPU %.0f%% · %@"
-          }
-        }
-      }
-    },
     "cpu.palette.restoreThrottled": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Restore All Throttled Processes"
+            "value": "Restore All Throttled Groups"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "还原全部已限速进程"
+            "value": "恢复全部已限速进程组"
           }
         }
       }
@@ -21107,75 +21447,24 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已移至能效核（点击还原）"
+            "value": "已移至能效核（点击恢复）"
           }
         }
       }
     },
-    "cpu.palette.throttleHighCPU": {
+    "cpu.palette.yieldHeavyBackground": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Move High-CPU Processes to E-Cores"
+            "value": "Safe Yield Heavy Background"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将高占用进程移至能效核"
-          }
-        }
-      }
-    },
-    "cpu.preset.balanced": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Balanced"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "均衡"
-          }
-        }
-      }
-    },
-    "cpu.preset.quiet": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quiet"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "静音"
-          }
-        }
-      }
-    },
-    "cpu.preset.unlimited": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unlimited"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不限制"
+            "value": "后台重活安全让路"
           }
         }
       }
@@ -21186,47 +21475,47 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "+ Add App"
+            "value": "+ Add Rule"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "+ 添加程序"
+            "value": "+ 添加规则"
           }
         }
       }
     },
-    "cpu.rules.badge.coreCap": {
+    "cpu.rules.badge.always": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Core Cap"
+            "value": "Always Throttle"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "核数上限"
+            "value": "始终限速"
           }
         }
       }
     },
-    "cpu.rules.badge.eCore": {
+    "cpu.rules.badge.never": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "E-Core"
+            "value": "Whitelist"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "能效核"
+            "value": "永不限制"
           }
         }
       }
@@ -21254,81 +21543,47 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No single app is modified by default. Add an app or tool below to manage it individually."
+            "value": "No persistent process rules yet. Add an always-throttle or whitelist rule to keep active in the background."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "默认不自动修改任何单个程序，点击下方添加需要单独控制的程序或工具"
+            "value": "暂无常驻进程规则。添加始终限速或永不限制白名单，关窗后仍在后台持续生效。"
           }
         }
       }
     },
-    "cpu.rules.hint": {
+    "cpu.rules.processSection.hint": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Only apps you add here are managed"
+            "value": "Always-throttle & whitelist rules stay active after closing this window"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仅控制手动添加的程序，默认零干预"
+            "value": "始终限速与永不限制白名单，关窗后后台持续生效"
           }
         }
       }
     },
-    "cpu.rules.mode.custom": {
+    "cpu.rules.processSection.title": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Custom"
+            "value": "Persistent Process Rules"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自定义"
-          }
-        }
-      }
-    },
-    "cpu.rules.mode.followGlobal": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Follow Global"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "跟随全局"
-          }
-        }
-      }
-    },
-    "cpu.rules.processPolicy": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "E-Core (-b)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "能效核 (-b)"
+            "value": "常驻进程规则"
           }
         }
       }
@@ -21339,52 +21594,987 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Remove rule and restore default"
+            "value": "Remove rule and restore original value"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "删除规则并恢复默认"
+            "value": "删除规则并恢复原值"
           }
         }
       }
     },
-    "cpu.tab.liveProcesses": {
+    "cpu.store.banner.addedAlwaysRule": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Live High-CPU"
+            "value": "Added always-throttle rule for %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "实时高占用进程"
+            "value": "已为 %@ 添加始终限速规则"
           }
         }
       }
     },
-    "cpu.tab.manualRules": {
+    "cpu.store.banner.addedWhitelist": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Manual Rules"
+            "value": "Added never-throttle whitelist for %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已手动设置的程序"
+            "value": "已将 %@ 加入永不限制白名单"
           }
         }
       }
     },
-    "cpu.tool.currentCap": {
+    "cpu.store.banner.configuredTool": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configured %@ to %d cores"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已配置 %@ 并发为 %d 核"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.enabledAlwaysRule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled always-throttle rule for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用 %@ 始终限速规则"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.enabledToolRule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled %@ rule (%d cores)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用 %@ 规则（%d 核）"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.enabledWhitelist": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled whitelist for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用 %@ 白名单"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.movedGroup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %@ (%d procs) to E-cores"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@（%d 进程）移至能效核"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.noEligibleGroups": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No eligible heavy background groups to yield"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有需要让路的后台高占用进程组"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.pausedAlwaysRule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused always-throttle rule for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停 %@ 始终限速规则"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.pausedToolRule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused %@ rule and restored original setting"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停 %@ 规则并恢复原值"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.pausedWhitelist": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused whitelist for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停 %@ 白名单"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.removedRule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed %@ rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除 %@ 规则"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.restoredAllDefaults": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored all defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复全部默认设置"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.restoredCount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored %d processes to default scheduling"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复 %d 个进程为默认调度"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.restoredGroup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored %@ to default scheduling"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复 %@ 为默认调度"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.restoredTarget": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复 %@"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.updatedTool": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated %@ to %d cores"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 并发设为 %d 核"
+          }
+        }
+      }
+    },
+    "cpu.store.banner.yieldedGroups": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %d background groups (%d procs) to E-cores"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %d 个后台进程组（%d 进程）移至能效核"
+          }
+        }
+      }
+    },
+    "cpu.store.error.throttleFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to throttle %@ (PID %d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法限速 %@（PID %d）"
+          }
+        }
+      }
+    },
+    "cpu.store.preview.alwaysThrottle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always throttle %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终限速 %@"
+          }
+        }
+      }
+    },
+    "cpu.store.preview.restorePIDs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default kernel priority · %d PIDs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认调度 · %d 个进程"
+          }
+        }
+      }
+    },
+    "cpu.store.preview.throttlePIDs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kernel E-core priority · %d PIDs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内核能效核调度 · %d 个进程"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.activatedFrontmost": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activated to frontmost"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用切回前台，已立即恢复"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.alwaysRule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always-throttle rule (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常驻限速规则（%@）"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.autoYieldContention": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Yield: foreground contention"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动让路：前台算力争用"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.autoYieldDisabled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto Background Yield disabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭后台自动让路"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.autoYieldJitter": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Yield: jitter %.1fms"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动让路：交互抖动 %.1fms"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.autoYieldQueue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Yield: foreground queue %d%%"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动让路：前台排队 %d%%"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.autoYieldThermal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Yield: thermal pressure"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动让路：设备过热降频"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.idleReleased": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "User idle ≥ 60s, released background tasks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连续 60 秒无人操作，已放行后台任务"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.manualRestore": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual restore"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动恢复默认调度"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.manualThrottle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual E-core throttle"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动移至能效核"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.orphanRecovered": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored orphaned throttles on launch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动时自动恢复上次遗留的限速"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.pausedAlwaysRule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused always-throttle rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停常驻限速规则"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.protectedByWhitelist": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protected by whitelist rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "受白名单规则保护"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.removedAlwaysRule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed always-throttle rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除常驻限速规则"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.replacedByWhitelist": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replaced by never-throttle whitelist"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换为永不限制白名单"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.restoreAllDefaults": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored all defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复全部默认设置"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.restoreAllThrottled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore all throttled processes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复全部已限速进程"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.restoredFromLog": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored from activity log"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从调度记录一键还原"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.safeBackgroundYield": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Safe background yield"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台重活安全让路"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.systemOverride": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS externally cleared background priority"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 系统已外部覆盖能效核标记"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.toolConfigured": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configured %@ to %d cores"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已配置 %@ 并发为 %d 核"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.toolEnabled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled %@ rule (%d cores)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用 %@ 规则（%d 核）"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.toolRemoved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed %@ rule and restored original config"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除 %@ 规则并恢复原始配置"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.toolRestored": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored %@ original config"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复 %@ 原始配置"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.toolUpdated": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated %@ to %d cores"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新 %@ 并发为 %d 核"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.undoBackgroundYield": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo background yield"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销后台重活让路"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.undoManualThrottle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo manual throttle"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销手动限速"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.undoRestore": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo restore"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销恢复操作"
+          }
+        }
+      }
+    },
+    "cpu.store.reason.workloadIdle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background workload became idle"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台任务负载已回落"
+          }
+        }
+      }
+    },
+    "cpu.store.recoveredTarget": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recovered %d processes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动恢复 %d 个进程"
+          }
+        }
+      }
+    },
+    "cpu.tab.liveGroups": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live Groups"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时高占用"
+          }
+        }
+      }
+    },
+    "cpu.tab.rulesAndTools": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rules & Tools"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "规则与工具"
+          }
+        }
+      }
+    },
+    "cpu.tool.addButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+ Manage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+ 添加配置"
+          }
+        }
+      }
+    },
+    "cpu.tool.cargoOverrideHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "May be overridden by project .cargo/config.toml"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能被项目内 .cargo/config.toml 覆盖"
+          }
+        }
+      }
+    },
+    "cpu.tool.currentDefault": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current: Default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前：默认"
+          }
+        }
+      }
+    },
+    "cpu.tool.currentValue": {
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -21396,7 +22586,109 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前配置：%d 核"
+            "value": "当前：%d 核"
+          }
+        }
+      }
+    },
+    "cpu.tool.detectedLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detected on this Mac"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到本机工具"
+          }
+        }
+      }
+    },
+    "cpu.tool.empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Xcode, Cargo, or OrbStack detected on this Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未检测到 Xcode、Cargo 或 OrbStack"
+          }
+        }
+      }
+    },
+    "cpu.tool.nextBuildNote": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Writes tool config; applies to the next build"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入工具配置，对下次构建生效"
+          }
+        }
+      }
+    },
+    "cpu.tool.originalDefault": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original: Default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原值：默认"
+          }
+        }
+      }
+    },
+    "cpu.tool.originalValue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original: %d cores"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原值：%d 核"
+          }
+        }
+      }
+    },
+    "cpu.tool.sectionTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dev Tool Concurrency"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开发工具并发配置"
           }
         }
       }
@@ -21418,40 +22710,6 @@
         }
       }
     },
-    "cpu.topology.budgetZone": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cap (%dP)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全局预算 (%dP)"
-          }
-        }
-      }
-    },
-    "cpu.topology.dragHint": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Drag divider to set cap"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "拖动蓝线调整上限"
-          }
-        }
-      }
-    },
     "cpu.topology.eCores": {
       "extractionState": "manual",
       "localizations": {
@@ -21469,19 +22727,36 @@
         }
       }
     },
-    "cpu.topology.reservedZone": {
+    "cpu.topology.loadTag": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reserved (%dP)"
+            "value": "1m Load %.2f"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "前台保留 (%dP)"
+            "value": "1分负载 %.2f"
+          }
+        }
+      }
+    },
+    "cpu.topology.pCores": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "P-Cores (%dP)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "性能核 (%dP)"
           }
         }
       }

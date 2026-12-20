@@ -1,10 +1,13 @@
 import Darwin
 import Foundation
+import IOKit
 
 struct CPUProcessScanResult: Sendable {
-    let topProcesses: [CPUProcessInfo]
-    let allUserProcesses: [CPUProcessInfo]
+    let groups: [CPUProcessGroup]
+    let allUserProcesses: [CPUProcessSample]
+    let aliveUserIdentities: Set<CPUProcessIdentity>
     let aliveUserPIDs: Set<pid_t>
+    let sampleDurationSec: Double
 }
 
 actor CPUTopologyMonitor {
@@ -15,25 +18,93 @@ actor CPUTopologyMonitor {
         let nice: UInt32
     }
 
-    private let runner: any SubprocessRunning
-    private var previousTicks: [CoreTicks]?
+    private struct ProcessRusageBaseline: Sendable {
+        let totalTicks: UInt64
+        let pTicks: UInt64
+        let sampleMachTime: UInt64
+    }
 
-    private static let excludedProcessNames: Set<String> = [
-        "kernel_task",
-        "ps",
-        "AnyDoor"
+    private struct FrontmostRusageBaseline: Sendable {
+        let pid: pid_t
+        let startAbstime: UInt64
+        let runnableTicks: UInt64
+        let totalCPUTicks: UInt64
+        let sampleMachTime: UInt64
+    }
+
+    private struct RawProcessEntry {
+        let identity: CPUProcessIdentity
+        let ppid: pid_t
+        let name: String
+        let executablePath: String?
+        let bundlePath: String?
+        let totalTicks: UInt64
+        let pTicks: UInt64
+        let memoryMB: Double
+        let isKernelBG: Bool
+        let sampleMachTime: UInt64
+    }
+
+    nonisolated static let procFlagExtDarwinBG: UInt32 = 0x10000
+
+    private static let machTicksToSeconds: Double = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        let numer = Double(info.numer == 0 ? 1 : info.numer)
+        let denom = Double(info.denom == 0 ? 1 : info.denom)
+        return (numer / denom) / 1_000_000_000.0
+    }()
+
+    private static let shellBoundaryNames: Set<String> = [
+        "zsh",
+        "bash",
+        "fish",
+        "sh",
+        "tcsh",
+        "csh",
+        "dash",
+        "ksh",
+        "login",
+        "tmux",
+        "screen",
+        "sshd",
+        "su",
+        "sudo",
+        "launchd"
     ]
 
-    init(runner: any SubprocessRunning = ProcessRunner()) {
-        self.runner = runner
-    }
+    private static let excludedProcessNames: Set<String> = [
+        "kernel_task"
+    ]
+
+    private var previousTicks: [CoreTicks]?
+    private var previousFrontmost: FrontmostRusageBaseline?
+    private var previousRusageByIdentity: [CPUProcessIdentity: ProcessRusageBaseline] = [:]
+    private var cachedExecutablePaths: [CPUProcessIdentity: String] = [:]
+    private var lastScanMachTime: UInt64 = 0
+
+    init() {}
 
     nonisolated static func readHardwareTopology() -> CPUHardwareTopology {
         let rawBrand = sysctlString("machdep.cpu.brand_string")?.trimmingCharacters(in: .whitespacesAndNewlines)
         let brandName = (rawBrand?.isEmpty == false) ? rawBrand! : "Mac CPU"
         let total = max(1, sysctlInt("hw.ncpu") ?? ProcessInfo.processInfo.processorCount)
-        let perfLevels = sysctlInt("hw.nperflevels") ?? 1
 
+        if let deviceTreeClusters = readDeviceTreeCoreClusters(expectedCount: total) {
+            let pCores = deviceTreeClusters.filter { $0 == .performance }.count
+            let eCores = deviceTreeClusters.filter { $0 == .efficiency }.count
+            if pCores + eCores == total {
+                return CPUHardwareTopology(
+                    brandName: brandName,
+                    totalCores: total,
+                    performanceCores: pCores,
+                    efficiencyCores: eCores,
+                    coreClusters: deviceTreeClusters
+                )
+            }
+        }
+
+        let perfLevels = sysctlInt("hw.nperflevels") ?? 1
         if perfLevels >= 2 {
             let level0Name = sysctlString("hw.perflevel0.name")?.lowercased() ?? "performance"
             let level0Cores = sysctlInt("hw.perflevel0.logicalcpu") ?? 0
@@ -50,11 +121,15 @@ actor CPUTopologyMonitor {
             }
 
             if pCores > 0 && eCores > 0 && pCores + eCores == total {
+                let fallbackClusters =
+                    Array(repeating: CPUCoreCluster.efficiency, count: eCores) +
+                    Array(repeating: CPUCoreCluster.performance, count: pCores)
                 return CPUHardwareTopology(
                     brandName: brandName,
                     totalCores: total,
                     performanceCores: pCores,
-                    efficiencyCores: eCores
+                    efficiencyCores: eCores,
+                    coreClusters: fallbackClusters
                 )
             }
         }
@@ -63,17 +138,29 @@ actor CPUTopologyMonitor {
             brandName: brandName,
             totalCores: total,
             performanceCores: total,
-            efficiencyCores: 0
+            efficiencyCores: 0,
+            coreClusters: Array(repeating: .performance, count: total)
         )
     }
 
     func resetBaseline() {
         previousTicks = nil
+        previousFrontmost = nil
+        previousRusageByIdentity.removeAll()
+        cachedExecutablePaths.removeAll()
+        lastScanMachTime = 0
     }
 
-    func sampleSystem(topology: CPUHardwareTopology) async -> CPUSystemSnapshot {
+    func sampleFastFrontmostAndSystem(
+        topology: CPUHardwareTopology,
+        frontmostPID: pid_t? = nil,
+        interactionJitterP95Ms: Double = 0
+    ) async -> CPUSystemSnapshot {
         if previousTicks == nil {
             previousTicks = Self.readCoreTicks()
+            if let pid = frontmostPID, pid > 1 {
+                _ = sampleFrontmostRunnableRatio(pid: pid)
+            }
             try? await Task.sleep(for: .milliseconds(160))
         }
 
@@ -103,50 +190,41 @@ actor CPUTopologyMonitor {
 
         var performanceSamples: [CPUCoreSample] = []
         var efficiencySamples: [CPUCoreSample] = []
+        performanceSamples.reserveCapacity(topology.performanceCores)
+        efficiencySamples.reserveCapacity(topology.efficiencyCores)
 
-        if topology.efficiencyCores > 0,
-           currentTicks.count >= topology.efficiencyCores + topology.performanceCores {
-            let eCount = topology.efficiencyCores
-            let pCount = topology.performanceCores
-            efficiencySamples.reserveCapacity(eCount)
-            performanceSamples.reserveCapacity(pCount)
-
-            for idx in 0..<eCount {
-                efficiencySamples.append(
-                    CPUCoreSample(
-                        id: idx,
-                        cluster: .efficiency,
-                        clusterIndex: idx,
-                        label: "E\(idx)",
-                        utilization: utilizations[idx]
-                    )
-                )
+        var pOrdinal = 0
+        var eOrdinal = 0
+        for hwIndex in 0..<currentTicks.count {
+            let cluster: CPUCoreCluster
+            if hwIndex < topology.coreClusters.count {
+                cluster = topology.coreClusters[hwIndex]
+            } else {
+                cluster = .performance
             }
-
-            for offset in 0..<pCount {
-                let hwIndex = eCount + offset
+            switch cluster {
+            case .performance:
                 performanceSamples.append(
                     CPUCoreSample(
                         id: hwIndex,
                         cluster: .performance,
-                        clusterIndex: offset,
-                        label: "P\(offset)",
+                        clusterIndex: pOrdinal,
+                        label: "P\(pOrdinal)",
                         utilization: utilizations[hwIndex]
                     )
                 )
-            }
-        } else {
-            performanceSamples.reserveCapacity(currentTicks.count)
-            for idx in 0..<currentTicks.count {
-                performanceSamples.append(
+                pOrdinal += 1
+            case .efficiency:
+                efficiencySamples.append(
                     CPUCoreSample(
-                        id: idx,
-                        cluster: .performance,
-                        clusterIndex: idx,
-                        label: "P\(idx)",
-                        utilization: utilizations[idx]
+                        id: hwIndex,
+                        cluster: .efficiency,
+                        clusterIndex: eOrdinal,
+                        label: "E\(eOrdinal)",
+                        utilization: utilizations[hwIndex]
                     )
                 )
+                eOrdinal += 1
             }
         }
 
@@ -157,16 +235,26 @@ actor CPUTopologyMonitor {
             ? 0.0
             : efficiencySamples.reduce(0.0) { $0 + $1.utilization } / Double(efficiencySamples.count)
 
+        let frontmostRatio: Double
+        if let pid = frontmostPID, pid > 1 {
+            frontmostRatio = sampleFrontmostRunnableRatio(pid: pid)
+        } else {
+            previousFrontmost = nil
+            frontmostRatio = 0.0
+        }
+
         let load1m = Self.readLoadAverage1m()
-        let normalizedLoad = load1m / Double(max(1, topology.totalCores))
         let thermal = ProcessInfo.processInfo.thermalState
-        let lagLevel = Self.computeLagLevel(
+        let clampedJitter = max(0.0, interactionJitterP95Ms)
+        let lagSignal = Self.computeLagSignal(
             pCoreAverage: pAverage,
-            normalizedLoad: normalizedLoad,
+            frontmostRunnableRatio: frontmostRatio,
+            interactionJitterP95Ms: clampedJitter,
             thermalState: thermal
         )
 
-        let headroomExact = Double(max(1, performanceSamples.count)) * max(0.0, 1.0 - pAverage)
+        let pCount = performanceSamples.isEmpty ? max(1, currentTicks.count) : performanceSamples.count
+        let headroomExact = Double(pCount) * max(0.0, 1.0 - pAverage)
         let headroomCores = max(0, Int(headroomExact.rounded()))
 
         return CPUSystemSnapshot(
@@ -175,52 +263,112 @@ actor CPUTopologyMonitor {
             eCoreAverage: eAverage,
             loadAverage1m: load1m,
             thermalState: thermal,
-            lagLevel: lagLevel,
+            frontmostRunnableRatio: frontmostRatio,
+            interactionJitterP95Ms: clampedJitter,
+            lagSignal: lagSignal,
             headroomCores: headroomCores
         )
     }
 
-    func scanProcesses(throttledPIDs: Set<pid_t>, limit: Int = 15) async -> CPUProcessScanResult {
-        let currentUID = getuid()
-        let selfPID = getpid()
-
-        guard let result = try? await runner.run(
-            URL(fileURLWithPath: "/bin/ps"),
-            arguments: ["-Ao", "pid=,uid=,pcpu=,rss=,comm="],
-            timeout: .seconds(2)
-        ), !result.timedOut, result.exit == 0 else {
-            return CPUProcessScanResult(topProcesses: [], allUserProcesses: [], aliveUserPIDs: [])
+    func scanProcessSnapshot(
+        currentUID: uid_t = getuid(),
+        warmUpIfEmpty: Bool = true
+    ) async -> CPUProcessScanResult {
+        if warmUpIfEmpty && previousRusageByIdentity.isEmpty {
+            let seedEntries = collectRawUserProcesses(currentUID: currentUID)
+            for entry in seedEntries {
+                previousRusageByIdentity[entry.identity] = ProcessRusageBaseline(
+                    totalTicks: entry.totalTicks,
+                    pTicks: entry.pTicks,
+                    sampleMachTime: entry.sampleMachTime
+                )
+            }
+            lastScanMachTime = mach_absolute_time()
+            try? await Task.sleep(for: .milliseconds(160))
         }
 
+        let scanMachTime = mach_absolute_time()
+        let scanDurationSec = lastScanMachTime > 0
+            ? Double(scanMachTime &- lastScanMachTime) * Self.machTicksToSeconds
+            : 0.0
+        lastScanMachTime = scanMachTime
+
+        let rawEntries = collectRawUserProcesses(currentUID: currentUID)
+
+        var nextBaselines: [CPUProcessIdentity: ProcessRusageBaseline] = [:]
+        nextBaselines.reserveCapacity(rawEntries.count)
+        var nextPathCache: [CPUProcessIdentity: String] = [:]
+        nextPathCache.reserveCapacity(rawEntries.count)
+
+        var aliveIdentities = Set<CPUProcessIdentity>()
+        aliveIdentities.reserveCapacity(rawEntries.count)
         var alivePIDs = Set<pid_t>()
-        var userProcesses: [CPUProcessInfo] = []
+        alivePIDs.reserveCapacity(rawEntries.count)
 
-        for rawLine in result.stdout.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard let parsed = Self.parsePSLine(rawLine) else { continue }
-            guard parsed.uid == currentUID else { continue }
-            guard parsed.pid > 1 && parsed.pid != selfPID else { continue }
+        var samples: [CPUProcessSample] = []
+        samples.reserveCapacity(rawEntries.count)
 
-            alivePIDs.insert(parsed.pid)
+        for entry in rawEntries {
+            aliveIdentities.insert(entry.identity)
+            alivePIDs.insert(entry.identity.pid)
 
-            let displayName = Self.processDisplayName(from: parsed.comm)
-            guard !displayName.isEmpty, !Self.excludedProcessNames.contains(displayName) else { continue }
-            let executablePath = Self.resolveExecutablePath(for: parsed.pid, comm: parsed.comm)
+            if let path = entry.executablePath {
+                nextPathCache[entry.identity] = path
+            }
 
-            userProcesses.append(
-                CPUProcessInfo(
-                    pid: parsed.pid,
-                    name: displayName,
-                    executablePath: executablePath,
-                    cpuPercent: parsed.cpuPercent,
-                    memoryMB: parsed.rssKB / 1024.0,
-                    isThrottled: throttledPIDs.contains(parsed.pid)
+            var totalCPUUsage = 0.0
+            var pCoreUsage = 0.0
+
+            if let prev = previousRusageByIdentity[entry.identity] {
+                let dtTicks = entry.sampleMachTime >= prev.sampleMachTime
+                    ? (entry.sampleMachTime - prev.sampleMachTime)
+                    : 0
+                let dtSec = Double(dtTicks) * Self.machTicksToSeconds
+                if dtSec >= 0.05 {
+                    let deltaTotalTicks = entry.totalTicks >= prev.totalTicks
+                        ? (entry.totalTicks - prev.totalTicks)
+                        : 0
+                    let deltaPTicks = entry.pTicks >= prev.pTicks
+                        ? (entry.pTicks - prev.pTicks)
+                        : 0
+                    let deltaTotalSec = Double(deltaTotalTicks) * Self.machTicksToSeconds
+                    let deltaPSec = Double(deltaPTicks) * Self.machTicksToSeconds
+                    totalCPUUsage = max(0.0, deltaTotalSec / dtSec)
+                    pCoreUsage = min(totalCPUUsage, max(0.0, deltaPSec / dtSec))
+                }
+            }
+
+            nextBaselines[entry.identity] = ProcessRusageBaseline(
+                totalTicks: entry.totalTicks,
+                pTicks: entry.pTicks,
+                sampleMachTime: entry.sampleMachTime
+            )
+
+            samples.append(
+                CPUProcessSample(
+                    identity: entry.identity,
+                    ppid: entry.ppid,
+                    name: entry.name,
+                    executablePath: entry.executablePath,
+                    bundlePath: entry.bundlePath,
+                    pCoreUsage: pCoreUsage,
+                    totalCPUUsage: totalCPUUsage,
+                    memoryMB: entry.memoryMB,
+                    isKernelBG: entry.isKernelBG
                 )
             )
         }
 
-        userProcesses.sort { lhs, rhs in
-            if lhs.cpuPercent != rhs.cpuPercent {
-                return lhs.cpuPercent > rhs.cpuPercent
+        previousRusageByIdentity = nextBaselines
+        cachedExecutablePaths = nextPathCache
+
+        let groups = Self.buildProcessGroups(from: samples)
+        let sortedSamples = samples.sorted { lhs, rhs in
+            if lhs.pCoreUsage != rhs.pCoreUsage {
+                return lhs.pCoreUsage > rhs.pCoreUsage
+            }
+            if lhs.totalCPUUsage != rhs.totalCPUUsage {
+                return lhs.totalCPUUsage > rhs.totalCPUUsage
             }
             if lhs.memoryMB != rhs.memoryMB {
                 return lhs.memoryMB > rhs.memoryMB
@@ -228,15 +376,12 @@ actor CPUTopologyMonitor {
             return lhs.pid < rhs.pid
         }
 
-        var top = Array(userProcesses.prefix(limit))
-        let topPIDs = Set(top.map(\.pid))
-        let missingThrottled = userProcesses.filter { throttledPIDs.contains($0.pid) && !topPIDs.contains($0.pid) }
-        top.append(contentsOf: missingThrottled)
-
         return CPUProcessScanResult(
-            topProcesses: top,
-            allUserProcesses: userProcesses,
-            aliveUserPIDs: alivePIDs
+            groups: groups,
+            allUserProcesses: sortedSamples,
+            aliveUserIdentities: aliveIdentities,
+            aliveUserPIDs: alivePIDs,
+            sampleDurationSec: scanDurationSec
         )
     }
 
@@ -255,56 +400,449 @@ actor CPUTopologyMonitor {
         return procLower.hasPrefix(targetLower + " ")
     }
 
-    private struct ParsedPSRow {
-        let pid: pid_t
-        let uid: uid_t
-        let cpuPercent: Double
-        let rssKB: Double
-        let comm: String
-    }
+    private func sampleFrontmostRunnableRatio(pid: pid_t) -> Double {
+        guard let rusage = Self.readProcessRusage(pid: pid) else {
+            previousFrontmost = nil
+            return 0.0
+        }
+        let now = mach_absolute_time()
+        let totalCPUTicks = rusage.ri_user_time &+ rusage.ri_system_time
+        let runnableTicks = rusage.ri_runnable_time
+        let current = FrontmostRusageBaseline(
+            pid: pid,
+            startAbstime: rusage.ri_proc_start_abstime,
+            runnableTicks: runnableTicks,
+            totalCPUTicks: totalCPUTicks,
+            sampleMachTime: now
+        )
 
-    private nonisolated static func parsePSLine(_ line: Substring) -> ParsedPSRow? {
-        var cursor = line.startIndex
-        let end = line.endIndex
+        defer { previousFrontmost = current }
 
-        func nextToken() -> Substring? {
-            while cursor < end && line[cursor].isWhitespace {
-                cursor = line.index(after: cursor)
-            }
-            guard cursor < end else { return nil }
-            let start = cursor
-            while cursor < end && !line[cursor].isWhitespace {
-                cursor = line.index(after: cursor)
-            }
-            return line[start..<cursor]
+        guard let prev = previousFrontmost,
+              prev.pid == current.pid,
+              prev.startAbstime == current.startAbstime else {
+            return 0.0
         }
 
-        guard let pidTok = nextToken(), let pid = pid_t(pidTok),
-              let uidTok = nextToken(), let uid = uid_t(uidTok),
-              let cpuTok = nextToken(), let cpu = Double(cpuTok),
-              let rssTok = nextToken(), let rss = Double(rssTok) else {
+        let dtTicks = now >= prev.sampleMachTime ? (now - prev.sampleMachTime) : 0
+        let dtSec = Double(dtTicks) * Self.machTicksToSeconds
+        guard dtSec >= 0.08 else { return 0.0 }
+
+        let deltaRunnableTicks = current.runnableTicks >= prev.runnableTicks
+            ? (current.runnableTicks - prev.runnableTicks)
+            : 0
+        let deltaCPUTicks = current.totalCPUTicks >= prev.totalCPUTicks
+            ? (current.totalCPUTicks - prev.totalCPUTicks)
+            : 0
+
+        let deltaRunnableSec = Double(deltaRunnableTicks) * Self.machTicksToSeconds
+        let deltaWaitTicks = deltaRunnableTicks > deltaCPUTicks
+            ? (deltaRunnableTicks - deltaCPUTicks)
+            : 0
+        let deltaWaitSec = Double(deltaWaitTicks) * Self.machTicksToSeconds
+
+        guard deltaRunnableSec >= 0.05 && deltaWaitSec >= 0.015 else {
+            return 0.0
+        }
+        return min(1.0, max(0.0, deltaWaitSec / deltaRunnableSec))
+    }
+
+    private func collectRawUserProcesses(currentUID: uid_t) -> [RawProcessEntry] {
+        let selfPID = getpid()
+        let pids = Self.listAllPIDs()
+        var entries: [RawProcessEntry] = []
+        entries.reserveCapacity(min(pids.count, 512))
+
+        for pid in pids {
+            guard pid > 1 && pid != selfPID else { continue }
+            guard let bsdInfo = Self.readBSDInfo(pid: pid) else { continue }
+            guard bsdInfo.pbi_uid == currentUID else { continue }
+            guard bsdInfo.pbi_status != 5 else { continue }
+            guard (bsdInfo.pbi_flags & UInt32(PROC_FLAG_INEXIT)) == 0 else { continue }
+
+            let identity = CPUProcessIdentity(
+                pid: pid,
+                startTimeSec: bsdInfo.pbi_start_tvsec
+            )
+
+            let executablePath: String?
+            if let cached = cachedExecutablePaths[identity] {
+                executablePath = cached
+            } else {
+                executablePath = Self.resolveExecutablePath(for: pid)
+            }
+
+            let displayName = Self.resolveProcessName(bsdInfo: bsdInfo, executablePath: executablePath)
+            guard !displayName.isEmpty, !Self.excludedProcessNames.contains(displayName) else {
+                continue
+            }
+
+            let bundlePath = CPUExclusions.appBundleHostPath(from: executablePath)
+            let isKernelBG = (bsdInfo.pbi_flags & Self.procFlagExtDarwinBG) != 0
+
+            let nowMach = mach_absolute_time()
+            let totalTicks: UInt64
+            let pTicks: UInt64
+            let memoryMB: Double
+
+            if let rusage = Self.readProcessRusage(pid: pid) {
+                totalTicks = rusage.ri_user_time &+ rusage.ri_system_time
+                pTicks = rusage.ri_user_ptime &+ rusage.ri_system_ptime
+                let memBytes = rusage.ri_phys_footprint > 0 ? rusage.ri_phys_footprint : rusage.ri_resident_size
+                memoryMB = Double(memBytes) / (1024.0 * 1024.0)
+            } else {
+                totalTicks = 0
+                pTicks = 0
+                memoryMB = 0
+            }
+
+            entries.append(
+                RawProcessEntry(
+                    identity: identity,
+                    ppid: pid_t(bsdInfo.pbi_ppid),
+                    name: displayName,
+                    executablePath: executablePath,
+                    bundlePath: bundlePath,
+                    totalTicks: totalTicks,
+                    pTicks: pTicks,
+                    memoryMB: memoryMB,
+                    isKernelBG: isKernelBG,
+                    sampleMachTime: nowMach
+                )
+            )
+        }
+
+        return entries
+    }
+
+    private nonisolated static func buildProcessGroups(from samples: [CPUProcessSample]) -> [CPUProcessGroup] {
+        guard !samples.isEmpty else { return [] }
+
+        let sampleByPID = Dictionary(
+            samples.map { ($0.pid, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        var bundleMembers: [String: [CPUProcessSample]] = [:]
+        for sample in samples {
+            if let bundle = sample.bundlePath {
+                bundleMembers[bundle, default: []].append(sample)
+            }
+        }
+
+        var bundleHostByPath: [String: CPUProcessSample] = [:]
+        for (bundlePath, members) in bundleMembers {
+            let mainPrefix = bundlePath + "/Contents/MacOS/"
+            let best = members.min { lhs, rhs in
+                let lhsMain = lhs.executablePath?.hasPrefix(mainPrefix) == true
+                let rhsMain = rhs.executablePath?.hasPrefix(mainPrefix) == true
+                if lhsMain != rhsMain { return lhsMain }
+
+                let lhsParentSameBundle = sampleByPID[lhs.ppid]?.bundlePath == bundlePath
+                let rhsParentSameBundle = sampleByPID[rhs.ppid]?.bundlePath == bundlePath
+                if lhsParentSameBundle != rhsParentSameBundle { return !lhsParentSameBundle }
+
+                let lhsLen = lhs.executablePath?.count ?? Int.max
+                let rhsLen = rhs.executablePath?.count ?? Int.max
+                if lhsLen != rhsLen { return lhsLen < rhsLen }
+
+                return lhs.pid < rhs.pid
+            }
+            if let best {
+                bundleHostByPath[bundlePath] = best
+            }
+        }
+
+        func resolveRoot(for sample: CPUProcessSample) -> CPUProcessSample {
+            var current = sample
+            var visited = Set<pid_t>([sample.pid])
+
+            while let parent = sampleByPID[current.ppid], !visited.contains(parent.pid) {
+                visited.insert(parent.pid)
+
+                if shellBoundaryNames.contains(parent.name.lowercased()) {
+                    break
+                }
+
+                if let parentBundle = parent.bundlePath {
+                    if current.bundlePath == parentBundle {
+                        current = parent
+                        continue
+                    }
+                    break
+                }
+
+                current = parent
+            }
+
+            if let rootBundle = current.bundlePath,
+               let host = bundleHostByPath[rootBundle] {
+                let parentInMap = sampleByPID[current.ppid]
+                let hasExternalParent = parentInMap != nil && parentInMap?.bundlePath != rootBundle
+                if !hasExternalParent {
+                    return host
+                }
+            }
+
+            return current
+        }
+
+        var membersByRootID: [CPUProcessIdentity: [CPUProcessSample]] = [:]
+        var rootByID: [CPUProcessIdentity: CPUProcessSample] = [:]
+
+        for sample in samples {
+            let root = resolveRoot(for: sample)
+            rootByID[root.identity] = root
+            membersByRootID[root.identity, default: []].append(sample)
+        }
+
+        var groups: [CPUProcessGroup] = []
+        groups.reserveCapacity(rootByID.count)
+
+        for (rootIdentity, root) in rootByID {
+            let rawMembers = membersByRootID[rootIdentity] ?? [root]
+            let sortedMembers = rawMembers.sorted { lhs, rhs in
+                if lhs.identity == rootIdentity { return true }
+                if rhs.identity == rootIdentity { return false }
+                if lhs.pCoreUsage != rhs.pCoreUsage { return lhs.pCoreUsage > rhs.pCoreUsage }
+                if lhs.totalCPUUsage != rhs.totalCPUUsage { return lhs.totalCPUUsage > rhs.totalCPUUsage }
+                return lhs.pid < rhs.pid
+            }
+
+            let pCoreUsage = sortedMembers.reduce(0.0) { $0 + $1.pCoreUsage }
+            let totalCPUUsage = sortedMembers.reduce(0.0) { $0 + $1.totalCPUUsage }
+            let memoryMB = sortedMembers.reduce(0.0) { $0 + $1.memoryMB }
+            let throttledCount = sortedMembers.filter(\.isKernelBG).count
+
+            let activeMembers = sortedMembers.filter { $0.totalCPUUsage >= 0.02 }
+            let basis = activeMembers.isEmpty ? sortedMembers : activeMembers
+            let basisThrottled = basis.filter(\.isKernelBG).count
+            let isKernelThrottled = root.isKernelBG || (basisThrottled * 2 > basis.count)
+
+            let isBundleHost: Bool
+            if let bundlePath = root.bundlePath,
+               bundleHostByPath[bundlePath]?.identity == rootIdentity {
+                isBundleHost = true
+            } else {
+                isBundleHost = false
+            }
+
+            let groupID: String
+            let displayName: String
+            if isBundleHost, let bundlePath = root.bundlePath {
+                groupID = "bundle:\(bundlePath)"
+                let baseName = ((bundlePath as NSString).lastPathComponent as NSString).deletingPathExtension
+                displayName = baseName.isEmpty ? root.name : baseName
+            } else {
+                groupID = "proc:\(rootIdentity.id)"
+                displayName = root.name
+            }
+
+            groups.append(
+                CPUProcessGroup(
+                    id: groupID,
+                    rootIdentity: rootIdentity,
+                    displayName: displayName,
+                    executablePath: root.executablePath,
+                    bundlePath: root.bundlePath,
+                    memberIdentities: sortedMembers.map(\.identity),
+                    memberSamples: sortedMembers,
+                    memberCount: sortedMembers.count,
+                    pCoreUsage: pCoreUsage,
+                    totalCPUUsage: totalCPUUsage,
+                    memoryMB: memoryMB,
+                    isKernelThrottled: isKernelThrottled,
+                    kernelThrottledMemberCount: throttledCount
+                )
+            )
+        }
+
+        groups.sort { lhs, rhs in
+            if lhs.isKernelThrottled != rhs.isKernelThrottled {
+                return lhs.isKernelThrottled
+            }
+            let lhsPCore = lhs.pCoreUsage >= 0.05 ? lhs.pCoreUsage : 0.0
+            let rhsPCore = rhs.pCoreUsage >= 0.05 ? rhs.pCoreUsage : 0.0
+            if lhsPCore != rhsPCore {
+                return lhsPCore > rhsPCore
+            }
+            if lhs.totalCPUUsage != rhs.totalCPUUsage {
+                return lhs.totalCPUUsage > rhs.totalCPUUsage
+            }
+            if lhs.memoryMB != rhs.memoryMB {
+                return lhs.memoryMB > rhs.memoryMB
+            }
+            return lhs.rootIdentity.pid < rhs.rootIdentity.pid
+        }
+
+        return groups
+    }
+
+    private nonisolated static func computeLagSignal(
+        pCoreAverage: Double,
+        frontmostRunnableRatio: Double,
+        interactionJitterP95Ms: Double,
+        thermalState: ProcessInfo.ThermalState
+    ) -> CPULagSignal {
+        if thermalState == .critical || (thermalState == .serious && pCoreAverage >= 0.55) {
+            return .risk(.thermalPressure)
+        }
+        if interactionJitterP95Ms >= 8.0 || (interactionJitterP95Ms >= 4.0 && pCoreAverage >= 0.55) {
+            return .risk(.interactionJitter)
+        }
+        if frontmostRunnableRatio >= 0.20 || (frontmostRunnableRatio >= 0.12 && pCoreAverage >= 0.55) {
+            return .risk(.frontmostQueueDelay)
+        }
+        if pCoreAverage >= 0.85 {
+            return .risk(.highPCoreLoad)
+        }
+        if thermalState == .serious || thermalState == .fair {
+            return .warn(.thermalPressure)
+        }
+        if interactionJitterP95Ms >= 2.5 {
+            return .warn(.interactionJitter)
+        }
+        if frontmostRunnableRatio >= 0.08 {
+            return .warn(.frontmostQueueDelay)
+        }
+        if pCoreAverage >= 0.55 {
+            return .warn(.highPCoreLoad)
+        }
+        return .smooth
+    }
+
+    private nonisolated static func readDeviceTreeCoreClusters(expectedCount: Int) -> [CPUCoreCluster]? {
+        let cpusEntry = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus")
+        guard cpusEntry != 0 else { return nil }
+        defer { IOObjectRelease(cpusEntry) }
+
+        var iterator: io_iterator_t = 0
+        guard IORegistryEntryGetChildIterator(cpusEntry, kIODeviceTreePlane, &iterator) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOObjectRelease(iterator) }
+
+        var clusterByLogicalID: [Int: CPUCoreCluster] = [:]
+        var child = IOIteratorNext(iterator)
+        while child != 0 {
+            defer {
+                IOObjectRelease(child)
+                child = IOIteratorNext(iterator)
+            }
+
+            guard let cluster = readClusterType(from: child) else { continue }
+            guard let logicalID = readLogicalCPUID(from: child) else { continue }
+            if logicalID >= 0 && logicalID < expectedCount {
+                clusterByLogicalID[logicalID] = cluster
+            }
+        }
+
+        guard clusterByLogicalID.count == expectedCount else {
             return nil
         }
 
-        while cursor < end && line[cursor].isWhitespace {
-            cursor = line.index(after: cursor)
-        }
-        guard cursor < end else { return nil }
-        let comm = String(line[cursor..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !comm.isEmpty else { return nil }
-
-        return ParsedPSRow(pid: pid, uid: uid, cpuPercent: cpu, rssKB: rss, comm: comm)
+        return (0..<expectedCount).compactMap { clusterByLogicalID[$0] }
     }
 
-    private nonisolated static func processDisplayName(from comm: String) -> String {
-        let last = (comm as NSString).lastPathComponent
-        return last.isEmpty ? comm : last
+    private nonisolated static func readClusterType(from entry: io_registry_entry_t) -> CPUCoreCluster? {
+        guard let rawProp = IORegistryEntryCreateCFProperty(
+            entry,
+            "cluster-type" as CFString,
+            kCFAllocatorDefault,
+            0
+        )?.takeRetainedValue() else {
+            return nil
+        }
+
+        let label: String
+        if let data = rawProp as? Data {
+            let trimmed = data.prefix { $0 != 0 }
+            label = String(decoding: trimmed, as: UTF8.self)
+        } else if let str = rawProp as? String {
+            label = str
+        } else {
+            return nil
+        }
+
+        switch label.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "E":
+            return .efficiency
+        case "P":
+            return .performance
+        default:
+            return nil
+        }
     }
 
-    private nonisolated static func resolveExecutablePath(for pid: pid_t, comm: String) -> String? {
-        if comm.hasPrefix("/") {
-            return comm
+    private nonisolated static func readLogicalCPUID(from entry: io_registry_entry_t) -> Int? {
+        if let logical = readIntegerProperty(from: entry, key: "logical-cpu-id") {
+            return logical
         }
+        return readIntegerProperty(from: entry, key: "reg")
+    }
+
+    private nonisolated static func readIntegerProperty(
+        from entry: io_registry_entry_t,
+        key: String
+    ) -> Int? {
+        guard let rawProp = IORegistryEntryCreateCFProperty(
+            entry,
+            key as CFString,
+            kCFAllocatorDefault,
+            0
+        )?.takeRetainedValue() else {
+            return nil
+        }
+
+        if let number = rawProp as? NSNumber {
+            return number.intValue
+        }
+
+        if let data = rawProp as? Data, data.count >= 4 {
+            let value: UInt32 = data.withUnsafeBytes { raw in
+                let b0 = UInt32(raw[0])
+                let b1 = UInt32(raw[1]) << 8
+                let b2 = UInt32(raw[2]) << 16
+                let b3 = UInt32(raw[3]) << 24
+                return b0 | b1 | b2 | b3
+            }
+            return Int(value)
+        }
+
+        return nil
+    }
+
+    private nonisolated static func listAllPIDs() -> [pid_t] {
+        let estimatedCount = proc_listallpids(nil, 0)
+        guard estimatedCount > 0 else { return [] }
+        let capacity = Int(estimatedCount) + 64
+        var pids = [pid_t](repeating: 0, count: capacity)
+        let bufferBytes = Int32(capacity * MemoryLayout<pid_t>.stride)
+        let returnedCount = proc_listallpids(&pids, bufferBytes)
+        guard returnedCount > 0 else { return [] }
+        let count = min(capacity, Int(returnedCount))
+        return Array(pids.prefix(count))
+    }
+
+    private nonisolated static func readBSDInfo(pid: pid_t) -> proc_bsdinfo? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let written = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        guard written == size else { return nil }
+        return info
+    }
+
+    private nonisolated static func readProcessRusage(pid: pid_t) -> rusage_info_v6? {
+        var info = rusage_info_v6()
+        let status = withUnsafeMutableBytes(of: &info) { raw in
+            guard let base = raw.baseAddress else { return Int32(-1) }
+            return proc_pid_rusage(pid, RUSAGE_INFO_V6, base.assumingMemoryBound(to: rusage_info_t?.self))
+        }
+        guard status == 0 else { return nil }
+        return info
+    }
+
+    private nonisolated static func resolveExecutablePath(for pid: pid_t) -> String? {
         let bufferSize = 4 * Int(MAXPATHLEN)
         var buffer = [CChar](repeating: 0, count: bufferSize)
         let length = proc_pidpath(pid, &buffer, UInt32(bufferSize))
@@ -314,18 +852,28 @@ actor CPUTopologyMonitor {
         return path.isEmpty ? nil : path
     }
 
-    private nonisolated static func computeLagLevel(
-        pCoreAverage: Double,
-        normalizedLoad: Double,
-        thermalState: ProcessInfo.ThermalState
-    ) -> CPULagLevel {
-        if pCoreAverage >= 0.78 || normalizedLoad >= 1.15 || thermalState == .serious || thermalState == .critical {
-            return .risk
+    private nonisolated static func resolveProcessName(
+        bsdInfo: proc_bsdinfo,
+        executablePath: String?
+    ) -> String {
+        if let executablePath, !executablePath.isEmpty {
+            let last = (executablePath as NSString).lastPathComponent
+            if !last.isEmpty {
+                return last
+            }
         }
-        if pCoreAverage >= 0.45 || normalizedLoad >= 0.70 || thermalState == .fair {
-            return .warn
+        let name = cStringFromTuple(bsdInfo.pbi_name)
+        if !name.isEmpty {
+            return name
         }
-        return .smooth
+        return cStringFromTuple(bsdInfo.pbi_comm)
+    }
+
+    private nonisolated static func cStringFromTuple<T>(_ tuple: T) -> String {
+        withUnsafeBytes(of: tuple) { raw in
+            let bytes = raw.prefix { $0 != 0 }
+            return String(decoding: bytes, as: UTF8.self)
+        }
     }
 
     private nonisolated static func readCoreTicks() -> [CoreTicks]? {

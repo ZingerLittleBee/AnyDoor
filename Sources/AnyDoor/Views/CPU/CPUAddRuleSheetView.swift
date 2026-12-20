@@ -3,24 +3,32 @@ import SwiftUI
 
 struct CPUAddRuleSheetView: View {
     enum SubTab: Hashable {
-        case detected
+        case active
         case manual
+    }
+
+    enum RuleMode: Hashable {
+        case alwaysThrottle
+        case neverThrottle
     }
 
     @Bindable var store: CPUControlStore
     var onCollapse: () -> Void
 
-    @State private var subTab: SubTab = .detected
-    @State private var manualProcessName: String = ""
+    @State private var subTab: SubTab = .active
+    @State private var ruleMode: RuleMode = .alwaysThrottle
+    @State private var manualTargetInput: String = ""
     @FocusState private var manualInputFocused: Bool
 
-    private var uniqueActiveProcesses: [CPUProcessInfo] {
+    private var uniqueActiveGroups: [CPUProcessGroup] {
         var seen: Set<String> = []
-        var result: [CPUProcessInfo] = []
-        for proc in store.processes {
-            let key = proc.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var result: [CPUProcessGroup] = []
+        for group in CPUManagerPopoverView.visibleLiveGroups(from: store) {
+            let key = (group.bundlePath ?? group.executablePath ?? group.displayName)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
             guard !key.isEmpty, seen.insert(key).inserted else { continue }
-            result.append(proc)
+            result.append(group)
             if result.count >= 8 { break }
         }
         return result
@@ -28,8 +36,22 @@ struct CPUAddRuleSheetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ruleModeChip(
+                    mode: .alwaysThrottle,
+                    titleKey: .cpuAddRuleTypeAlways,
+                    color: .teal
+                )
+                ruleModeChip(
+                    mode: .neverThrottle,
+                    titleKey: .cpuAddRuleTypeNever,
+                    color: .green
+                )
+                Spacer(minLength: 4)
+            }
+
             Picker("", selection: $subTab) {
-                LocalizedText(.cpuAddTabDetected).tag(SubTab.detected)
+                LocalizedText(.cpuAddTabActive).tag(SubTab.active)
                 LocalizedText(.cpuAddTabManual).tag(SubTab.manual)
             }
             .pickerStyle(.segmented)
@@ -37,8 +59,8 @@ struct CPUAddRuleSheetView: View {
             .controlSize(.small)
 
             switch subTab {
-            case .detected:
-                detectedContent
+            case .active:
+                activeGroupsContent
             case .manual:
                 manualContent
             }
@@ -59,122 +81,86 @@ struct CPUAddRuleSheetView: View {
         }
     }
 
+    private func ruleModeChip(mode: RuleMode, titleKey: L10n.Key, color: Color) -> some View {
+        let isSelected = ruleMode == mode
+        return Button {
+            ruleMode = mode
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: mode == .alwaysThrottle ? "leaf.fill" : "checkmark.shield.fill")
+                    .font(.system(size: 9.5, weight: .semibold))
+                LocalizedText(titleKey)
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            .foregroundStyle(isSelected ? color : .secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule()
+                    .fill(isSelected ? color.opacity(0.16) : Color.primary.opacity(0.05))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        isSelected ? color.opacity(0.42) : Color.primary.opacity(0.09),
+                        lineWidth: 0.6
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+    }
+
     @ViewBuilder
-    private var detectedContent: some View {
-        if store.detectedTools.isEmpty && uniqueActiveProcesses.isEmpty {
+    private var activeGroupsContent: some View {
+        if uniqueActiveGroups.isEmpty {
             LocalizedText(.cpuAddDetectedEmpty)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 12)
         } else {
-            VStack(alignment: .leading, spacing: 8) {
-                if !store.detectedTools.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        LocalizedText(.cpuAddSectionTools)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-
-                        LazyVGrid(
-                            columns: [
-                                GridItem(.flexible(), spacing: 6),
-                                GridItem(.flexible(), spacing: 6)
-                            ],
-                            spacing: 6
-                        ) {
-                            ForEach(store.detectedTools) { tool in
-                                detectedToolTile(tool)
-                            }
-                        }
-                    }
-                }
-
-                if !uniqueActiveProcesses.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        LocalizedText(.cpuAddSectionProcesses)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-
-                        LazyVGrid(
-                            columns: [
-                                GridItem(.flexible(), spacing: 6),
-                                GridItem(.flexible(), spacing: 6)
-                            ],
-                            spacing: 6
-                        ) {
-                            ForEach(uniqueActiveProcesses) { proc in
-                                detectedProcessTile(proc)
-                            }
-                        }
-                    }
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 6),
+                    GridItem(.flexible(), spacing: 6)
+                ],
+                spacing: 6
+            ) {
+                ForEach(uniqueActiveGroups) { group in
+                    activeGroupTile(group)
                 }
             }
         }
     }
 
-    private func detectedToolTile(_ tool: DetectedCPUTool) -> some View {
-        let alreadyAdded = store.hasRule(forTool: tool.id)
-        let metaText: String
-        if let current = tool.currentConfiguredCores {
-            metaText = L(.cpuToolCurrentCap, current)
-        } else {
-            metaText = L(.cpuRulesBadgeCoreCap)
+    private func activeGroupTile(_ group: CPUProcessGroup) -> some View {
+        let alreadyAdded: Bool
+        switch ruleMode {
+        case .alwaysThrottle:
+            alreadyAdded = store.hasAlwaysThrottleRule(for: group)
+        case .neverThrottle:
+            alreadyAdded = store.hasNeverThrottleRule(for: group)
         }
+        let isThrottled = store.isGroupThrottled(group)
+        let titleText = group.memberCount > 1
+            ? "\(group.displayName) (\(group.memberCount))"
+            : group.displayName
 
         return HStack(spacing: 6) {
             CPUProcessIconView(
-                icon: CPUAppIconProvider.shared.icon(forTool: tool.id),
+                icon: CPUAppIconProvider.shared.icon(for: group.asProcessInfo),
                 size: 24,
-                showThrottledBadge: false
+                showThrottledBadge: isThrottled
             )
             VStack(alignment: .leading, spacing: 1) {
-                Text(tool.displayName)
-                    .font(.system(size: 11.5, weight: .semibold))
+                Text(titleText)
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Text(metaText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            if alreadyAdded {
-                addedBadge
-            } else {
-                addButton {
-                    Task { await store.addToolRule(tool: tool.id, mode: .followGlobal) }
-                }
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.primary.opacity(0.045))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-        )
-        .help(tool.configHint)
-    }
-
-    private func detectedProcessTile(_ proc: CPUProcessInfo) -> some View {
-        let alreadyAdded = store.hasRule(forProcessName: proc.name)
-
-        return HStack(spacing: 6) {
-            CPUProcessIconView(
-                icon: CPUAppIconProvider.shared.icon(for: proc),
-                size: 24,
-                showThrottledBadge: proc.isThrottled
-            )
-            VStack(alignment: .leading, spacing: 1) {
-                Text(proc.name)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text("\(Int(proc.cpuPercent.rounded()))% · \(L(.cpuRulesBadgeECore))")
-                    .font(.system(size: 10))
+                    .truncationMode(.tail)
+                Text("\(L(.cpuLivePCoreFormat, group.pCoreUsage)) · \(Int((group.totalCPUUsage * 100).rounded()))%")
+                    .font(.system(size: 9.5))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -184,7 +170,14 @@ struct CPUAddRuleSheetView: View {
                 addedBadge
             } else {
                 addButton {
-                    Task { await store.addProcessRule(name: proc.name) }
+                    Task {
+                        switch ruleMode {
+                        case .alwaysThrottle:
+                            await store.addAlwaysThrottleRule(for: group)
+                        case .neverThrottle:
+                            await store.addNeverThrottleRule(for: group)
+                        }
+                    }
                 }
             }
         }
@@ -203,7 +196,7 @@ struct CPUAddRuleSheetView: View {
     private var manualContent: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                TextField(L(.cpuAddManualPlaceholder), text: $manualProcessName)
+                TextField(L(.cpuAddManualPlaceholder), text: $manualTargetInput)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .padding(.horizontal, 8)
@@ -217,9 +210,9 @@ struct CPUAddRuleSheetView: View {
                             .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
                     )
                     .focused($manualInputFocused)
-                    .onSubmit(submitManualProcess)
+                    .onSubmit(submitManualInput)
 
-                Button(action: submitManualProcess) {
+                Button(action: submitManualInput) {
                     LocalizedText(.cpuAddActionAdd)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.white)
@@ -234,38 +227,64 @@ struct CPUAddRuleSheetView: View {
                 .disabled(!canSubmitManual)
             }
 
-            LocalizedText(.cpuAddManualHint)
+            LocalizedText(ruleMode == .alwaysThrottle ? .cpuAddManualHintAlways : .cpuAddManualHintNever)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var canSubmitManual: Bool {
-        !manualProcessName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !manualTargetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private func submitManualProcess() {
-        let trimmed = manualProcessName.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func submitManualInput() {
+        let trimmed = manualTargetInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        manualProcessName = ""
-        Task { await store.addProcessRule(name: trimmed) }
+
+        let targetName: String
+        let matchPath: String?
+        if trimmed.contains("/") {
+            let expanded = (trimmed as NSString).expandingTildeInPath
+            let last = (expanded as NSString).lastPathComponent
+            let cleanBase = last.lowercased().hasSuffix(".app")
+                ? String(last.dropLast(4))
+                : last
+            targetName = cleanBase.isEmpty ? trimmed : cleanBase
+            matchPath = expanded
+        } else {
+            targetName = trimmed
+            matchPath = nil
+        }
+
+        let selectedMode = ruleMode
+        manualTargetInput = ""
+        Task {
+            switch selectedMode {
+            case .alwaysThrottle:
+                await store.addAlwaysThrottleRule(target: targetName, matchPath: matchPath)
+            case .neverThrottle:
+                await store.addNeverThrottleRule(target: targetName, matchPath: matchPath)
+            }
+        }
         onCollapse()
     }
 
     private func addButton(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let color: Color = ruleMode == .alwaysThrottle ? .teal : .green
+        return Button(action: action) {
             LocalizedText(.cpuAddActionAdd)
                 .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(color)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background(
                     Capsule()
-                        .fill(Color.accentColor.opacity(0.14))
+                        .fill(color.opacity(0.14))
                 )
                 .overlay(
                     Capsule()
-                        .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 0.5)
+                        .strokeBorder(color.opacity(0.32), lineWidth: 0.5)
                 )
         }
         .buttonStyle(.plain)

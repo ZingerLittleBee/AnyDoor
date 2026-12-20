@@ -3,42 +3,23 @@ import SwiftUI
 
 struct CPUTopologyCardView: View {
     @Bindable var store: CPUControlStore
-    @State private var dragPreviewCap: Int? = nil
 
     private var topology: CPUHardwareTopology { store.topology }
     private var snapshot: CPUSystemSnapshot { store.snapshot }
     private var performanceSamples: [CPUCoreSample] { snapshot.performanceCoreSamples }
     private var efficiencySamples: [CPUCoreSample] { snapshot.efficiencyCoreSamples }
 
-    private var effectiveDisplayCap: Int {
-        dragPreviewCap ?? store.globalCoreCap
-    }
-
-    private var displayedPCap: Int {
-        let pCount = max(1, performanceSamples.count)
-        return min(pCount, max(1, effectiveDisplayCap))
-    }
-
-    private var balancedPresetCores: Int {
-        let pCount = max(1, topology.performanceCores)
-        return max(1, min(pCount, pCount / 2))
-    }
-
-    private var quietPresetCores: Int {
-        let pCount = max(1, topology.performanceCores)
-        if pCount >= 12 { return 4 }
-        return max(1, pCount / 3)
-    }
-
     var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            topologySection
+            autoYieldCard
+        }
+    }
+
+    private var topologySection: some View {
         VStack(alignment: .leading, spacing: 10) {
             cardHeader
             clustersChart
-            globalCapControlBar
-            LocalizedText(.cpuGlobalCapFootnote)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             telemetryStrip
         }
         .padding(11)
@@ -63,13 +44,11 @@ struct CPUTopologyCardView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            HStack(spacing: 4) {
-                Image(systemName: "arrow.left.and.right")
-                    .font(.system(size: 9.5, weight: .medium))
-                LocalizedText(.cpuTopologyDragHint)
-                    .font(.system(size: 10.5))
-            }
-            .foregroundStyle(.tertiary)
+            Text(L(.cpuTopologyLoadTag, snapshot.loadAverage1m))
+                .font(.system(size: 10.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
         }
     }
 
@@ -100,107 +79,42 @@ struct CPUTopologyCardView: View {
 
     private var performanceClusterView: some View {
         let samples = performanceSamples.isEmpty ? snapshot.cores : performanceSamples
-        let pCount = max(1, samples.count)
-        let pCap = min(pCount, displayedPCap)
-        let reserved = max(0, pCount - pCap)
-        let capFraction = CGFloat(pCap) / CGFloat(pCount)
+        let pCount = samples.count
 
         return VStack(spacing: 4) {
             HStack(spacing: 4) {
                 Text(
                     topology.hasEfficiencyCluster
-                        ? L(.cpuTopologyBudgetZone, pCap)
-                        : L(.cpuTopologyAllCores, pCap)
+                        ? L(.cpuTopologyPCores, pCount)
+                        : L(.cpuTopologyAllCores, pCount)
                 )
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.indigo)
                 .lineLimit(1)
                 Spacer(minLength: 4)
-                if reserved > 0 {
-                    Text(L(.cpuTopologyReservedZone, reserved))
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.green)
-                        .lineLimit(1)
-                }
             }
             .monospacedDigit()
             .frame(height: 15)
 
-            GeometryReader { geo in
-                let width = max(1, geo.size.width)
-                let dividerX = width * capFraction
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.indigo.opacity(0.08))
 
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.primary.opacity(0.05))
-
-                    HStack(spacing: 0) {
-                        Color.indigo.opacity(0.11)
-                            .frame(width: dividerX)
-                        Color.green.opacity(0.10)
-                            .frame(maxWidth: .infinity)
+                HStack(spacing: 3) {
+                    ForEach(samples) { core in
+                        CoreBarColumn(
+                            sample: core,
+                            barColor: performanceBarColor(utilization: core.utilization)
+                        )
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                    HStack(spacing: 3) {
-                        ForEach(Array(samples.enumerated()), id: \.element.id) { index, core in
-                            let inCap = index < pCap
-                            CoreBarColumn(
-                                sample: core,
-                                barColor: performanceBarColor(utilization: core.utilization, inCap: inCap)
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 6)
-
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-
-                    capDividerHandle
-                        .position(x: max(8, min(width - 8, dividerX)), y: geo.size.height / 2)
                 }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            let rel = max(0, min(1, value.location.x / width))
-                            let computed = max(1, min(pCount, Int((rel * CGFloat(pCount)).rounded())))
-                            dragPreviewCap = computed
-                        }
-                        .onEnded { value in
-                            let rel = max(0, min(1, value.location.x / width))
-                            let computed = max(1, min(pCount, Int((rel * CGFloat(pCount)).rounded())))
-                            dragPreviewCap = nil
-                            Task { await store.setGlobalCoreCap(computed) }
-                        }
-                )
+                .padding(.horizontal, 5)
+                .padding(.vertical, 6)
+
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.indigo.opacity(0.22), lineWidth: 0.5)
             }
             .frame(height: 76)
-        }
-    }
-
-    private var capDividerHandle: some View {
-        ZStack {
-            Capsule()
-                .fill(Color.accentColor)
-                .frame(width: 2, height: 80)
-                .shadow(color: Color.black.opacity(0.25), radius: 1, y: 0)
-
-            RoundedRectangle(cornerRadius: 5)
-                .fill(Color(nsColor: .controlBackgroundColor))
-                .frame(width: 11, height: 22)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5)
-                        .strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 0.8)
-                )
-                .overlay(
-                    HStack(spacing: 2) {
-                        Capsule().fill(Color.accentColor.opacity(0.85)).frame(width: 1.4, height: 8)
-                        Capsule().fill(Color.accentColor.opacity(0.85)).frame(width: 1.4, height: 8)
-                    }
-                )
-                .shadow(color: Color.black.opacity(0.25), radius: 2, y: 1)
         }
     }
 
@@ -235,117 +149,10 @@ struct CPUTopologyCardView: View {
         }
     }
 
-    private var globalCapControlBar: some View {
-        HStack(spacing: 6) {
-            LocalizedText(.cpuGlobalCapLabel)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.primary)
-                .fixedSize()
-
-            quickCapChip(
-                label: L(.cpuPresetUnlimited),
-                targetCores: topology.totalCores
-            )
-            quickCapChip(
-                label: L(.cpuPresetBalanced),
-                targetCores: balancedPresetCores
-            )
-            quickCapChip(
-                label: L(.cpuPresetQuiet),
-                targetCores: quietPresetCores
-            )
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 0) {
-                Button {
-                    let next = max(1, effectiveDisplayCap - 1)
-                    Task { await store.setGlobalCoreCap(next) }
-                } label: {
-                    Image(systemName: "minus")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(effectiveDisplayCap <= 1)
-                .opacity(effectiveDisplayCap <= 1 ? 0.35 : 1)
-                .help(L(.cpuDecreaseHelp))
-
-                Text(
-                    effectiveDisplayCap >= topology.totalCores
-                        ? L(.cpuPresetUnlimited)
-                        : L(.cpuCoresCountShort, effectiveDisplayCap)
-                )
-                .font(.system(size: 11, weight: .semibold))
-                .monospacedDigit()
-                .frame(minWidth: 42)
-                .lineLimit(1)
-
-                Button {
-                    let next = min(topology.totalCores, effectiveDisplayCap + 1)
-                    Task { await store.setGlobalCoreCap(next) }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(effectiveDisplayCap >= topology.totalCores)
-                .opacity(effectiveDisplayCap >= topology.totalCores ? 0.35 : 1)
-                .help(L(.cpuIncreaseHelp))
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(Color.primary.opacity(0.06))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-            )
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.primary.opacity(0.04))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-        )
-    }
-
-    private func quickCapChip(label: String, targetCores: Int) -> some View {
-        let isActive = effectiveDisplayCap == targetCores
-        return Button {
-            Task { await store.setGlobalCoreCap(targetCores) }
-        } label: {
-            Text(label)
-                .font(.system(size: 10.5, weight: .medium))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    Capsule()
-                        .fill(isActive ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            isActive ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
-                            lineWidth: 0.5
-                        )
-                )
-                .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-    }
-
     private var telemetryStrip: some View {
         let pPercent = Int((snapshot.pCoreAverage * 100).rounded())
         let ePercent = Int((snapshot.eCoreAverage * 100).rounded())
+        let interactivity = interactivityDisplay
 
         return HStack(spacing: 6) {
             telemetryCell(
@@ -367,11 +174,37 @@ struct CPUTopologyCardView: View {
                 )
             }
             telemetryCell(
-                title: L(.cpuMetricHeadroom),
-                value: L(.cpuMetricHeadroomValue, snapshot.headroomExact),
-                valueColor: headroomColor(snapshot.headroomExact)
+                title: L(.cpuMetricInteractivity),
+                value: interactivity.text,
+                valueColor: interactivity.color
             )
             .layoutPriority(1)
+        }
+    }
+
+    private var interactivityDisplay: (text: String, color: Color) {
+        let levelColor: Color
+        switch snapshot.lagLevel {
+        case .smooth:
+            levelColor = .green
+        case .warn:
+            levelColor = .orange
+        case .risk:
+            levelColor = .red
+        }
+
+        switch snapshot.lagReason {
+        case .none:
+            return (L(.cpuMetricInteractivitySmooth), .green)
+        case .frontmostQueueDelay:
+            let pct = max(1, Int((snapshot.frontmostRunnableRatio * 100).rounded()))
+            return (L(.cpuMetricInteractivityQueue, pct), levelColor)
+        case .interactionJitter:
+            return (L(.cpuMetricInteractivityJitter, snapshot.interactionJitterP95Ms), levelColor)
+        case .thermalPressure:
+            return (L(.cpuMetricInteractivityThermal), levelColor)
+        case .highPCoreLoad:
+            return (L(.cpuMetricInteractivityHighLoad), levelColor)
         }
     }
 
@@ -403,23 +236,118 @@ struct CPUTopologyCardView: View {
         )
     }
 
-    private func performanceBarColor(utilization: Double, inCap: Bool) -> Color {
+    private var autoYieldCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: store.autoYieldEnabled ? "shield.lefthalf.filled" : "shield")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(autoYieldAccentColor)
+
+                LocalizedText(.cpuAutoYieldTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                if store.autoYieldEnabled {
+                    autoYieldStatusPill
+                }
+
+                Spacer(minLength: 6)
+
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { store.autoYieldEnabled },
+                        set: { enabled in
+                            Task { await store.setAutoYieldEnabled(enabled) }
+                        }
+                    )
+                )
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+
+            LocalizedText(.cpuAutoYieldDescription)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(11)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(
+                    store.autoYieldEnabled
+                        ? autoYieldAccentColor.opacity(0.07)
+                        : Color.primary.opacity(0.04)
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(
+                    store.autoYieldEnabled
+                        ? autoYieldAccentColor.opacity(0.28)
+                        : Color.primary.opacity(0.09),
+                    lineWidth: 0.5
+                )
+        )
+    }
+
+    private var autoYieldAccentColor: Color {
+        guard store.autoYieldEnabled else { return .secondary }
+        if store.isPausedForUserIdle { return .orange }
+        if store.autoYieldThrottledGroupCount > 0 { return .teal }
+        return .green
+    }
+
+    private var autoYieldStatusPill: some View {
+        let text: String
+        let color: Color
+        if store.isPausedForUserIdle {
+            text = L(.cpuAutoYieldStatusIdle)
+            color = .orange
+        } else if store.autoYieldThrottledGroupCount > 0 {
+            text = L(.cpuAutoYieldStatusYielding, store.autoYieldThrottledGroupCount)
+            color = .teal
+        } else {
+            text = L(.cpuAutoYieldStatusReady)
+            color = .green
+        }
+
+        return HStack(spacing: 4) {
+            Circle()
+                .fill(color)
+                .frame(width: 5, height: 5)
+            Text(text)
+                .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(
+            Capsule()
+                .fill(color.opacity(0.14))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(color.opacity(0.30), lineWidth: 0.5)
+        )
+        .fixedSize()
+    }
+
+    private func performanceBarColor(utilization: Double) -> Color {
         if utilization >= 0.84 { return .red }
         if utilization >= 0.64 { return .orange }
-        return inCap ? .indigo : .green
+        return .indigo
     }
 
     private func pAverageColor(_ percent: Int) -> Color {
         if percent >= 75 { return .red }
         if percent >= 45 { return .orange }
         return .green
-    }
-
-    private func headroomColor(_ cores: Double) -> Color {
-        let ratio = cores / Double(max(1, topology.performanceCores))
-        if ratio >= 0.5 { return .green }
-        if ratio >= 0.25 { return .accentColor }
-        return .orange
     }
 }
 

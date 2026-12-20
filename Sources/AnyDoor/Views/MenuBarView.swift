@@ -45,6 +45,7 @@ struct MenuBarView: View {
     var secureInputHolder: SecureInputHolder? = nil
 
     @State private var panel = PanelStore.shared
+    @State private var cpuStore = CPUControlStore.shared
     @State private var updateService = UpdateService.shared
     @State private var popover: HoverPopover?
     @State private var gate = HoverGate()
@@ -131,14 +132,19 @@ struct MenuBarView: View {
             )
         } else if case let .builtin(item) = entry.source, item.kind == .submenu {
             let target = HoverPopoverTarget.submenu(item)
-            let badge = PluginRegistry.shared.panelRowBadge(for: item)
+            let trailingView: AnyView? = {
+                if item == .cpuControl {
+                    return cpuControlTrailingAccessory()
+                }
+                return PluginRegistry.shared.panelRowBadge(for: item).map { AnyView(panelBadgeView($0)) }
+            }()
             PanelRowView(
                 entry: entry,
                 onToggle: {},
                 onAction: {},
                 onSubmenu: { triggerSubmenu(item) },
                 onPermission: openPermissionsSettings,
-                trailingAccessory: badge.map { AnyView(panelBadgeView($0)) }
+                trailingAccessory: trailingView
             )
             .background(
                 ScreenFrameReader { frame in
@@ -300,6 +306,42 @@ struct MenuBarView: View {
     private func durationMenuLabel(_ key: L10n.Key, checked: Bool) -> String {
         let title = L(key)
         return checked ? "✓ " + title : title
+    }
+
+    private func cpuControlTrailingAccessory() -> AnyView? {
+        let throttledGroups = cpuStore.activeThrottledGroupCount
+        if throttledGroups > 0 {
+            return AnyView(
+                HStack(spacing: 2) {
+                    Image(systemName: "leaf.fill")
+                        .font(.system(size: 8, weight: .bold))
+                    Text("\(throttledGroups)")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(.teal)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(Capsule(style: .continuous).fill(Color.teal.opacity(0.16)))
+                .fixedSize()
+            )
+        }
+        if cpuStore.autoYieldEnabled {
+            let color: Color = cpuStore.isPausedForUserIdle ? .orange : .green
+            let symbol = cpuStore.isPausedForUserIdle ? "moon.zzz.fill" : "shield.lefthalf.filled"
+            let labelKey: L10n.Key = cpuStore.isPausedForUserIdle ? .cpuMenuBadgeIdle : .cpuMenuBadgeAuto
+            return AnyView(
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(color)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule(style: .continuous).fill(color.opacity(0.16)))
+                    .fixedSize()
+                    .help(L(labelKey))
+            )
+        }
+        return nil
     }
 
     private func panelBadgeView(_ badge: PluginPanelBadge) -> some View {
