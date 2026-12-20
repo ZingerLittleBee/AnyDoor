@@ -214,7 +214,7 @@ extension ClipboardHistoryModule {
         try await admitLinkedFileObservation(generation, account: account, epoch: epoch, services: services,
             automatic: automatic, providerIndependent: providerIndependent)
         guard let source = try linkedRead({ try Self.linkedLocationSources(accountID: account.identifier, epoch: epoch, id: id, in: $0).first }) else { return false }
-        guard !source.hasPendingApplication else { return false }
+        guard !source.hasPendingApplication, !activeLinkedFilePublications.contains(id) else { return false }
         let event = linkedFileIdentityEvents[id].flatMap { $0.identity == source.identity ? $0 : nil }
         let cached = providerIndependent && event == nil ? linkedFileObservationCache[id] : nil
         let faults = faultInjector
@@ -235,6 +235,7 @@ extension ClipboardHistoryModule {
         try Task.checkCancellation()
         try await admitLinkedFileObservation(generation, account: account, epoch: epoch, services: services,
             automatic: automatic, providerIndependent: providerIndependent)
+        guard !activeLinkedFilePublications.contains(id) else { return false }
         guard let inspected else { return false }
         let result = inspected.map { $0.0 }
         if case .success(let value) = inspected { linkedFileObservationCache[id] = value.1 }

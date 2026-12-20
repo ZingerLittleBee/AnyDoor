@@ -5,6 +5,7 @@ extension ClipboardHistoryModule {
     func acknowledgeLinkedFileVersions(account: ClipboardSyncAccount, control: ClipboardSyncControl) throws {
         let sources = try linkedRead { try Self.linkedLocationSources(accountID: account.identifier, epoch: control.epoch, in: $0) }
         for source in sources where source.state == .pendingUpload {
+            guard !activeLinkedFilePublications.contains(source.id) else { continue }
             guard try syncFileVersionIsCommitted(objectID: source.objectID, versionID: source.baseVersionID) else { continue }
             try syncWrite { database in
                 try database.execute(sql: """
@@ -27,7 +28,8 @@ extension ClipboardHistoryModule {
         let sources = try linkedRead { try Self.linkedLocationSources(accountID: account.identifier, epoch: control.epoch, in: $0) }
         for source in sources {
             try await admitSync(generation, account: account, services: services)
-            guard !activeApplicationUpdates.contains(source.id) else { continue }
+            guard !activeApplicationUpdates.contains(source.id),
+                  !activeLinkedFilePublications.contains(source.id) else { continue }
             if try linkedRead({ try Bool.fetchOne($0, sql: """
                 SELECT EXISTS(SELECT 1 FROM clipboard_sync_file_resolutions
                   WHERE account_id = ? AND epoch = ? AND object_id = ? AND phase = 'preparing')
@@ -63,6 +65,7 @@ extension ClipboardHistoryModule {
             catch { continue }
             try await admitSync(generation, account: account, services: services)
             guard !activeApplicationUpdates.contains(source.id),
+                  !activeLinkedFilePublications.contains(source.id),
                   try linkedSourceIsCurrent(source, account: account, control: control) else { continue }
             if isApplication, !source.isApplication {
                 try syncWrite { database in
