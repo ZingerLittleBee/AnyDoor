@@ -39,39 +39,85 @@ extension ClipboardHistoryModule {
     /// Explicitly retry reading this tracked file's saved content. Observers use
     /// publishFileVersion with their actual edited base instead of rebasing it.
     public func refreshSyncFile(entryID: ClipboardHistoryEntryID, objectID: UUID) async throws {
-        let source = try syncFileRead { database in
-            guard let context = try syncFileContext(in: database),
-                  let row = try Row.fetchOne(database, sql: """
-                    SELECT version.version_id, version.local_bookmark, version.local_identity
-                    FROM clipboard_sync_file_members AS member
-                    JOIN clipboard_sync_file_selections AS choice USING(account_id, epoch, object_id)
-                    JOIN clipboard_sync_file_versions AS version ON version.account_id = member.account_id
-                      AND version.epoch = member.epoch AND version.object_id = member.object_id
-                      AND version.version_id = COALESCE(choice.complete_version_id, member.version_id)
-                    WHERE member.account_id = ? AND member.epoch = ? AND member.entry_id = ? AND member.object_id = ?
+        while true {
+            let source = try syncFileRead { database in
+                guard let context = try syncFileContext(in: database),
+                      let row = try Row.fetchOne(database, sql: """
+                        SELECT version.version_id, version.local_bookmark, version.local_identity
+                        FROM clipboard_sync_file_members AS member
+                        JOIN clipboard_sync_file_selections AS choice USING(account_id, epoch, object_id)
+                        JOIN clipboard_sync_file_versions AS version ON version.account_id = member.account_id
+                          AND version.epoch = member.epoch AND version.object_id = member.object_id
+                          AND version.version_id = COALESCE(choice.complete_version_id, member.version_id)
+                        WHERE member.account_id = ? AND member.epoch = ? AND member.entry_id = ? AND member.object_id = ?
+                        """, arguments: [context.account.identifier, context.control.epoch.uuidString,
+                            entryID.value.uuidString.lowercased(), objectID.uuidString]),
+                      let bookmark: Data = row["local_bookmark"], let identity: Data = row["local_identity"],
+                      let parent = UUID(uuidString: row["version_id"]) else { throw ClipboardHistoryModuleError.operationUnavailable }
+                let url = try ClipboardSyncFileIO.resolve(bookmark: bookmark, identity: identity)
+                let origin = try Self.linkedLocationSources(accountID: context.account.identifier,
+                    epoch: context.control.epoch, in: database).first { $0.objectID == objectID && $0.identity == identity && $0.url == url }
+                if origin == nil, try Bool.fetchOne(database, sql: """
+                    SELECT EXISTS(SELECT 1 FROM clipboard_sync_linked_locations
+                      WHERE account_id = ? AND epoch = ? AND object_id = ? AND identity = ?)
                     """, arguments: [context.account.identifier, context.control.epoch.uuidString,
-                        entryID.value.uuidString.lowercased(), objectID.uuidString]),
-                  let bookmark: Data = row["local_bookmark"], let identity: Data = row["local_identity"],
-                  let parent = UUID(uuidString: row["version_id"]) else { throw ClipboardHistoryModuleError.operationUnavailable }
-            let url = try ClipboardSyncFileIO.resolve(bookmark: bookmark, identity: identity)
-            let origin = try Self.linkedLocationSources(accountID: context.account.identifier,
-                epoch: context.control.epoch, in: database).first { $0.objectID == objectID && $0.identity == identity && $0.url == url }
-            if origin == nil, try Bool.fetchOne(database, sql: """
-                SELECT EXISTS(SELECT 1 FROM clipboard_sync_linked_locations
-                  WHERE account_id = ? AND epoch = ? AND object_id = ? AND identity = ?)
-                """, arguments: [context.account.identifier, context.control.epoch.uuidString,
-                    objectID.uuidString, identity]) == true {
+                        objectID.uuidString, identity]) == true {
+                    throw ClipboardHistoryModuleError.operationUnavailable
+                }
+                return (url, identity, origin?.baseVersionID ?? parent, origin)
+            }
+            if let origin = source.3, activeLinkedFilePublications.contains(origin.id) {
+                await waitForLinkedFilePublication(origin.id)
+                try Task.checkCancellation()
+                continue
+            }
+            do {
+                _ = try await publishFileVersion(sourceURL: source.0, objectID: objectID, parents: [source.2],
+                    expectedSourceIdentity: source.1, origin: source.3)
+            } catch ClipboardSyncFilePublicationError.originRevoked {
                 throw ClipboardHistoryModuleError.operationUnavailable
             }
-            return (url, identity, origin?.baseVersionID ?? parent, origin)
+            break
         }
-        do {
-            _ = try await publishFileVersion(sourceURL: source.0, objectID: objectID, parents: [source.2],
-                expectedSourceIdentity: source.1, origin: source.3)
-        } catch ClipboardSyncFilePublicationError.originRevoked {
-            throw ClipboardHistoryModuleError.operationUnavailable
+        while let active = syncTask, !syncSuspended {
+            await active.value
+            try Task.checkCancellation()
+            if syncTask == active { await Task.yield() }
         }
         await retrySync()
+    }
+
+    private func waitForLinkedFilePublication(_ id: UUID) async {
+        guard activeLinkedFilePublications.contains(id) else { return }
+        let waiterID = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled || !activeLinkedFilePublications.contains(id) {
+                    continuation.resume()
+                    return
+                }
+                linkedFilePublicationWaiters[id, default: []].append((waiterID, continuation))
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancelLinkedFilePublicationWaiter(id, waiterID: waiterID)
+            }
+        }
+    }
+
+    private func cancelLinkedFilePublicationWaiter(_ id: UUID, waiterID: UUID) {
+        guard var waiters = linkedFilePublicationWaiters[id],
+              let index = waiters.firstIndex(where: { $0.id == waiterID }) else { return }
+        let waiter = waiters.remove(at: index)
+        if waiters.isEmpty { linkedFilePublicationWaiters.removeValue(forKey: id) }
+        else { linkedFilePublicationWaiters[id] = waiters }
+        waiter.continuation.resume()
+    }
+
+    private func finishLinkedFilePublication(_ id: UUID) {
+        activeLinkedFilePublications.remove(id)
+        guard let waiters = linkedFilePublicationWaiters.removeValue(forKey: id) else { return }
+        for waiter in waiters { waiter.continuation.resume() }
     }
 
     func publishFileVersion(sourceURL: URL, objectID: UUID, parents: [UUID], expectedSourceIdentity: Data,
@@ -84,6 +130,19 @@ extension ClipboardHistoryModule {
         }
         let account = context.account
         let control = context.control
+        var registeredOriginID: UUID?
+        if let origin {
+            guard !activeLinkedFilePublications.contains(origin.id) else {
+                throw ClipboardSyncFilePublicationError.originRevoked
+            }
+            activeLinkedFilePublications.insert(origin.id)
+            registeredOriginID = origin.id
+        }
+        defer {
+            if let registeredOriginID {
+                finishLinkedFilePublication(registeredOriginID)
+            }
+        }
         try await admitSyncFilePublication(generation, account: account, control: control, services: services)
         guard !parents.isEmpty, Set(parents).count == parents.count,
               try syncFileCanPublish(objectID: objectID, account: account, control: control, parents: parents),

@@ -121,6 +121,8 @@ public actor ClipboardHistoryModule {
     var linkedFileObservationCache: [UUID: ClipboardLinkedObservationCache] = [:]
     var applicationRunningGuards: [UUID: ClipboardApplicationRunningGuard] = [:]
     var activeApplicationUpdates: Set<UUID> = []
+    var activeLinkedFilePublications: Set<UUID> = []
+    var linkedFilePublicationWaiters: [UUID: [(id: UUID, continuation: CheckedContinuation<Void, Never>)]] = [:]
     var syncSuspended = true
     var syncAccountBindingGeneration: UInt64?
 
