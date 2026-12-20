@@ -22173,6 +22173,23 @@
         }
       }
     },
+    "cpu.palette.openWindow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open CPU Monitor Window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 CPU 独立窗口"
+          }
+        }
+      }
+    },
     "cpu.palette.processSubtitle": {
       "extractionState": "manual",
       "localizations": {
@@ -22628,6 +22645,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "实时核心拓扑"
+          }
+        }
+      }
+    },
+    "cpu.window.openHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in Window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在独立窗口中打开"
+          }
+        }
+      }
+    },
+    "cpu.window.pinHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin Window on Top (⌘P)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "窗口置顶 (⌘P)"
+          }
+        }
+      }
+    },
+    "cpu.window.unpinHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unpin Window (⌘P)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消窗口置顶 (⌘P)"
           }
         }
       }

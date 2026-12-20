@@ -1038,6 +1038,7 @@ enum L10n {
         case cpuMetricLoad = "cpu.metric.load"
         case cpuMetricPAvg = "cpu.metric.pAvg"
         case cpuPaletteGlobalCap = "cpu.palette.globalCap"
+        case cpuPaletteOpenWindow = "cpu.palette.openWindow"
         case cpuPaletteProcessSubtitle = "cpu.palette.processSubtitle"
         case cpuPaletteRestoreThrottled = "cpu.palette.restoreThrottled"
         case cpuPaletteStateDefault = "cpu.palette.stateDefault"
@@ -1065,6 +1066,9 @@ enum L10n {
         case cpuTopologyECores = "cpu.topology.eCores"
         case cpuTopologyReservedZone = "cpu.topology.reservedZone"
         case cpuTopologyTitle = "cpu.topology.title"
+        case cpuWindowOpenHelp = "cpu.window.openHelp"
+        case cpuWindowPinHelp = "cpu.window.pinHelp"
+        case cpuWindowUnpinHelp = "cpu.window.unpinHelp"
         // Migration tasks append cases here. Keep alphabetical by raw value.
     }
 }

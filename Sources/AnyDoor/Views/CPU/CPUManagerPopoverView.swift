@@ -4,8 +4,15 @@ import PluginSupport
 import SwiftUI
 
 struct CPUManagerPopoverView: View {
+    enum Presentation: Equatable {
+        case popover
+        case window
+    }
+
     private static let popoverWidth: CGFloat = 452
     private static let popoverHeight: CGFloat = 588
+    private static let windowMinWidth: CGFloat = 452
+    private static let windowMinHeight: CGFloat = 560
 
     private enum MainTab: Hashable {
         case live
@@ -13,66 +20,105 @@ struct CPUManagerPopoverView: View {
     }
 
     @Bindable var store: CPUControlStore
-    var onHoverChange: @MainActor (Bool) -> Void
+    var presentation: Presentation = .popover
+    var isPinned: Bool = false
+    var onOpenWindow: (() -> Void)? = nil
+    var onHoverChange: @MainActor (Bool) -> Void = { _ in }
     var onClose: () -> Void
 
     @State private var activeTab: MainTab = .live
     @State private var isAddRulePanelOpen: Bool = false
+    @State private var isPopOutHovered: Bool = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerSection
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    CPUTopologyCardView(store: store)
+        containerChrome {
+            VStack(spacing: 0) {
+                headerSection
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        CPUTopologyCardView(store: store)
 
-                    if let errorText = store.lastError {
-                        errorBanner(errorText)
+                        if let errorText = store.lastError {
+                            errorBanner(errorText)
+                        }
+
+                        if let banner = store.lastBanner {
+                            actionBanner(banner)
+                        }
+
+                        Divider()
+
+                        bottomTabbedSection
                     }
-
-                    if let banner = store.lastBanner {
-                        actionBanner(banner)
-                    }
-
-                    Divider()
-
-                    bottomTabbedSection
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .overlayScrollers()
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .overlayScrollers()
+                Divider()
+                footerSection
             }
-            Divider()
-            footerSection
         }
-        .frame(width: Self.popoverWidth, height: Self.popoverHeight)
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
         .onAppear {
-            store.startMonitoring()
+            if presentation == .popover {
+                store.startMonitoring(consumer: "popover")
+            }
         }
         .onDisappear {
-            store.stopMonitoring()
+            if presentation == .popover {
+                store.stopMonitoring(consumer: "popover")
+            }
         }
-        .onHoverSafe(perform: onHoverChange)
         .background(
             CPUKeyboardMonitor(
-                onEscape: {
+                onEscape: { firstResponder in
                     if isAddRulePanelOpen {
                         withAnimation(.easeOut(duration: 0.16)) {
                             isAddRulePanelOpen = false
                         }
-                    } else {
-                        onClose()
+                        return true
                     }
+                    if presentation == .window {
+                        if isPinned {
+                            return false
+                        }
+                        if FocusedControlKeyPolicy.shouldDefer(
+                            keyCode: 53,
+                            firstResponder: firstResponder
+                        ) {
+                            return false
+                        }
+                    }
+                    onClose()
+                    return true
                 }
             )
         )
     }
 
+    @ViewBuilder
+    private func containerChrome<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        switch presentation {
+        case .popover:
+            content()
+                .frame(width: Self.popoverWidth, height: Self.popoverHeight)
+                .background(.regularMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .onHoverSafe(perform: onHoverChange)
+        case .window:
+            content()
+                .frame(
+                    minWidth: Self.windowMinWidth,
+                    maxWidth: .infinity,
+                    minHeight: Self.windowMinHeight,
+                    maxHeight: .infinity
+                )
+                .background(.regularMaterial)
+        }
+    }
+
     private var headerSection: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7)
                     .fill(Color.accentColor)
@@ -98,9 +144,32 @@ struct CPUManagerPopoverView: View {
             Spacer(minLength: 8)
 
             lagStatusPill
+
+            headerActionButton
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.top, presentation == .window ? 4 : 10)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private var headerActionButton: some View {
+        if presentation == .popover, let onOpenWindow {
+            Button(action: onOpenWindow) {
+                Image(systemName: "macwindow.badge.plus")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(isPopOutHovered ? Color.primary.opacity(0.08) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHoverSafe { isPopOutHovered = $0 }
+            .help(L(.cpuWindowOpenHelp))
+        }
     }
 
     private var headerSubtitle: String {
@@ -778,18 +847,21 @@ private struct ManualRuleRow: View {
 }
 
 private struct CPUKeyboardMonitor: NSViewRepresentable {
-    var onEscape: @MainActor () -> Void
+    var onEscape: @MainActor (NSResponder?) -> Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onEscape: onEscape)
     }
 
     func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.hostView = view
         context.coordinator.install()
-        return NSView(frame: .zero)
+        return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.hostView = nsView
         context.coordinator.onEscape = onEscape
     }
 
@@ -799,10 +871,11 @@ private struct CPUKeyboardMonitor: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        var onEscape: @MainActor () -> Void
+        var onEscape: @MainActor (NSResponder?) -> Bool
+        weak var hostView: NSView?
         nonisolated(unsafe) private var monitor: Any?
 
-        init(onEscape: @escaping @MainActor () -> Void) {
+        init(onEscape: @escaping @MainActor (NSResponder?) -> Bool) {
             self.onEscape = onEscape
         }
 
@@ -814,11 +887,17 @@ private struct CPUKeyboardMonitor: NSViewRepresentable {
             uninstall()
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 let keyCode = event.keyCode
+                let eventWindowNumber = event.windowNumber
                 let consumed: Bool = MainThreadIsolation.run {
-                    guard let self else { return false }
+                    guard let self,
+                          let window = self.hostView?.window,
+                          window.isVisible,
+                          window.isKeyWindow,
+                          eventWindowNumber == window.windowNumber else {
+                        return false
+                    }
                     if keyCode == 53 {
-                        self.onEscape()
-                        return true
+                        return self.onEscape(window.firstResponder)
                     }
                     return false
                 }

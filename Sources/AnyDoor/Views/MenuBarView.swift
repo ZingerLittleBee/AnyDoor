@@ -333,7 +333,7 @@ struct MenuBarView: View {
             mountPopoverContent(for: target)
         }
         gate.onHide = {
-            CPUControlStore.shared.stopMonitoring()
+            CPUControlStore.shared.stopMonitoring(consumer: "popover")
             popover?.scheduleHide()
             popover?.needsKeyFocus = false
             mountedTarget = nil
@@ -375,7 +375,7 @@ struct MenuBarView: View {
         // place, so just re-anchor instead of rebuilding the SwiftUI tree.
         if target == mountedTarget {
             if target == .submenu(.cpuControl) {
-                CPUControlStore.shared.startMonitoring()
+                CPUControlStore.shared.startMonitoring(consumer: "popover")
             }
             if let frame = convertedTriggerFrame(for: target) {
                 popover.show(anchoredTo: frame)
@@ -383,7 +383,7 @@ struct MenuBarView: View {
             return
         }
         if mountedTarget == .submenu(.cpuControl) {
-            CPUControlStore.shared.stopMonitoring()
+            CPUControlStore.shared.stopMonitoring(consumer: "popover")
         }
         switch target {
         case .submenu(.appShortcuts):
@@ -429,15 +429,19 @@ struct MenuBarView: View {
             popover.updateContent {
                 CPUManagerPopoverView(
                     store: CPUControlStore.shared,
+                    presentation: .popover,
+                    onOpenWindow: {
+                        openCPUMonitorWindow()
+                    },
                     onHoverChange: { gate.popoverHover($0) },
                     onClose: {
-                        CPUControlStore.shared.stopMonitoring()
+                        CPUControlStore.shared.stopMonitoring(consumer: "popover")
                         gate.reset()
                         popover.hide()
                     }
                 )
             }
-            CPUControlStore.shared.startMonitoring()
+            CPUControlStore.shared.startMonitoring(consumer: "popover")
             anchorPopover(popover, to: target)
         case .brightnessControl:
             popover.needsKeyFocus = false
@@ -569,7 +573,7 @@ struct MenuBarView: View {
     /// otherwise every showing of the panel leaks a `HoverPopover` and its
     /// window. `onAppear` creates and wires fresh ones.
     private func releasePopover() {
-        CPUControlStore.shared.stopMonitoring()
+        CPUControlStore.shared.stopMonitoring(consumer: "popover")
         gate.onShow = {}
         gate.onHide = {}
         gate.reset()
@@ -586,8 +590,20 @@ struct MenuBarView: View {
     }
 
     private func triggerSubmenu(_ item: BuiltinItem) {
+        if item == .cpuControl {
+            openCPUMonitorWindow()
+            return
+        }
         activeHoverTarget = .submenu(item)
         gate.showImmediately()
+    }
+
+    private func openCPUMonitorWindow() {
+        CPUMonitorWindowController.shared.show()
+        gate.reset()
+        popover?.hide()
+        CPUControlStore.shared.stopMonitoring(consumer: "popover")
+        onRequestClose()
     }
 
     private func openPermissionsSettings() {

@@ -150,6 +150,9 @@ struct PanelRowView: View {
                 if let trailingAccessory {
                     trailingAccessory
                 }
+                if let hk = entry.hotkey {
+                    HotkeyLabel(hotkey: hk)
+                }
                 Image(systemName: "chevron.right")
                     .font(.caption)
                     .foregroundStyle(.tertiary)

@@ -29,6 +29,7 @@ final class CPUControlStore {
     private let throttleService: CPUThrottleService
     private let defaults: UserDefaults
     private var pollingTask: Task<Void, Never>?
+    private var monitoringConsumers: Set<String> = []
     private var undoAction: (@MainActor () async -> Void)?
     private var manuallyRestoredPIDs: Set<pid_t> = []
     private var lastScannedAllUserProcesses: [CPUProcessInfo] = []
@@ -68,8 +69,10 @@ final class CPUControlStore {
         }
     }
 
-    func startMonitoring() {
-        guard !isMonitoring else { return }
+    func startMonitoring(consumer: String = "default") {
+        let wasEmpty = monitoringConsumers.isEmpty
+        monitoringConsumers.insert(consumer)
+        guard wasEmpty || !isMonitoring else { return }
         isMonitoring = true
         pollingTask?.cancel()
         pollingTask = Task { [weak self] in
@@ -88,7 +91,10 @@ final class CPUControlStore {
         }
     }
 
-    func stopMonitoring() {
+    func stopMonitoring(consumer: String = "default") {
+        monitoringConsumers.remove(consumer)
+        guard monitoringConsumers.isEmpty else { return }
+        guard isMonitoring || pollingTask != nil else { return }
         isMonitoring = false
         pollingTask?.cancel()
         pollingTask = nil

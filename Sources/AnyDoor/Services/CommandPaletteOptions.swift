@@ -230,6 +230,14 @@ enum CommandPaletteOptions {
 
         var options: [CommandPaletteOption] = [
             CommandPaletteOption(
+                id: "cpu.openWindow",
+                title: L(.cpuPaletteOpenWindow),
+                subtitle: topology.shortSummary,
+                symbol: "macwindow.badge.plus",
+                staysOpen: false,
+                perform: { CPUMonitorWindowController.shared.show() }
+            ),
+            CommandPaletteOption(
                 id: "cpu.cap.unlimited",
                 title: L(.cpuPaletteGlobalCap, L(.cpuPresetUnlimited)),
                 subtitle: topology.shortSummary,
