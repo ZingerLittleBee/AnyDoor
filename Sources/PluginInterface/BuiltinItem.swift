@@ -39,6 +39,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
     case clearNotifications
     case keyboardLock
     case portManager
+    case cpuControl
     case qrcode
     case brightness
     case brightnessUp
@@ -79,7 +80,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
 
     public var kind: Kind {
         switch self {
-        case .appShortcuts, .portManager, .windowLayout, .hostsManager, .launchdManager, .bluetoothBattery: return .submenu
+        case .appShortcuts, .portManager, .cpuControl, .windowLayout, .hostsManager, .launchdManager, .bluetoothBattery: return .submenu
         case .keepAwake, .muteAudio, .microphoneMute, .hideDesktopIcons, .showHiddenFiles, .darkMode,
              .hideDock, .autoHideMenuBar, .keyboardLock, .scheduledShutdown: return .toggle
         case .clipboardMonitoring: return .toggle
@@ -135,6 +136,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
         case .clearNotifications: return "bell.badge.slash"
         case .keyboardLock: return "keyboard.fill"
         case .portManager: return "network"
+        case .cpuControl: return "cpu"
         case .qrcode: return "qrcode.viewfinder"
         case .brightness: return "sun.max"
         case .brightnessUp: return "sun.max"
@@ -202,6 +204,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
         case .clearNotifications: return 1750
         case .keyboardLock: return 1800
         case .portManager: return 1900
+        case .cpuControl: return 1920
         case .qrcode: return 960
         case .brightness: return 650
         case .brightnessUp: return 999_998

@@ -335,7 +335,7 @@ struct PanelSettingsView: View {
         //   - .brightnessControl: bumps are bound inline below the row
         //   - .hiddenHotkey: never rendered in the settings grid
         if case let .builtin(item) = entry.source,
-           item.kind == .submenu || item.kind == .brightnessControl || item.kind == .hiddenHotkey {
+           (item.kind == .submenu && item != .cpuControl) || item.kind == .brightnessControl || item.kind == .hiddenHotkey {
             Color.clear.frame(width: 150)
         } else {
             HotkeyRecorder(hotkey: .constant(entry.hotkey)) { newValue in
