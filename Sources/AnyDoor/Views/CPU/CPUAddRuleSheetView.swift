@@ -122,6 +122,11 @@ struct CPUAddRuleSheetView: View {
         }
 
         return HStack(spacing: 6) {
+            CPUProcessIconView(
+                icon: CPUAppIconProvider.shared.icon(forTool: tool.id),
+                size: 24,
+                showThrottledBadge: false
+            )
             VStack(alignment: .leading, spacing: 1) {
                 Text(tool.displayName)
                     .font(.system(size: 11.5, weight: .semibold))
@@ -158,6 +163,11 @@ struct CPUAddRuleSheetView: View {
         let alreadyAdded = store.hasRule(forProcessName: proc.name)
 
         return HStack(spacing: 6) {
+            CPUProcessIconView(
+                icon: CPUAppIconProvider.shared.icon(for: proc),
+                size: 24,
+                showThrottledBadge: proc.isThrottled
+            )
             VStack(alignment: .leading, spacing: 1) {
                 Text(proc.name)
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))

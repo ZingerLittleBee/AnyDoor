@@ -204,11 +204,13 @@ actor CPUTopologyMonitor {
 
             let displayName = Self.processDisplayName(from: parsed.comm)
             guard !displayName.isEmpty, !Self.excludedProcessNames.contains(displayName) else { continue }
+            let executablePath = Self.resolveExecutablePath(for: parsed.pid, comm: parsed.comm)
 
             userProcesses.append(
                 CPUProcessInfo(
                     pid: parsed.pid,
                     name: displayName,
+                    executablePath: executablePath,
                     cpuPercent: parsed.cpuPercent,
                     memoryMB: parsed.rssKB / 1024.0,
                     isThrottled: throttledPIDs.contains(parsed.pid)
@@ -297,6 +299,19 @@ actor CPUTopologyMonitor {
     private nonisolated static func processDisplayName(from comm: String) -> String {
         let last = (comm as NSString).lastPathComponent
         return last.isEmpty ? comm : last
+    }
+
+    private nonisolated static func resolveExecutablePath(for pid: pid_t, comm: String) -> String? {
+        if comm.hasPrefix("/") {
+            return comm
+        }
+        let bufferSize = 4 * Int(MAXPATHLEN)
+        var buffer = [CChar](repeating: 0, count: bufferSize)
+        let length = proc_pidpath(pid, &buffer, UInt32(bufferSize))
+        guard length > 0 else { return nil }
+        let bytes = buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }
+        let path = String(decoding: bytes, as: UTF8.self)
+        return path.isEmpty ? nil : path
     }
 
     private nonisolated static func computeLagLevel(

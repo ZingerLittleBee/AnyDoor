@@ -102,9 +102,26 @@ struct CPUProcessInfo: Sendable, Equatable, Identifiable {
     var id: pid_t { pid }
     let pid: pid_t
     let name: String
+    let executablePath: String?
     let cpuPercent: Double
     let memoryMB: Double
     let isThrottled: Bool
+
+    init(
+        pid: pid_t,
+        name: String,
+        executablePath: String? = nil,
+        cpuPercent: Double,
+        memoryMB: Double,
+        isThrottled: Bool
+    ) {
+        self.pid = pid
+        self.name = name
+        self.executablePath = executablePath
+        self.cpuPercent = cpuPercent
+        self.memoryMB = memoryMB
+        self.isThrottled = isThrottled
+    }
 }
 
 enum CPUToolID: String, CaseIterable, Codable, Sendable, Equatable, Identifiable {

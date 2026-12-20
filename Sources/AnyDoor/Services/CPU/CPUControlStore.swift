@@ -125,6 +125,7 @@ final class CPUControlStore {
             CPUProcessInfo(
                 pid: proc.pid,
                 name: proc.name,
+                executablePath: proc.executablePath,
                 cpuPercent: proc.cpuPercent,
                 memoryMB: proc.memoryMB,
                 isThrottled: throttledPIDs.contains(proc.pid)
@@ -149,6 +150,13 @@ final class CPUControlStore {
             }
             return false
         }
+    }
+
+    func matchingProcess(forRuleTarget name: String) -> CPUProcessInfo? {
+        if let match = processes.first(where: { CPUTopologyMonitor.processName($0.name, matchesRuleTarget: name) }) {
+            return match
+        }
+        return lastScannedAllUserProcesses.first(where: { CPUTopologyMonitor.processName($0.name, matchesRuleTarget: name) })
     }
 
     func effectiveCores(for rule: CPURule) -> Int? {
@@ -689,6 +697,7 @@ final class CPUControlStore {
             CPUProcessInfo(
                 pid: proc.pid,
                 name: proc.name,
+                executablePath: proc.executablePath,
                 cpuPercent: proc.cpuPercent,
                 memoryMB: proc.memoryMB,
                 isThrottled: throttledPIDs.contains(proc.pid)
