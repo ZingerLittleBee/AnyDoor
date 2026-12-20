@@ -25,8 +25,13 @@ enum CPUResolvedIcon {
 final class CPUAppIconProvider {
     static let shared = CPUAppIconProvider()
 
+    private enum CachedBundleIcon {
+        case resolved(CPUResolvedIcon)
+        case missing
+    }
+
     private var cachedAppearance: NSAppearance.Name
-    private var bundleIconCache: [String: CPUResolvedIcon] = [:]
+    private var bundleIconCache: [String: CachedBundleIcon] = [:]
     private var processPathCache: [String: CPUResolvedIcon] = [:]
     private var pidFallbackCache: [String: CPUResolvedIcon] = [:]
     private var toolCache: [CPUToolID: CPUResolvedIcon] = [:]
@@ -177,14 +182,16 @@ final class CPUAppIconProvider {
         let resolved: CPUResolvedIcon
         switch tool {
         case .xcode:
-            if let path = resolveXcodeAppPath() {
-                resolved = resolveAppBundleIcon(at: path)
+            if let path = resolveXcodeAppPath(),
+               let icon = resolveAppBundleIcon(at: path) {
+                resolved = icon
             } else {
                 resolved = .symbol(name: "hammer.fill", tint: .cliTool)
             }
         case .orbStack:
-            if let path = resolveOrbStackAppPath() {
-                resolved = resolveAppBundleIcon(at: path)
+            if let path = resolveOrbStackAppPath(),
+               let icon = resolveAppBundleIcon(at: path) {
+                resolved = icon
             } else {
                 resolved = .symbol(name: "cube.fill", tint: .cliTool)
             }
@@ -221,8 +228,9 @@ final class CPUAppIconProvider {
         }
 
         let resolved: CPUResolvedIcon
-        if let appPath = resolveAppPathByName(name) {
-            resolved = resolveAppBundleIcon(at: appPath)
+        if let appPath = resolveAppPathByName(name),
+           let icon = resolveAppBundleIcon(at: appPath) {
+            resolved = icon
         } else {
             resolved = Self.semanticFallback(name: name, executablePath: nil)
         }
@@ -261,8 +269,9 @@ final class CPUAppIconProvider {
     ) -> CPUResolvedIcon {
         if let executablePath,
            let appPath = Self.outermostAppBundlePath(from: executablePath),
-           FileManager.default.fileExists(atPath: appPath) {
-            return resolveAppBundleIcon(at: appPath)
+           FileManager.default.fileExists(atPath: appPath),
+           let icon = resolveAppBundleIcon(at: appPath) {
+            return icon
         }
 
         if let runningIcon = resolveRunningApplicationIcon(pid: pid) {
@@ -278,40 +287,75 @@ final class CPUAppIconProvider {
         }
 
         if let bundleURL = runningApp.bundleURL {
-            let bundlePath = Self.outermostAppBundlePath(from: bundleURL.path) ?? bundleURL.path
-            if FileManager.default.fileExists(atPath: bundlePath) {
-                return resolveAppBundleIcon(at: bundlePath)
+            guard let appPath = Self.outermostAppBundlePath(from: bundleURL.path),
+                  FileManager.default.fileExists(atPath: appPath) else {
+                return nil
             }
+            return resolveAppBundleIcon(at: appPath)
         }
 
-        if let appIcon = runningApp.icon {
+        if runningApp.activationPolicy == .regular, let appIcon = runningApp.icon {
             return .appIcon(appIcon, isSimulatorApp: false)
         }
 
         return nil
     }
 
-    private func resolveAppBundleIcon(at appPath: String) -> CPUResolvedIcon {
+    private func resolveAppBundleIcon(at appPath: String) -> CPUResolvedIcon? {
         if let cached = bundleIconCache[appPath] {
-            return cached
+            switch cached {
+            case .resolved(let icon):
+                return icon
+            case .missing:
+                return nil
+            }
         }
 
-        let resolved: CPUResolvedIcon
         if appPath.contains("/CoreSimulator/Devices/") {
+            let resolved: CPUResolvedIcon
             if let simulatorImage = Self.loadSimulatorAppIcon(bundlePath: appPath) {
                 resolved = .appIcon(simulatorImage, isSimulatorApp: true)
             } else {
                 resolved = .symbol(name: "iphone", tint: .simulator)
             }
-        } else if let prewarmed = AppIconCache.cached(appPath) {
+            bundleIconCache[appPath] = .resolved(resolved)
+            return resolved
+        }
+
+        guard Self.appBundleDeclaresIcon(at: appPath) else {
+            bundleIconCache[appPath] = .missing
+            return nil
+        }
+
+        let resolved: CPUResolvedIcon
+        if let prewarmed = AppIconCache.cached(appPath) {
             resolved = .appIcon(prewarmed, isSimulatorApp: false)
         } else {
             let icon = NSWorkspace.shared.icon(forFile: appPath)
             resolved = .appIcon(icon, isSimulatorApp: false)
         }
 
-        bundleIconCache[appPath] = resolved
+        bundleIconCache[appPath] = .resolved(resolved)
         return resolved
+    }
+
+    private nonisolated static func appBundleDeclaresIcon(at appPath: String) -> Bool {
+        let infoPath = (appPath as NSString).appendingPathComponent("Contents/Info.plist")
+        if let plist = NSDictionary(contentsOfFile: infoPath) {
+            if let iconFile = plist["CFBundleIconFile"] as? String,
+               !iconFile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return true
+            }
+            if let iconName = plist["CFBundleIconName"] as? String,
+               !iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return true
+            }
+            if let icons = plist["CFBundleIcons"] as? [String: Any], !icons.isEmpty {
+                return true
+            }
+        }
+        let customIconPath = (appPath as NSString).appendingPathComponent("Icon\r")
+        return FileManager.default.fileExists(atPath: customIconPath)
     }
 
     private func resolveXcodeAppPath() -> String? {
@@ -396,11 +440,10 @@ final class CPUAppIconProvider {
         if let running = NSWorkspace.shared.runningApplications.first(where: { app in
             guard let localized = app.localizedName else { return false }
             return localized.caseInsensitiveCompare(baseName) == .orderedSame
-        }), let bundleURL = running.bundleURL {
-            let appPath = Self.outermostAppBundlePath(from: bundleURL.path) ?? bundleURL.path
-            if fm.fileExists(atPath: appPath) {
-                return appPath
-            }
+        }), let bundleURL = running.bundleURL,
+           let appPath = Self.outermostAppBundlePath(from: bundleURL.path),
+           fm.fileExists(atPath: appPath) {
+            return appPath
         }
 
         return nil
@@ -408,6 +451,9 @@ final class CPUAppIconProvider {
 
     private nonisolated static func normalizedRuleName(_ rawName: String) -> String {
         var trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count >= 2 && trimmed.hasPrefix("(") && trimmed.hasSuffix(")") {
+            trimmed = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if trimmed.count > 4 && trimmed.lowercased().hasSuffix(".app") {
             trimmed = String(trimmed.dropLast(4))
         }
@@ -494,15 +540,15 @@ final class CPUAppIconProvider {
         let lowerName = normalizedRuleName(name).lowercased()
 
         if let path = executablePath {
+            if path.contains("CoreSimulator") {
+                return .symbol(name: "iphone", tint: .simulator)
+            }
+
             if path.hasPrefix("/System/")
                 || path.contains("/usr/libexec/")
                 || path.contains("/usr/sbin/")
                 || path.hasPrefix("/sbin/") {
                 return .symbol(name: "gearshape.2", tint: .systemDaemon)
-            }
-
-            if path.contains("CoreSimulator") {
-                return .symbol(name: "iphone", tint: .simulator)
             }
         }
 
