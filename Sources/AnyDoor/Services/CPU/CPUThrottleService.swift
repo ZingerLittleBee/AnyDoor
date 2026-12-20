@@ -6,6 +6,8 @@ enum CPUThrottleError: Error, Equatable, Sendable, LocalizedError {
     case commandTimedOut(command: String)
     case toolNotInstalled(CPUToolID)
     case fileOperationFailed(String)
+    case syscallFailed(operation: String, pid: pid_t, errnoCode: Int32)
+    case identityMismatch(pid: pid_t)
 
     var errorDescription: String? {
         switch self {
@@ -21,11 +23,24 @@ enum CPUThrottleError: Error, Equatable, Sendable, LocalizedError {
             return "\(tool.displayName) is not installed"
         case .fileOperationFailed(let message):
             return message
+        case .syscallFailed(let operation, let pid, let errnoCode):
+            let detail = String(cString: strerror(errnoCode))
+            return "\(operation) failed for PID \(pid): \(detail) (\(errnoCode))"
+        case .identityMismatch(let pid):
+            return "Process identity changed for PID \(pid)"
         }
     }
 }
 
+struct CPUTreeThrottleResult: Sendable, Equatable {
+    let affectedIdentities: [CPUProcessIdentity]
+    let skippedIdentities: [CPUProcessIdentity]
+    let failedPIDs: [pid_t]
+}
+
 actor CPUThrottleService {
+    nonisolated static let procFlagExtDarwinBG: UInt32 = 0x10000
+
     private let runner: any SubprocessRunning
     private let homeDirectory: String
 
@@ -40,19 +55,229 @@ actor CPUThrottleService {
         self.homeDirectory = homeDirectory
     }
 
-    func throttleProcess(pid: pid_t) async throws {
-        try await runChecked(
-            executable: "/usr/sbin/taskpolicy",
-            arguments: ["-b", "-p", String(pid)],
-            label: "taskpolicy -b -p \(pid)"
+    nonisolated static func readBSDInfo(pid: pid_t) -> proc_bsdinfo? {
+        guard pid > 1 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let written = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        guard written == size else { return nil }
+        return info
+    }
+
+    nonisolated static func verifyIdentity(_ identity: CPUProcessIdentity) -> proc_bsdinfo? {
+        guard let info = readBSDInfo(pid: identity.pid) else { return nil }
+        guard info.pbi_start_tvsec == identity.startTimeSec else { return nil }
+        guard info.pbi_status != 5 else { return nil }
+        guard (info.pbi_flags & UInt32(PROC_FLAG_INEXIT)) == 0 else { return nil }
+        return info
+    }
+
+    nonisolated static func isProcessKernelBG(identity: CPUProcessIdentity) -> Bool {
+        guard let info = verifyIdentity(identity) else { return false }
+        return (info.pbi_flags & procFlagExtDarwinBG) != 0
+    }
+
+    nonisolated func isProcessKernelBG(identity: CPUProcessIdentity) -> Bool {
+        Self.isProcessKernelBG(identity: identity)
+    }
+
+    @discardableResult
+    nonisolated static func applyKernelBackgroundSync(
+        identity: CPUProcessIdentity,
+        enabled: Bool
+    ) throws -> Bool {
+        guard verifyIdentity(identity) != nil else {
+            return false
+        }
+        errno = 0
+        let priorityValue: Int32 = enabled ? PRIO_DARWIN_BG : 0
+        let rc = Darwin.setpriority(PRIO_DARWIN_PROCESS, id_t(identity.pid), priorityValue)
+        if rc == 0 {
+            return true
+        }
+        let code = errno
+        if code == ESRCH {
+            return false
+        }
+        throw CPUThrottleError.syscallFailed(
+            operation: "setpriority",
+            pid: identity.pid,
+            errnoCode: code
         )
     }
 
-    func restoreProcess(pid: pid_t) async throws {
-        try await runChecked(
-            executable: "/usr/sbin/taskpolicy",
-            arguments: ["-B", "-p", String(pid)],
-            label: "taskpolicy -B -p \(pid)"
+    @discardableResult
+    nonisolated static func restoreIdentitiesSync(
+        _ identities: [CPUProcessIdentity]
+    ) -> [CPUProcessIdentity] {
+        var expanded = identities
+        var seen = Set(identities)
+        var queue = identities.map(\.pid)
+        var visitedPIDs = Set(queue)
+        var cursor = 0
+
+        while cursor < queue.count {
+            let pid = queue[cursor]
+            cursor += 1
+            for childPID in listDirectChildPIDs(ppid: pid) where !visitedPIDs.contains(childPID) {
+                visitedPIDs.insert(childPID)
+                if let info = readBSDInfo(pid: childPID),
+                   info.pbi_status != 5,
+                   (info.pbi_flags & UInt32(PROC_FLAG_INEXIT)) == 0 {
+                    let childIdentity = CPUProcessIdentity(
+                        pid: childPID,
+                        startTimeSec: info.pbi_start_tvsec
+                    )
+                    if seen.insert(childIdentity).inserted {
+                        expanded.append(childIdentity)
+                    }
+                    queue.append(childPID)
+                }
+            }
+        }
+
+        var restored: [CPUProcessIdentity] = []
+        restored.reserveCapacity(expanded.count)
+        for identity in expanded {
+            if let ok = try? applyKernelBackgroundSync(identity: identity, enabled: false), ok {
+                restored.append(identity)
+            }
+        }
+        return restored
+    }
+
+    @discardableResult
+    func throttleProcess(identity: CPUProcessIdentity) throws -> Bool {
+        try Self.applyKernelBackgroundSync(identity: identity, enabled: true)
+    }
+
+    @discardableResult
+    func restoreProcess(identity: CPUProcessIdentity) throws -> Bool {
+        try Self.applyKernelBackgroundSync(identity: identity, enabled: false)
+    }
+
+    func throttleTree(
+        root: CPUProcessIdentity,
+        allProcesses: [CPUProcessSample]
+    ) -> CPUTreeThrottleResult {
+        var affected: [CPUProcessIdentity] = []
+        var skipped: [CPUProcessIdentity] = []
+        var failed: [pid_t] = []
+
+        do {
+            if try Self.applyKernelBackgroundSync(identity: root, enabled: true) {
+                affected.append(root)
+            } else {
+                skipped.append(root)
+            }
+        } catch {
+            failed.append(root.pid)
+        }
+
+        let descendants = Self.collectDescendantIdentities(
+            seeds: [root],
+            allProcesses: allProcesses,
+            includeSeeds: false
+        )
+
+        for identity in descendants {
+            do {
+                if try Self.applyKernelBackgroundSync(identity: identity, enabled: true) {
+                    affected.append(identity)
+                } else {
+                    skipped.append(identity)
+                }
+            } catch {
+                failed.append(identity.pid)
+            }
+        }
+
+        return CPUTreeThrottleResult(
+            affectedIdentities: affected,
+            skippedIdentities: skipped,
+            failedPIDs: failed
+        )
+    }
+
+    func throttleGroup(
+        _ group: CPUProcessGroup,
+        allProcesses: [CPUProcessSample]
+    ) -> CPUTreeThrottleResult {
+        var affected: [CPUProcessIdentity] = []
+        var skipped: [CPUProcessIdentity] = []
+        var failed: [pid_t] = []
+
+        do {
+            if try Self.applyKernelBackgroundSync(identity: group.rootIdentity, enabled: true) {
+                affected.append(group.rootIdentity)
+            } else {
+                skipped.append(group.rootIdentity)
+            }
+        } catch {
+            failed.append(group.rootIdentity.pid)
+        }
+
+        var orderedSeeds: [CPUProcessIdentity] = [group.rootIdentity]
+        var seen = Set<CPUProcessIdentity>([group.rootIdentity])
+        for member in group.memberIdentities where seen.insert(member).inserted {
+            orderedSeeds.append(member)
+        }
+
+        let allTargets = Self.collectDescendantIdentities(
+            seeds: orderedSeeds,
+            allProcesses: allProcesses,
+            includeSeeds: true
+        )
+
+        for identity in allTargets where identity != group.rootIdentity {
+            do {
+                if try Self.applyKernelBackgroundSync(identity: identity, enabled: true) {
+                    affected.append(identity)
+                } else {
+                    skipped.append(identity)
+                }
+            } catch {
+                failed.append(identity.pid)
+            }
+        }
+
+        return CPUTreeThrottleResult(
+            affectedIdentities: affected,
+            skippedIdentities: skipped,
+            failedPIDs: failed
+        )
+    }
+
+    func restoreTree(
+        identities: [CPUProcessIdentity],
+        allProcesses: [CPUProcessSample] = []
+    ) -> CPUTreeThrottleResult {
+        let targets = Self.collectDescendantIdentities(
+            seeds: identities,
+            allProcesses: allProcesses,
+            includeSeeds: true
+        )
+
+        var affected: [CPUProcessIdentity] = []
+        var skipped: [CPUProcessIdentity] = []
+        var failed: [pid_t] = []
+
+        for identity in targets {
+            do {
+                if try Self.applyKernelBackgroundSync(identity: identity, enabled: false) {
+                    affected.append(identity)
+                } else {
+                    skipped.append(identity)
+                }
+            } catch {
+                failed.append(identity.pid)
+            }
+        }
+
+        return CPUTreeThrottleResult(
+            affectedIdentities: affected,
+            skippedIdentities: skipped,
+            failedPIDs: failed
         )
     }
 
@@ -68,8 +293,19 @@ actor CPUThrottleService {
         return results
     }
 
+    func readCurrentConfiguredCores(tool: CPUToolID) async -> Int? {
+        switch tool {
+        case .xcode:
+            return await readXcodeCompileTasks()
+        case .cargo:
+            return readCargoJobs()
+        case .orbStack:
+            return await readOrbStackCPU()
+        }
+    }
+
     @discardableResult
-    func applyToolCap(tool: CPUToolID, cores: Int) async throws -> String {
+    func applyToolCores(tool: CPUToolID, cores: Int) async throws -> String {
         let clamped = max(1, cores)
         switch tool {
         case .xcode:
@@ -98,9 +334,12 @@ actor CPUThrottleService {
     }
 
     @discardableResult
-    func restoreToolDefault(tool: CPUToolID, totalCores: Int) async throws -> String {
+    func restoreTool(tool: CPUToolID, originalCores: Int?) async throws -> String {
         switch tool {
         case .xcode:
+            if let originalCores, originalCores > 0 {
+                return try await applyToolCores(tool: .xcode, cores: originalCores)
+            }
             let result = try await runner.run(
                 URL(fileURLWithPath: "/usr/bin/defaults"),
                 arguments: ["delete", Self.xcodeDomain, Self.xcodeCompileTasksKey],
@@ -123,21 +362,88 @@ actor CPUThrottleService {
             return "defaults delete \(Self.xcodeDomain) \(Self.xcodeCompileTasksKey)"
 
         case .cargo:
+            if let originalCores, originalCores > 0 {
+                return try await applyToolCores(tool: .cargo, cores: originalCores)
+            }
             try removeCargoJobs()
             return "~/.cargo/config.toml -> remove [build] jobs"
 
         case .orbStack:
-            guard let orbPath = resolveOrbBinaryPath() else {
-                throw CPUThrottleError.toolNotInstalled(.orbStack)
+            guard let originalCores, originalCores > 0 else {
+                return "orb config cpu unchanged"
             }
-            let cores = max(1, totalCores)
-            try await runChecked(
-                executable: orbPath,
-                arguments: ["config", "set", "cpu", String(cores)],
-                label: "orb config set cpu \(cores)"
-            )
-            return "orb config set cpu \(cores)"
+            return try await applyToolCores(tool: .orbStack, cores: originalCores)
         }
+    }
+
+    private nonisolated static func collectDescendantIdentities(
+        seeds: [CPUProcessIdentity],
+        allProcesses: [CPUProcessSample],
+        includeSeeds: Bool
+    ) -> [CPUProcessIdentity] {
+        var childrenByPPID: [pid_t: [CPUProcessIdentity]] = [:]
+        for sample in allProcesses {
+            childrenByPPID[sample.ppid, default: []].append(sample.identity)
+        }
+
+        var ordered: [CPUProcessIdentity] = []
+        var seenIdentities = Set<CPUProcessIdentity>()
+        var visitedPIDs = Set<pid_t>()
+        var queue: [pid_t] = []
+
+        for seed in seeds {
+            if visitedPIDs.insert(seed.pid).inserted {
+                queue.append(seed.pid)
+            }
+            if includeSeeds && seenIdentities.insert(seed).inserted {
+                ordered.append(seed)
+            }
+        }
+
+        var cursor = 0
+        while cursor < queue.count {
+            let parentPID = queue[cursor]
+            cursor += 1
+
+            if let snapshotChildren = childrenByPPID[parentPID] {
+                for child in snapshotChildren {
+                    if seenIdentities.insert(child).inserted {
+                        ordered.append(child)
+                    }
+                    if visitedPIDs.insert(child.pid).inserted {
+                        queue.append(child.pid)
+                    }
+                }
+            }
+
+            for liveChildPID in listDirectChildPIDs(ppid: parentPID) where !visitedPIDs.contains(liveChildPID) {
+                visitedPIDs.insert(liveChildPID)
+                if let info = readBSDInfo(pid: liveChildPID),
+                   info.pbi_status != 5,
+                   (info.pbi_flags & UInt32(PROC_FLAG_INEXIT)) == 0 {
+                    let childIdentity = CPUProcessIdentity(
+                        pid: liveChildPID,
+                        startTimeSec: info.pbi_start_tvsec
+                    )
+                    if seenIdentities.insert(childIdentity).inserted {
+                        ordered.append(childIdentity)
+                    }
+                    queue.append(liveChildPID)
+                }
+            }
+        }
+
+        return ordered
+    }
+
+    private nonisolated static func listDirectChildPIDs(ppid: pid_t) -> [pid_t] {
+        guard ppid > 1 else { return [] }
+        let capacity = 256
+        var pids = [pid_t](repeating: 0, count: capacity)
+        let bufferBytes = Int32(capacity * MemoryLayout<pid_t>.stride)
+        let count = proc_listchildpids(ppid, &pids, bufferBytes)
+        guard count > 0 else { return [] }
+        return Array(pids.prefix(min(capacity, Int(count))))
     }
 
     private func detectXcode() async -> DetectedCPUTool? {
@@ -156,22 +462,26 @@ actor CPUThrottleService {
         }
         guard installed else { return nil }
 
-        var currentCores: Int?
-        if let result = try? await runner.run(
-            URL(fileURLWithPath: "/usr/bin/defaults"),
-            arguments: ["read", Self.xcodeDomain, Self.xcodeCompileTasksKey],
-            timeout: .seconds(2)
-        ), !result.timedOut, result.exit == 0 {
-            let trimmed = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            currentCores = Int(trimmed)
-        }
-
+        let currentCores = await readXcodeCompileTasks()
         return DetectedCPUTool(
             id: .xcode,
             displayName: CPUToolID.xcode.displayName,
             configHint: CPUToolID.xcode.configHint,
             currentConfiguredCores: currentCores
         )
+    }
+
+    private func readXcodeCompileTasks() async -> Int? {
+        guard let result = try? await runner.run(
+            URL(fileURLWithPath: "/usr/bin/defaults"),
+            arguments: ["read", Self.xcodeDomain, Self.xcodeCompileTasksKey],
+            timeout: .seconds(2)
+        ), !result.timedOut, result.exit == 0 else {
+            return nil
+        }
+        let trimmed = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = Int(trimmed), parsed > 0 else { return nil }
+        return parsed
     }
 
     private func detectCargo() async -> DetectedCPUTool? {
@@ -200,22 +510,25 @@ actor CPUThrottleService {
         let appInstalled = FileManager.default.fileExists(atPath: "/Applications/OrbStack.app")
         guard orbPath != nil || appInstalled else { return nil }
 
-        var currentCores: Int?
-        if let orbPath,
-           let result = try? await runner.run(
-               URL(fileURLWithPath: orbPath),
-               arguments: ["config", "show"],
-               timeout: .seconds(3)
-           ), !result.timedOut, result.exit == 0 {
-            currentCores = Self.parseOrbConfigCPU(result.stdout)
-        }
-
+        let currentCores = await readOrbStackCPU()
         return DetectedCPUTool(
             id: .orbStack,
             displayName: CPUToolID.orbStack.displayName,
             configHint: CPUToolID.orbStack.configHint,
             currentConfiguredCores: currentCores
         )
+    }
+
+    private func readOrbStackCPU() async -> Int? {
+        guard let orbPath = resolveOrbBinaryPath() else { return nil }
+        guard let result = try? await runner.run(
+            URL(fileURLWithPath: orbPath),
+            arguments: ["config", "show"],
+            timeout: .seconds(3)
+        ), !result.timedOut, result.exit == 0 else {
+            return nil
+        }
+        return Self.parseOrbConfigCPU(result.stdout)
     }
 
     private func resolveOrbBinaryPath() -> String? {

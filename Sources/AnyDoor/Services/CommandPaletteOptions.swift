@@ -224,9 +224,19 @@ enum CommandPaletteOptions {
 
     static func cpuControlOptions(store: CPUControlStore) -> [CommandPaletteOption] {
         let topology = store.topology
-        let pCount = max(1, topology.performanceCores)
-        let balancedCores = max(1, min(pCount, pCount / 2))
-        let quietCores = pCount >= 12 ? 4 : max(1, pCount / 3)
+
+        let autoYieldSubtitle: String
+        if store.autoYieldEnabled {
+            if store.isPausedForUserIdle {
+                autoYieldSubtitle = L(.cpuAutoYieldStatusIdle)
+            } else if store.autoYieldThrottledGroupCount > 0 {
+                autoYieldSubtitle = L(.cpuAutoYieldStatusYielding, store.autoYieldThrottledGroupCount)
+            } else {
+                autoYieldSubtitle = L(.cpuAutoYieldStatusReady)
+            }
+        } else {
+            autoYieldSubtitle = L(.cpuAutoYieldDescription)
+        }
 
         var options: [CommandPaletteOption] = [
             CommandPaletteOption(
@@ -238,47 +248,32 @@ enum CommandPaletteOptions {
                 perform: { CPUMonitorWindowController.shared.show() }
             ),
             CommandPaletteOption(
-                id: "cpu.cap.unlimited",
-                title: L(.cpuPaletteGlobalCap, L(.cpuPresetUnlimited)),
-                subtitle: topology.shortSummary,
-                symbol: "cpu",
-                isChecked: store.globalCoreCap >= topology.totalCores,
+                id: "cpu.autoYield.toggle",
+                title: L(store.autoYieldEnabled ? .cpuPaletteAutoYieldDisable : .cpuPaletteAutoYieldEnable),
+                subtitle: autoYieldSubtitle,
+                symbol: store.autoYieldEnabled ? "shield.lefthalf.filled" : "shield",
+                isChecked: store.autoYieldEnabled,
                 staysOpen: true,
-                perform: { await CPUControlStore.shared.setGlobalCoreCap(topology.totalCores) }
-            ),
-            CommandPaletteOption(
-                id: "cpu.cap.balanced",
-                title: L(.cpuPaletteGlobalCap, "\(L(.cpuPresetBalanced)) (\(L(.cpuCoresCount, balancedCores)))"),
-                subtitle: L(.cpuGlobalCapFootnote),
-                symbol: "dial.medium",
-                isChecked: store.globalCoreCap == balancedCores,
-                staysOpen: true,
-                perform: { await CPUControlStore.shared.setGlobalCoreCap(balancedCores) }
-            ),
-            CommandPaletteOption(
-                id: "cpu.cap.quiet",
-                title: L(.cpuPaletteGlobalCap, "\(L(.cpuPresetQuiet)) (\(L(.cpuCoresCount, quietCores)))"),
-                subtitle: L(.cpuGlobalCapFootnote),
-                symbol: "leaf",
-                isChecked: store.globalCoreCap == quietCores,
-                staysOpen: true,
-                perform: { await CPUControlStore.shared.setGlobalCoreCap(quietCores) }
+                perform: { await CPUControlStore.shared.toggleAutoYield() }
             ),
         ]
 
-        if !store.processes.isEmpty {
+        let liveGroups = CPUManagerPopoverView.visibleLiveGroups(from: store)
+
+        if !liveGroups.isEmpty {
             options.append(
                 CommandPaletteOption(
-                    id: "cpu.batch.throttle",
-                    title: L(.cpuPaletteThrottleHighCPU),
+                    id: "cpu.batch.yield",
+                    title: L(.cpuPaletteYieldHeavyBackground),
+                    subtitle: L(.cpuLiveHint),
                     symbol: "leaf.fill",
                     staysOpen: true,
-                    perform: { await CPUControlStore.shared.throttleHighCPUProcesses() }
+                    perform: { await CPUControlStore.shared.yieldHeavyBackgroundGroups() }
                 )
             )
         }
 
-        if store.activeThrottledCount > 0 {
+        if store.activeThrottledGroupCount > 0 {
             options.append(
                 CommandPaletteOption(
                     id: "cpu.batch.restore",
@@ -290,17 +285,21 @@ enum CommandPaletteOptions {
             )
         }
 
-        for proc in store.processes.prefix(8) {
-            let stateText = proc.isThrottled ? L(.cpuPaletteStateThrottled) : L(.cpuPaletteStateDefault)
+        for group in liveGroups.prefix(8) {
+            let isThrottled = store.isGroupThrottled(group)
+            let stateText = isThrottled ? L(.cpuPaletteStateThrottled) : L(.cpuPaletteStateDefault)
+            let title = group.memberCount > 1
+                ? "\(group.displayName) (\(group.memberCount))"
+                : group.displayName
             options.append(
                 CommandPaletteOption(
-                    id: "cpu.proc.\(proc.pid)",
-                    title: proc.name,
-                    subtitle: L(.cpuPaletteProcessSubtitle, String(proc.pid), proc.cpuPercent, stateText),
-                    symbol: proc.isThrottled ? "leaf.fill" : "gauge.with.needle",
-                    isChecked: proc.isThrottled,
+                    id: "cpu.group.\(group.id)",
+                    title: title,
+                    subtitle: L(.cpuPaletteGroupSubtitle, group.pCoreUsage, group.totalCPUUsage * 100.0, stateText),
+                    symbol: isThrottled ? "leaf.fill" : "gauge.with.needle",
+                    isChecked: isThrottled,
                     staysOpen: true,
-                    perform: { await CPUControlStore.shared.toggleProcessThrottle(pid: proc.pid) }
+                    perform: { await CPUControlStore.shared.toggleGroupThrottle(group) }
                 )
             )
         }
