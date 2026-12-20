@@ -552,15 +552,12 @@ private struct LiveProcessRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 7) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(accentTone.opacity(0.15))
-                    .frame(width: 24, height: 24)
-                Image(systemName: process.isThrottled ? "leaf.fill" : "gauge.with.needle")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accentTone)
-            }
+        HStack(spacing: 8) {
+            CPUProcessIconView(
+                icon: CPUAppIconProvider.shared.icon(for: process),
+                size: 28,
+                showThrottledBadge: process.isThrottled
+            )
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
@@ -662,16 +659,25 @@ private struct ManualRuleRow: View {
     @Bindable var store: CPUControlStore
     let rule: CPURule
 
+    private var resolvedIcon: CPUResolvedIcon {
+        switch rule.kind {
+        case .configurableTool(let tool):
+            return CPUAppIconProvider.shared.icon(forTool: tool)
+        case .processThrottle(let name):
+            return CPUAppIconProvider.shared.icon(
+                forRuleProcessName: name,
+                activeProcess: store.matchingProcess(forRuleTarget: name)
+            )
+        }
+    }
+
     var body: some View {
         HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill((rule.isConfigurableTool ? Color.indigo : Color.teal).opacity(0.16))
-                    .frame(width: 24, height: 24)
-                Image(systemName: rule.isConfigurableTool ? "slider.horizontal.3" : "leaf.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(rule.isConfigurableTool ? .indigo : .teal)
-            }
+            CPUProcessIconView(
+                icon: resolvedIcon,
+                size: 28,
+                showThrottledBadge: false
+            )
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
