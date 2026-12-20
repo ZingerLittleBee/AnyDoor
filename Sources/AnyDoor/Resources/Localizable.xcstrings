@@ -21056,7 +21056,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "PID %@ · %.0f%% CPU · %@"
+            "value": "进程 %@ · CPU %.0f%% · %@"
           }
         }
       }
