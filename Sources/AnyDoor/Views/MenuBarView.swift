@@ -333,6 +333,7 @@ struct MenuBarView: View {
             mountPopoverContent(for: target)
         }
         gate.onHide = {
+            CPUControlStore.shared.stopMonitoring()
             popover?.scheduleHide()
             popover?.needsKeyFocus = false
             mountedTarget = nil
@@ -373,10 +374,16 @@ struct MenuBarView: View {
         // same row): the popover views observe their own stores and update in
         // place, so just re-anchor instead of rebuilding the SwiftUI tree.
         if target == mountedTarget {
+            if target == .submenu(.cpuControl) {
+                CPUControlStore.shared.startMonitoring()
+            }
             if let frame = convertedTriggerFrame(for: target) {
                 popover.show(anchoredTo: frame)
             }
             return
+        }
+        if mountedTarget == .submenu(.cpuControl) {
+            CPUControlStore.shared.stopMonitoring()
         }
         switch target {
         case .submenu(.appShortcuts):
@@ -416,6 +423,21 @@ struct MenuBarView: View {
                 )
             }
             Task { await PortInventory.shared.refresh() }
+            anchorPopover(popover, to: target)
+        case .submenu(.cpuControl):
+            popover.needsKeyFocus = true
+            popover.updateContent {
+                CPUManagerPopoverView(
+                    store: CPUControlStore.shared,
+                    onHoverChange: { gate.popoverHover($0) },
+                    onClose: {
+                        CPUControlStore.shared.stopMonitoring()
+                        gate.reset()
+                        popover.hide()
+                    }
+                )
+            }
+            CPUControlStore.shared.startMonitoring()
             anchorPopover(popover, to: target)
         case .brightnessControl:
             popover.needsKeyFocus = false
@@ -547,6 +569,7 @@ struct MenuBarView: View {
     /// otherwise every showing of the panel leaks a `HoverPopover` and its
     /// window. `onAppear` creates and wires fresh ones.
     private func releasePopover() {
+        CPUControlStore.shared.stopMonitoring()
         gate.onShow = {}
         gate.onHide = {}
         gate.reset()

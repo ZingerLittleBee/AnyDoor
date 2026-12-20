@@ -221,6 +221,95 @@ enum CommandPaletteOptions {
         case .css: return .colorFormatCSS
         }
     }
+
+    static func cpuControlOptions(store: CPUControlStore) -> [CommandPaletteOption] {
+        let topology = store.topology
+        let pCount = max(1, topology.performanceCores)
+        let balancedCores = max(1, min(pCount, pCount / 2))
+        let quietCores = pCount >= 12 ? 4 : max(1, pCount / 3)
+
+        var options: [CommandPaletteOption] = [
+            CommandPaletteOption(
+                id: "cpu.cap.unlimited",
+                title: L(.cpuPaletteGlobalCap, L(.cpuPresetUnlimited)),
+                subtitle: topology.shortSummary,
+                symbol: "cpu",
+                isChecked: store.globalCoreCap >= topology.totalCores,
+                staysOpen: true,
+                perform: { await CPUControlStore.shared.setGlobalCoreCap(topology.totalCores) }
+            ),
+            CommandPaletteOption(
+                id: "cpu.cap.balanced",
+                title: L(.cpuPaletteGlobalCap, "\(L(.cpuPresetBalanced)) (\(L(.cpuCoresCount, balancedCores)))"),
+                subtitle: L(.cpuGlobalCapFootnote),
+                symbol: "dial.medium",
+                isChecked: store.globalCoreCap == balancedCores,
+                staysOpen: true,
+                perform: { await CPUControlStore.shared.setGlobalCoreCap(balancedCores) }
+            ),
+            CommandPaletteOption(
+                id: "cpu.cap.quiet",
+                title: L(.cpuPaletteGlobalCap, "\(L(.cpuPresetQuiet)) (\(L(.cpuCoresCount, quietCores)))"),
+                subtitle: L(.cpuGlobalCapFootnote),
+                symbol: "leaf",
+                isChecked: store.globalCoreCap == quietCores,
+                staysOpen: true,
+                perform: { await CPUControlStore.shared.setGlobalCoreCap(quietCores) }
+            ),
+        ]
+
+        if !store.processes.isEmpty {
+            options.append(
+                CommandPaletteOption(
+                    id: "cpu.batch.throttle",
+                    title: L(.cpuPaletteThrottleHighCPU),
+                    symbol: "leaf.fill",
+                    staysOpen: true,
+                    perform: { await CPUControlStore.shared.throttleHighCPUProcesses() }
+                )
+            )
+        }
+
+        if store.activeThrottledCount > 0 {
+            options.append(
+                CommandPaletteOption(
+                    id: "cpu.batch.restore",
+                    title: L(.cpuPaletteRestoreThrottled),
+                    symbol: "arrow.uturn.backward.circle",
+                    staysOpen: true,
+                    perform: { await CPUControlStore.shared.restoreAllThrottledProcesses() }
+                )
+            )
+        }
+
+        for proc in store.processes.prefix(8) {
+            let stateText = proc.isThrottled ? L(.cpuPaletteStateThrottled) : L(.cpuPaletteStateDefault)
+            options.append(
+                CommandPaletteOption(
+                    id: "cpu.proc.\(proc.pid)",
+                    title: proc.name,
+                    subtitle: L(.cpuPaletteProcessSubtitle, String(proc.pid), proc.cpuPercent, stateText),
+                    symbol: proc.isThrottled ? "leaf.fill" : "gauge.with.needle",
+                    isChecked: proc.isThrottled,
+                    staysOpen: true,
+                    perform: { await CPUControlStore.shared.toggleProcessThrottle(pid: proc.pid) }
+                )
+            )
+        }
+
+        options.append(
+            CommandPaletteOption(
+                id: "cpu.restoreAllDefaults",
+                title: L(.cpuFooterRestoreAll),
+                symbol: "arrow.counterclockwise",
+                role: .destructive,
+                staysOpen: true,
+                perform: { await CPUControlStore.shared.restoreAllDefaults() }
+            )
+        )
+
+        return options
+    }
 }
 
 extension CommandPaletteExtensions {
@@ -255,6 +344,13 @@ extension CommandPaletteExtensions {
             buildOptions: {
                 await PortInventory.shared.refresh()
                 return CommandPaletteOptions.portOptions(records: PortInventory.shared.records)
+            }
+        ))
+        registry.registerOptionParent(for: .cpuControl, CommandPaletteOptionParent(
+            listsAtRoot: { true },
+            buildOptions: {
+                await CPUControlStore.shared.refreshOnce()
+                return CommandPaletteOptions.cpuControlOptions(store: CPUControlStore.shared)
             }
         ))
         registry.registerOptionParent(for: .pickColor, CommandPaletteOptionParent(
