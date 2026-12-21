@@ -20687,6 +20687,23 @@
         }
       }
     },
+    "cpu.autoYield.status.standbyPCoreFree": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standby · P-Cores Free"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待命 · P 核充裕"
+          }
+        }
+      }
+    },
     "cpu.autoYield.status.yielding": {
       "extractionState": "manual",
       "localizations": {

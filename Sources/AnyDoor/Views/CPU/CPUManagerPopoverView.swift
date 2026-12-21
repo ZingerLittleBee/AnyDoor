@@ -310,13 +310,7 @@ struct CPUManagerPopoverView: View {
         let candidatePaths = [group.bundlePath, group.executablePath].compactMap { $0 }
         guard !candidatePaths.isEmpty else { return false }
         return candidatePaths.contains { path in
-            if path.hasPrefix("/System/Applications/") {
-                return false
-            }
-            return path.hasPrefix("/System/")
-                || path.hasPrefix("/usr/libexec/")
-                || path.hasPrefix("/usr/sbin/")
-                || path.hasPrefix("/sbin/")
+            CPUTopologyMonitor.isExcludedSystemOrSimulatorPath(path)
         }
     }
 

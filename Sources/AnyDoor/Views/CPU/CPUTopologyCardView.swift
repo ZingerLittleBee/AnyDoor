@@ -297,7 +297,7 @@ struct CPUTopologyCardView: View {
         guard store.autoYieldEnabled else { return .secondary }
         if store.isPausedForUserIdle { return .orange }
         if store.autoYieldThrottledGroupCount > 0 { return .teal }
-        return .green
+        return snapshot.lagLevel == .smooth ? .green : .teal
     }
 
     private var autoYieldStatusPill: some View {
@@ -309,9 +309,12 @@ struct CPUTopologyCardView: View {
         } else if store.autoYieldThrottledGroupCount > 0 {
             text = L(.cpuAutoYieldStatusYielding, store.autoYieldThrottledGroupCount)
             color = .teal
-        } else {
+        } else if snapshot.lagLevel == .smooth {
             text = L(.cpuAutoYieldStatusReady)
             color = .green
+        } else {
+            text = L(.cpuAutoYieldStatusStandbyPCoreFree)
+            color = .teal
         }
 
         return HStack(spacing: 4) {
