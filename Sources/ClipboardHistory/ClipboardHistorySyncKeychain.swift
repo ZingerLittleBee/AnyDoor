@@ -1,3 +1,4 @@
+import AppIdentity
 import Foundation
 import LocalAuthentication
 import os
@@ -12,6 +13,9 @@ enum ClipboardSyncNativeConfiguration {
     static let team = "9VM4RM39R3"
 
     static func requireCapabilities() throws {
+        guard AppIdentity.current.usesKeychain else {
+            throw ClipboardSyncServiceError.capabilityUnavailable
+        }
         var dynamicCode: SecCode?
         var staticCode: SecStaticCode?
         var information: CFDictionary?

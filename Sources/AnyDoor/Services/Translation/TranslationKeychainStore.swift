@@ -39,17 +39,25 @@ private final class KeychainValueCache: @unchecked Sendable {
 /// reads during translation don't re-prompt for Keychain access.
 struct TranslationKeychainStore {
     private let service: String
+    private let usesKeychain: Bool
 
-    init(service: String = AppIdentity.current.bundleIdentifier + ".translation") {
+    init(
+        service: String = AppIdentity.current.bundleIdentifier + ".translation",
+        usesKeychain: Bool = AppIdentity.current.usesKeychain
+    ) {
         self.service = service
+        self.usesKeychain = usesKeychain
     }
 
-    /// Upsert: delete any existing item for `id`, then add the new value.
-    /// A no-op (empty) value is treated as a delete so we never persist "".
     func setAPIKey(_ key: String, for id: String) {
         deleteAPIKey(for: id)
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return }
+        if !usesKeychain {
+            DevLocalCredentialStore.shared.setValue(trimmed, service: service, account: id)
+            KeychainValueCache.shared.set(cacheKey(id), trimmed)
+            return
+        }
         let attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -67,6 +75,13 @@ struct TranslationKeychainStore {
 
     func apiKey(for id: String) -> String? {
         if let cached = KeychainValueCache.shared.get(cacheKey(id)) { return cached }
+        if !usesKeychain {
+            guard let value = DevLocalCredentialStore.shared.value(service: service, account: id) else {
+                return nil
+            }
+            KeychainValueCache.shared.set(cacheKey(id), value)
+            return value
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -85,13 +100,16 @@ struct TranslationKeychainStore {
 
     func deleteAPIKey(for id: String) {
         KeychainValueCache.shared.remove(cacheKey(id))
+        if !usesKeychain {
+            DevLocalCredentialStore.shared.deleteValue(service: service, account: id)
+            return
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: id,
         ]
         let status = SecItemDelete(query as CFDictionary)
-        // errSecItemNotFound is benign (nothing to delete); anything else is a fault.
         if status != errSecSuccess, status != errSecItemNotFound {
             logger.error("SecItemDelete failed for translation API key: OSStatus \(status, privacy: .public)")
         }

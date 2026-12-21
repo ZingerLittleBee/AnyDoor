@@ -56,6 +56,67 @@ protocol ClipboardHistoryMasterKeyStoring: Sendable {
     func delete() -> ClipboardHistoryMasterKeyResult
 }
 
+struct ClipboardHistoryFileKeyStore: ClipboardHistoryMasterKeyStoring {
+    let fileURL: URL
+
+    func load() -> ClipboardHistoryMasterKeyResult {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return .missing
+        }
+        guard let data = try? Data(contentsOf: fileURL) else {
+            return .failure(errSecIO)
+        }
+        guard data.count == 32 else {
+            return .failure(errSecDecode)
+        }
+        return .key(data)
+    }
+
+    func create() -> ClipboardHistoryMasterKeyResult {
+        switch load() {
+        case .missing:
+            break
+        case let existing:
+            return existing
+        }
+
+        var key = Data(count: 32)
+        let randomStatus = key.withUnsafeMutableBytes { bytes in
+            SecRandomCopyBytes(kSecRandomDefault, bytes.count, bytes.baseAddress!)
+        }
+        guard randomStatus == errSecSuccess else {
+            return .failure(randomStatus)
+        }
+
+        do {
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try key.write(to: fileURL, options: .atomic)
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o600],
+                ofItemAtPath: fileURL.path
+            )
+            return .key(key)
+        } catch {
+            return .failure(errSecIO)
+        }
+    }
+
+    func delete() -> ClipboardHistoryMasterKeyResult {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return .missing
+        }
+        do {
+            try FileManager.default.removeItem(at: fileURL)
+            return .missing
+        } catch {
+            return .failure(errSecIO)
+        }
+    }
+}
+
 struct ClipboardHistoryKeychainStore: ClipboardHistoryMasterKeyStoring {
     static let service = AppIdentity.current.bundleIdentifier + ".ClipboardHistory"
     static let account = "device-master-key-v1"
@@ -358,7 +419,10 @@ public enum ClipboardHistoryKeychainLock {
     /// `nil` when the state cannot be determined; the caller should treat that
     /// as "still locked" rather than acting on a guess.
     public static func isLoginKeychainUnlocked() -> Bool? {
-        ClipboardHistoryKeychainStore.isKeychainUnlocked(nil)
+        guard AppIdentity.current.usesKeychain else {
+            return true
+        }
+        return ClipboardHistoryKeychainStore.isKeychainUnlocked(nil)
     }
 }
 

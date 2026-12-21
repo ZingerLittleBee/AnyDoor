@@ -191,16 +191,25 @@ enum WebDAVMultistatusParser {
 /// are excluded from backup and sync.
 struct SyncWebDAVCredentialStore: Sendable {
     private let service: String
+    private let usesKeychain: Bool
     private static let account = "webdav"
 
-    init(service: String = AppIdentity.current.bundleIdentifier + ".sync") {
+    init(
+        service: String = AppIdentity.current.bundleIdentifier + ".sync",
+        usesKeychain: Bool = AppIdentity.current.usesKeychain
+    ) {
         self.service = service
+        self.usesKeychain = usesKeychain
     }
 
     func setPassword(_ password: String) {
         deletePassword()
         let trimmed = password.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if !usesKeychain {
+            DevLocalCredentialStore.shared.setValue(trimmed, service: service, account: Self.account)
+            return
+        }
         let attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -215,6 +224,9 @@ struct SyncWebDAVCredentialStore: Sendable {
     }
 
     func password() -> String? {
+        if !usesKeychain {
+            return DevLocalCredentialStore.shared.value(service: service, account: Self.account)
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -231,6 +243,10 @@ struct SyncWebDAVCredentialStore: Sendable {
     }
 
     func deletePassword() {
+        if !usesKeychain {
+            DevLocalCredentialStore.shared.deleteValue(service: service, account: Self.account)
+            return
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

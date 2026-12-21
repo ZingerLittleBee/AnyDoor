@@ -148,12 +148,18 @@ public actor ClipboardHistoryModule {
         let acceptanceKeychainPath = ProcessInfo.processInfo.environment[
             "ANYDOOR_CLIPBOARD_HISTORY_ACCEPTANCE_KEYCHAIN_PATH"
         ]
-        let keyStore = if let acceptanceKeychainPath,
+        let keyStore: any ClipboardHistoryMasterKeyStoring = if let acceptanceKeychainPath,
             !acceptanceKeychainPath.isEmpty
         {
             ClipboardHistoryKeychainStore(
                 testingKeychainPath: acceptanceKeychainPath,
                 allowsInteraction: false
+            )
+        } else if !AppIdentity.current.usesKeychain {
+            ClipboardHistoryFileKeyStore(
+                fileURL: Self.applicationDataDirectory.appendingPathComponent(
+                    "dev-master-key-v1.bin"
+                )
             )
         } else {
             ClipboardHistoryKeychainStore()

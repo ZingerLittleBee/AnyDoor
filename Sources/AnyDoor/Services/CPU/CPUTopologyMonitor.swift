@@ -743,7 +743,8 @@ actor CPUTopologyMonitor {
         if interactionJitterP95Ms >= 8.0 || (interactionJitterP95Ms >= 4.0 && pCoreAverage >= 0.55) {
             return .risk(.interactionJitter)
         }
-        if frontmostRunnableRatio >= 0.20 || (frontmostRunnableRatio >= 0.12 && pCoreAverage >= 0.55) {
+        if (frontmostRunnableRatio >= 0.20 && pCoreAverage >= 0.45)
+            || (frontmostRunnableRatio >= 0.12 && pCoreAverage >= 0.55) {
             return .risk(.frontmostQueueDelay)
         }
         if pCoreAverage >= 0.85 {
@@ -755,7 +756,7 @@ actor CPUTopologyMonitor {
         if interactionJitterP95Ms >= 2.5 {
             return .warn(.interactionJitter)
         }
-        if frontmostRunnableRatio >= 0.08 {
+        if frontmostRunnableRatio >= 0.10 && pCoreAverage >= 0.35 {
             return .warn(.frontmostQueueDelay)
         }
         if pCoreAverage >= 0.55 {

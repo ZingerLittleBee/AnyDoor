@@ -107,7 +107,7 @@ AnyDoor Dev before rebuilding; the daily AnyDoor can stay running.
 | --- | --- | --- |
 | Installation | `/Applications/AnyDoor.app` | `/Applications/AnyDoor Dev.app` |
 | Bundle ID and Application Support directory name | `dev.bybee.AnyDoor` | `dev.bybee.AnyDoor.Dev` |
-| Preferences and Keychain service prefix | Production identity | Development identity |
+| Preferences and credentials | Production identity (macOS Keychain) | Development identity (local `0600` files in Application Support; no Keychain access) |
 | Menu-bar item | Icon | Icon with `Dev` label |
 | Sparkle and `anydoor://` registration | Enabled | Disabled |
 | Privileged helper | Production daemon | Not packaged, registered, used, or unregistered |
