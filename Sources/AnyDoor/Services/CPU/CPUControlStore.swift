@@ -1486,6 +1486,29 @@ final class CPUControlStore {
             )
         }
 
+        if !trackedThrottles.isEmpty {
+            for group in scan.groups {
+                guard let anchor = activeTrackedAnchor(for: group) else { continue }
+                for sample in group.memberSamples {
+                    guard sample.isKernelBG,
+                          trackedThrottles[sample.identity] == nil,
+                          !manuallyRestoredIdentities.contains(sample.identity),
+                          !systemOverriddenIdentities.contains(sample.identity) else {
+                        continue
+                    }
+                    trackedThrottles[sample.identity] = CPUTrackedThrottle(
+                        identity: sample.identity,
+                        source: anchor.source,
+                        displayName: anchor.displayName,
+                        rootPath: anchor.rootPath,
+                        groupID: anchor.groupID,
+                        throttledAt: now
+                    )
+                    trackedMutated = true
+                }
+            }
+        }
+
         if trackedMutated {
             persistTrackedThrottles()
         }
@@ -2380,6 +2403,15 @@ final class CPUControlStore {
             systemOverriddenIdentities.remove(identity)
             systemOverriddenPIDs.remove(identity.pid)
         }
+    }
+
+    private func activeTrackedAnchor(for group: CPUProcessGroup) -> CPUTrackedThrottle? {
+        let active = trackedRecords(for: group).filter {
+            !systemOverriddenIdentities.contains($0.identity)
+        }
+        return active.first(where: { $0.source == .manualRule })
+            ?? active.first(where: { $0.source == .manualOnce })
+            ?? active.first(where: { $0.source == .autoYield })
     }
 
     private func trackedRecords(for group: CPUProcessGroup) -> [CPUTrackedThrottle] {
