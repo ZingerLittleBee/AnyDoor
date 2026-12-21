@@ -35,7 +35,7 @@ final class CPUInteractionProbe: Sendable {
     private let queue: DispatchQueue
     private let state: OSAllocatedUnfairLock<State>
 
-    init(intervalMs: Int = 50, capacity: Int = 40) {
+    init(intervalMs: Int = 100, capacity: Int = 40) {
         let clampedInterval = max(10, intervalMs)
         let clampedCapacity = max(8, capacity)
         self.capacity = clampedCapacity
@@ -95,7 +95,7 @@ final class CPUInteractionProbe: Sendable {
             timer.schedule(
                 deadline: .now() + .milliseconds(intervalMs),
                 repeating: .milliseconds(intervalMs),
-                leeway: .microseconds(500)
+                leeway: .milliseconds(1)
             )
             timer.setEventHandler { [weak self] in
                 self?.recordTick()

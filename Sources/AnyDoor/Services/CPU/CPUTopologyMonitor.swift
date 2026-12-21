@@ -73,6 +73,14 @@ actor CPUTopologyMonitor {
         "launchd"
     ]
 
+    private static let scriptWrapperNames: Set<String> = [
+        "python",
+        "python3",
+        "ruby",
+        "perl",
+        "env"
+    ]
+
     private static let excludedProcessNames: Set<String> = [
         "kernel_task"
     ]
@@ -81,6 +89,7 @@ actor CPUTopologyMonitor {
     private var previousFrontmost: FrontmostRusageBaseline?
     private var previousRusageByIdentity: [CPUProcessIdentity: ProcessRusageBaseline] = [:]
     private var cachedExecutablePaths: [CPUProcessIdentity: String] = [:]
+    private var cachedExcludedIdentities: Set<CPUProcessIdentity> = []
     private var lastScanMachTime: UInt64 = 0
 
     init() {}
@@ -148,6 +157,7 @@ actor CPUTopologyMonitor {
         previousFrontmost = nil
         previousRusageByIdentity.removeAll()
         cachedExecutablePaths.removeAll()
+        cachedExcludedIdentities.removeAll()
         lastScanMachTime = 0
     }
 
@@ -272,16 +282,23 @@ actor CPUTopologyMonitor {
 
     func scanProcessSnapshot(
         currentUID: uid_t = getuid(),
-        warmUpIfEmpty: Bool = true
+        warmUpIfEmpty: Bool = true,
+        trackedIdentities: Set<CPUProcessIdentity> = []
     ) async -> CPUProcessScanResult {
         if warmUpIfEmpty && previousRusageByIdentity.isEmpty {
-            let seedEntries = collectRawUserProcesses(currentUID: currentUID)
+            let seedEntries = collectRawUserProcesses(
+                currentUID: currentUID,
+                trackedIdentities: trackedIdentities
+            )
             for entry in seedEntries {
                 previousRusageByIdentity[entry.identity] = ProcessRusageBaseline(
                     totalTicks: entry.totalTicks,
                     pTicks: entry.pTicks,
                     sampleMachTime: entry.sampleMachTime
                 )
+                if let path = entry.executablePath {
+                    cachedExecutablePaths[entry.identity] = path
+                }
             }
             lastScanMachTime = mach_absolute_time()
             try? await Task.sleep(for: .milliseconds(160))
@@ -293,7 +310,10 @@ actor CPUTopologyMonitor {
             : 0.0
         lastScanMachTime = scanMachTime
 
-        let rawEntries = collectRawUserProcesses(currentUID: currentUID)
+        let rawEntries = collectRawUserProcesses(
+            currentUID: currentUID,
+            trackedIdentities: trackedIdentities
+        )
 
         var nextBaselines: [CPUProcessIdentity: ProcessRusageBaseline] = [:]
         nextBaselines.reserveCapacity(rawEntries.count)
@@ -447,11 +467,29 @@ actor CPUTopologyMonitor {
         return min(1.0, max(0.0, deltaWaitSec / deltaRunnableSec))
     }
 
-    private func collectRawUserProcesses(currentUID: uid_t) -> [RawProcessEntry] {
+    nonisolated static func isExcludedSystemOrSimulatorPath(_ path: String?) -> Bool {
+        guard let path, !path.isEmpty else { return false }
+        if path.hasPrefix("/System/Applications/") {
+            return false
+        }
+        return path.hasPrefix("/System/")
+            || path.hasPrefix("/usr/libexec/")
+            || path.hasPrefix("/usr/sbin/")
+            || path.hasPrefix("/sbin/")
+            || path.contains("/CoreSimulator/")
+            || path.contains("/com.apple.security.cryptexd/")
+    }
+
+    private func collectRawUserProcesses(
+        currentUID: uid_t,
+        trackedIdentities: Set<CPUProcessIdentity>
+    ) -> [RawProcessEntry] {
         let selfPID = getpid()
         let pids = Self.listAllPIDs()
         var entries: [RawProcessEntry] = []
         entries.reserveCapacity(min(pids.count, 512))
+        var nextExcludedIdentities = Set<CPUProcessIdentity>()
+        nextExcludedIdentities.reserveCapacity(cachedExcludedIdentities.count)
 
         for pid in pids {
             guard pid > 1 && pid != selfPID else { continue }
@@ -464,12 +502,23 @@ actor CPUTopologyMonitor {
                 pid: pid,
                 startTimeSec: bsdInfo.pbi_start_tvsec
             )
+            let isTracked = trackedIdentities.contains(identity)
+
+            if !isTracked && cachedExcludedIdentities.contains(identity) {
+                nextExcludedIdentities.insert(identity)
+                continue
+            }
 
             let executablePath: String?
             if let cached = cachedExecutablePaths[identity] {
                 executablePath = cached
             } else {
                 executablePath = Self.resolveExecutablePath(for: pid)
+            }
+
+            if !isTracked && Self.isExcludedSystemOrSimulatorPath(executablePath) {
+                nextExcludedIdentities.insert(identity)
+                continue
             }
 
             let displayName = Self.resolveProcessName(bsdInfo: bsdInfo, executablePath: executablePath)
@@ -512,6 +561,7 @@ actor CPUTopologyMonitor {
             )
         }
 
+        cachedExcludedIdentities = nextExcludedIdentities
         return entries
     }
 
@@ -560,7 +610,13 @@ actor CPUTopologyMonitor {
             while let parent = sampleByPID[current.ppid], !visited.contains(parent.pid) {
                 visited.insert(parent.pid)
 
-                if shellBoundaryNames.contains(parent.name.lowercased()) {
+                let parentLower = parent.name.lowercased()
+                if shellBoundaryNames.contains(parentLower) {
+                    break
+                }
+
+                if (scriptWrapperNames.contains(parentLower) || parentLower.hasPrefix("python3."))
+                    && current.name.lowercased() != parentLower {
                     break
                 }
 
@@ -658,9 +714,6 @@ actor CPUTopologyMonitor {
         }
 
         groups.sort { lhs, rhs in
-            if lhs.isKernelThrottled != rhs.isKernelThrottled {
-                return lhs.isKernelThrottled
-            }
             let lhsPCore = lhs.pCoreUsage >= 0.05 ? lhs.pCoreUsage : 0.0
             let rhsPCore = rhs.pCoreUsage >= 0.05 ? rhs.pCoreUsage : 0.0
             if lhsPCore != rhsPCore {
@@ -696,7 +749,7 @@ actor CPUTopologyMonitor {
         if pCoreAverage >= 0.85 {
             return .risk(.highPCoreLoad)
         }
-        if thermalState == .serious || thermalState == .fair {
+        if thermalState == .serious {
             return .warn(.thermalPressure)
         }
         if interactionJitterP95Ms >= 2.5 {

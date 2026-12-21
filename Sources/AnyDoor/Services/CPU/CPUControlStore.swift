@@ -20,7 +20,7 @@ final class CPUControlStore {
     private(set) var topology: CPUHardwareTopology
     private(set) var snapshot: CPUSystemSnapshot
     private(set) var processGroups: [CPUProcessGroup] = []
-    private(set) var allUserProcesses: [CPUProcessSample] = []
+    @ObservationIgnored private(set) var allUserProcesses: [CPUProcessSample] = []
     private(set) var detectedTools: [DetectedCPUTool] = []
     private(set) var rules: [CPURule] = []
     private(set) var autoYieldEnabled: Bool = false
@@ -84,15 +84,23 @@ final class CPUControlStore {
     private var consecutiveLagHits: Int = 0
     private var lastFullScanDate: Date? = nil
     private var hasRecoveredOrphans: Bool = false
+    @ObservationIgnored private var latestSnapshot: CPUSystemSnapshot?
+    @ObservationIgnored private var latestProcessGroups: [CPUProcessGroup] = []
+    @ObservationIgnored private var isWarmForProbe: Bool = false
+    @ObservationIgnored private var consecutiveCoolProbeTicks: Int = 0
     @ObservationIgnored private var workspaceObserver: CPUWorkspaceObserverToken?
 
     private static let rulesKey = "CPUControlStore.rules"
     private static let autoYieldEnabledKey = "CPUControlStore.autoYieldEnabled"
     private static let trackedThrottlesKey = "CPUControlStore.trackedThrottles"
+    private static let legacyGlobalCoreCapKey = "CPUControlStore.globalCoreCap"
 
     private static let uiPollIntervalMilliseconds = 1500
     private static let guardianAlwaysRuleIntervalMilliseconds = 1500
     private static let guardianFastAutoYieldIntervalMilliseconds = 2000
+    private static let probeWarmupPCoreThreshold = 0.40
+    private static let probeCooldownPCoreThreshold = 0.25
+    private static let probeCooldownTicksRequired = 5
     private static let autoYieldPCorePrecondition = 0.55
     private static let autoYieldJitterThresholdMs = 4.0
     private static let autoYieldRunnableRatioThreshold = 0.12
@@ -121,6 +129,7 @@ final class CPUControlStore {
         self.throttleService = throttleService
         self.interactionProbe = interactionProbe
         self.defaults = defaults
+        defaults.removeObject(forKey: Self.legacyGlobalCoreCapKey)
 
         let detectedTopology = CPUTopologyMonitor.readHardwareTopology()
         self.topology = detectedTopology
@@ -235,6 +244,8 @@ final class CPUControlStore {
         guardianTask = nil
         isMonitoring = false
         isBackgroundGuardianRunning = false
+        isWarmForProbe = false
+        consecutiveCoolProbeTicks = 0
         interactionProbe.stop()
 
         let sessionRecords = trackedThrottles.values.filter {
@@ -256,6 +267,14 @@ final class CPUControlStore {
     func startMonitoring(consumer: String = "default") {
         let wasEmpty = monitoringConsumers.isEmpty
         monitoringConsumers.insert(consumer)
+        if wasEmpty {
+            if let latestSnapshot, snapshot != latestSnapshot {
+                snapshot = latestSnapshot
+            }
+            if !latestProcessGroups.isEmpty {
+                syncProcessGroupFlags(publishToUI: true)
+            }
+        }
         guard wasEmpty || !isMonitoring else { return }
         reconcileLoops()
     }
@@ -287,6 +306,8 @@ final class CPUControlStore {
 
         if !enabled {
             isPausedForUserIdle = false
+            isWarmForProbe = false
+            consecutiveCoolProbeTicks = 0
             await releaseAllAutoYieldThrottles(
                 kind: .restored,
                 reason: L(.cpuStoreReasonAutoYieldDisabled)
@@ -301,10 +322,7 @@ final class CPUControlStore {
     }
 
     func isGroupThrottled(_ group: CPUProcessGroup) -> Bool {
-        if group.isKernelThrottled {
-            return true
-        }
-        return trackedRecords(for: group).contains { !systemOverriddenIdentities.contains($0.identity) }
+        trackedRecords(for: group).contains { !systemOverriddenIdentities.contains($0.identity) }
     }
 
     func throttleSource(for group: CPUProcessGroup) -> CPUThrottleSource? {
@@ -516,15 +534,8 @@ final class CPUControlStore {
     func restoreAllThrottledProcesses() async {
         lastError = nil
         let previousRecords = Array(trackedThrottles.values)
-        var identities = Set(previousRecords.map(\.identity))
-        for group in processGroups where group.isKernelThrottled {
-            for identity in group.memberIdentities {
-                identities.insert(identity)
-            }
-        }
-        guard !identities.isEmpty else { return }
-
-        let targetIdentities = Array(identities)
+        let targetIdentities = Array(Set(previousRecords.map(\.identity)))
+        guard !targetIdentities.isEmpty else { return }
         await restoreIdentities(
             targetIdentities,
             reason: L(.cpuStoreReasonRestoreAllThrottled),
@@ -994,6 +1005,8 @@ final class CPUControlStore {
 
         autoYieldEnabled = false
         isPausedForUserIdle = false
+        isWarmForProbe = false
+        consecutiveCoolProbeTicks = 0
         consecutiveLagHits = 0
         defaults.set(false, forKey: Self.autoYieldEnabledKey)
 
@@ -1028,16 +1041,11 @@ final class CPUControlStore {
             await refreshDetectedTools()
         }
 
-        var allIdentities = Set(previousRecords.map(\.identity))
-        for group in processGroups where group.isKernelThrottled {
-            for identity in group.memberIdentities {
-                allIdentities.insert(identity)
-            }
-        }
+        let allIdentities = Array(Set(previousRecords.map(\.identity)))
 
         if !allIdentities.isEmpty {
             await restoreIdentities(
-                Array(allIdentities),
+                allIdentities,
                 reason: L(.cpuStoreReasonRestoreAllDefaults),
                 markManuallyRestored: true
             )
@@ -1126,10 +1134,10 @@ final class CPUControlStore {
     }
 
     private var needsInteractionProbe: Bool {
-        !monitoringConsumers.isEmpty || autoYieldEnabled
+        !monitoringConsumers.isEmpty || (autoYieldEnabled && !isPausedForUserIdle && isWarmForProbe)
     }
 
-    private func reconcileLoops() {
+    private func reconcileInteractionProbe() {
         if needsInteractionProbe {
             if !interactionProbe.isRunning {
                 interactionProbe.start()
@@ -1139,6 +1147,28 @@ final class CPUControlStore {
                 interactionProbe.stop()
             }
         }
+    }
+
+    private func updateProbeWarmth(pCoreAverage: Double) {
+        if pCoreAverage >= Self.probeWarmupPCoreThreshold {
+            isWarmForProbe = true
+            consecutiveCoolProbeTicks = 0
+        } else if isWarmForProbe {
+            if pCoreAverage < Self.probeCooldownPCoreThreshold {
+                consecutiveCoolProbeTicks += 1
+                if consecutiveCoolProbeTicks >= Self.probeCooldownTicksRequired {
+                    isWarmForProbe = false
+                    consecutiveCoolProbeTicks = 0
+                }
+            } else {
+                consecutiveCoolProbeTicks = 0
+            }
+        }
+        reconcileInteractionProbe()
+    }
+
+    private func reconcileLoops() {
+        reconcileInteractionProbe()
 
         if !monitoringConsumers.isEmpty {
             guardianTask?.cancel()
@@ -1196,8 +1226,11 @@ final class CPUControlStore {
             guardianTask?.cancel()
             guardianTask = nil
             isBackgroundGuardianRunning = false
+            isWarmForProbe = false
+            consecutiveCoolProbeTicks = 0
             consecutiveLagHits = 0
             lastFullScanDate = nil
+            reconcileInteractionProbe()
             let monitor = self.monitor
             Task {
                 await monitor.resetBaseline()
@@ -1217,13 +1250,15 @@ final class CPUControlStore {
             frontmostPID: frontmostPID,
             interactionJitterP95Ms: jitter
         )
-        async let nextScan = monitor.scanProcessSnapshot(warmUpIfEmpty: true)
+        async let nextScan = monitor.scanProcessSnapshot(
+            warmUpIfEmpty: true,
+            trackedIdentities: trackedBeforeScan
+        )
 
         let resolvedSnapshot = await nextSnapshot
         let resolvedScan = await nextScan
         lastFullScanDate = Date()
 
-        snapshot = resolvedSnapshot
         processScanResults(resolvedScan, trackedBeforeScan: trackedBeforeScan)
 
         if hasEnabledAlwaysThrottleRules {
@@ -1231,17 +1266,26 @@ final class CPUControlStore {
         }
 
         if autoYieldEnabled {
-            await evaluateAutoYield(snapshot: resolvedSnapshot, scan: resolvedScan)
+            await evaluateAutoYield(
+                snapshot: resolvedSnapshot,
+                scan: resolvedScan,
+                syncFlagsOnRelease: false
+            )
         }
 
-        syncProcessGroupFlags()
+        updateProbeWarmth(pCoreAverage: resolvedSnapshot.pCoreAverage)
+        latestSnapshot = resolvedSnapshot
+        if snapshot != resolvedSnapshot {
+            snapshot = resolvedSnapshot
+        }
+        syncProcessGroupFlags(publishToUI: true)
     }
 
     private func performBackgroundGuardianTick() async {
         let hasAlwaysRules = hasEnabledAlwaysThrottleRules
 
         if autoYieldEnabled {
-            await evaluateUserIdleIfNeeded()
+            await evaluateUserIdleIfNeeded(syncFlagsOnRelease: false)
         }
 
         if autoYieldEnabled && !hasAlwaysRules {
@@ -1256,7 +1300,8 @@ final class CPUControlStore {
                 frontmostPID: frontmostPID,
                 interactionJitterP95Ms: jitter
             )
-            snapshot = nextSnapshot
+            latestSnapshot = nextSnapshot
+            updateProbeWarmth(pCoreAverage: nextSnapshot.pCoreAverage)
 
             updateLagHitCounter(for: nextSnapshot)
             let shouldTrigger = consecutiveLagHits >= Self.autoYieldConsecutiveHitsRequired
@@ -1267,31 +1312,35 @@ final class CPUControlStore {
             }
 
             let trackedBeforeScan = Set(trackedThrottles.keys)
-            let scan = await scanFreshProcessSnapshot()
+            let scan = await scanFreshProcessSnapshot(trackedIdentities: trackedBeforeScan)
             processScanResults(scan, trackedBeforeScan: trackedBeforeScan)
 
             await evaluateAutoYieldAntiOscillationRelease(scan: scan)
             if shouldTrigger {
                 await triggerAutoYieldCandidates(snapshot: nextSnapshot, scan: scan)
             }
-            syncProcessGroupFlags()
+            syncProcessGroupFlags(publishToUI: false)
             return
         }
 
-        var latestSnapshot = snapshot
+        var currentSnapshot = latestSnapshot ?? snapshot
         if autoYieldEnabled && !isPausedForUserIdle {
             let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
             let jitter = interactionProbe.isRunning ? interactionProbe.p95JitterMs : 0.0
-            latestSnapshot = await monitor.sampleFastFrontmostAndSystem(
+            currentSnapshot = await monitor.sampleFastFrontmostAndSystem(
                 topology: topology,
                 frontmostPID: frontmostPID,
                 interactionJitterP95Ms: jitter
             )
-            snapshot = latestSnapshot
+            latestSnapshot = currentSnapshot
+            updateProbeWarmth(pCoreAverage: currentSnapshot.pCoreAverage)
         }
 
         let trackedBeforeScan = Set(trackedThrottles.keys)
-        let scan = await monitor.scanProcessSnapshot(warmUpIfEmpty: false)
+        let scan = await monitor.scanProcessSnapshot(
+            warmUpIfEmpty: false,
+            trackedIdentities: trackedBeforeScan
+        )
         lastFullScanDate = Date()
         processScanResults(scan, trackedBeforeScan: trackedBeforeScan)
 
@@ -1300,17 +1349,19 @@ final class CPUControlStore {
         }
 
         if autoYieldEnabled && !isPausedForUserIdle {
-            updateLagHitCounter(for: latestSnapshot)
+            updateLagHitCounter(for: currentSnapshot)
             await evaluateAutoYieldAntiOscillationRelease(scan: scan)
             if consecutiveLagHits >= Self.autoYieldConsecutiveHitsRequired {
-                await triggerAutoYieldCandidates(snapshot: latestSnapshot, scan: scan)
+                await triggerAutoYieldCandidates(snapshot: currentSnapshot, scan: scan)
             }
         }
 
-        syncProcessGroupFlags()
+        syncProcessGroupFlags(publishToUI: false)
     }
 
-    private func scanFreshProcessSnapshot() async -> CPUProcessScanResult {
+    private func scanFreshProcessSnapshot(
+        trackedIdentities: Set<CPUProcessIdentity> = []
+    ) async -> CPUProcessScanResult {
         let needsWarmup: Bool
         if let lastScan = lastFullScanDate {
             needsWarmup = Date().timeIntervalSince(lastScan) > Self.staleScanThresholdSec
@@ -1319,11 +1370,17 @@ final class CPUControlStore {
         }
 
         if needsWarmup {
-            _ = await monitor.scanProcessSnapshot(warmUpIfEmpty: false)
+            _ = await monitor.scanProcessSnapshot(
+                warmUpIfEmpty: false,
+                trackedIdentities: trackedIdentities
+            )
             try? await Task.sleep(for: .milliseconds(180))
         }
 
-        let result = await monitor.scanProcessSnapshot(warmUpIfEmpty: false)
+        let result = await monitor.scanProcessSnapshot(
+            warmUpIfEmpty: false,
+            trackedIdentities: trackedIdentities
+        )
         lastFullScanDate = Date()
         return result
     }
@@ -1331,11 +1388,11 @@ final class CPUControlStore {
     private func ensureRecentProcessScan() async -> CPUProcessScanResult {
         if let lastScan = lastFullScanDate,
            Date().timeIntervalSince(lastScan) <= Self.staleScanThresholdSec,
-           !processGroups.isEmpty {
+           !latestProcessGroups.isEmpty {
             let aliveIdentities = Set(allUserProcesses.map(\.identity))
             let alivePIDs = Set(allUserProcesses.map(\.pid))
             return CPUProcessScanResult(
-                groups: processGroups,
+                groups: latestProcessGroups,
                 allUserProcesses: allUserProcesses,
                 aliveUserIdentities: aliveIdentities,
                 aliveUserPIDs: alivePIDs,
@@ -1343,7 +1400,7 @@ final class CPUControlStore {
             )
         }
         let trackedBeforeScan = Set(trackedThrottles.keys)
-        let scan = await scanFreshProcessSnapshot()
+        let scan = await scanFreshProcessSnapshot(trackedIdentities: trackedBeforeScan)
         processScanResults(scan, trackedBeforeScan: trackedBeforeScan)
         return scan
     }
@@ -1353,7 +1410,7 @@ final class CPUControlStore {
         trackedBeforeScan: Set<CPUProcessIdentity>
     ) {
         allUserProcesses = scan.allUserProcesses
-        processGroups = scan.groups
+        latestProcessGroups = scan.groups
 
         var trackedMutated = false
         let aliveIdentities = scan.aliveUserIdentities
@@ -1434,8 +1491,12 @@ final class CPUControlStore {
         }
     }
 
-    private func evaluateAutoYield(snapshot: CPUSystemSnapshot, scan: CPUProcessScanResult) async {
-        await evaluateUserIdleIfNeeded()
+    private func evaluateAutoYield(
+        snapshot: CPUSystemSnapshot,
+        scan: CPUProcessScanResult,
+        syncFlagsOnRelease: Bool = true
+    ) async {
+        await evaluateUserIdleIfNeeded(syncFlagsOnRelease: syncFlagsOnRelease)
         guard !isPausedForUserIdle else { return }
 
         updateLagHitCounter(for: snapshot)
@@ -1446,20 +1507,25 @@ final class CPUControlStore {
         }
     }
 
-    private func evaluateUserIdleIfNeeded() async {
+    private func evaluateUserIdleIfNeeded(syncFlagsOnRelease: Bool = true) async {
         let idleSeconds = Self.readUserIdleSeconds()
         if idleSeconds >= Self.userIdleReleaseThresholdSec {
             if !isPausedForUserIdle {
                 isPausedForUserIdle = true
+                isWarmForProbe = false
+                consecutiveCoolProbeTicks = 0
                 consecutiveLagHits = 0
+                reconcileInteractionProbe()
                 await releaseAllAutoYieldThrottles(
                     kind: .idleReleased,
-                    reason: L(.cpuStoreReasonIdleReleased)
+                    reason: L(.cpuStoreReasonIdleReleased),
+                    syncFlags: syncFlagsOnRelease
                 )
             }
         } else if isPausedForUserIdle {
             isPausedForUserIdle = false
             consecutiveLagHits = 0
+            reconcileInteractionProbe()
         }
     }
 
@@ -1677,7 +1743,8 @@ final class CPUControlStore {
 
     private func releaseAllAutoYieldThrottles(
         kind: CPUThrottleEventKind,
-        reason: String
+        reason: String,
+        syncFlags: Bool = true
     ) async {
         let autoRecords = trackedThrottles.values.filter { $0.source == .autoYield }
         guard !autoRecords.isEmpty else {
@@ -1700,7 +1767,9 @@ final class CPUControlStore {
         }
         autoYieldGroupStates.removeAll()
         persistTrackedThrottles()
-        syncProcessGroupFlags()
+        if syncFlags {
+            syncProcessGroupFlags(publishToUI: !monitoringConsumers.isEmpty)
+        }
 
         let affectedSet = Set(result.affectedIdentities)
         for (_, records) in grouped {
@@ -2157,7 +2226,7 @@ final class CPUControlStore {
             }
         }
 
-        for group in processGroups where CPUExclusions.group(group, matchesTarget: target, matchPath: matchPath) {
+        for group in latestProcessGroups where CPUExclusions.group(group, matchesTarget: target, matchPath: matchPath) {
             for id in group.memberIdentities {
                 if let record = trackedThrottles[id], sources.contains(record.source) {
                     matchingIdentities.insert(id)
@@ -2219,7 +2288,7 @@ final class CPUControlStore {
             }
         }
 
-        for group in processGroups {
+        for group in latestProcessGroups {
             let pidMatch = group.rootIdentity.pid == pid
                 || group.memberIdentities.contains(where: { $0.pid == pid })
             let bundleMatch = bundlePath != nil && !bundlePath!.isEmpty && group.bundlePath == bundlePath
@@ -2238,7 +2307,7 @@ final class CPUControlStore {
             identitiesToRestore.append(record.identity)
             restoredNames[record.groupID] = (record.displayName, record.rootPath)
         }
-        for group in processGroups where matchedGroupIDs.contains(group.id) {
+        for group in latestProcessGroups where matchedGroupIDs.contains(group.id) {
             for identity in group.memberIdentities where !identitiesToRestore.contains(identity) {
                 identitiesToRestore.append(identity)
             }
@@ -2253,7 +2322,7 @@ final class CPUControlStore {
             }
         }
         persistTrackedThrottles()
-        syncProcessGroupFlags()
+        syncProcessGroupFlags(publishToUI: !monitoringConsumers.isEmpty)
 
         let targets = identitiesToRestore
         let names = restoredNames
@@ -2271,7 +2340,7 @@ final class CPUControlStore {
                 }
             }
             self.persistTrackedThrottles()
-            self.syncProcessGroupFlags()
+            self.syncProcessGroupFlags(publishToUI: !self.monitoringConsumers.isEmpty)
 
             for (_, meta) in names {
                 self.appendActivityEvent(
@@ -2334,9 +2403,10 @@ final class CPUControlStore {
         trackedThrottles.values.contains { $0.source == .autoYield }
     }
 
-    private func syncProcessGroupFlags() {
-        guard !processGroups.isEmpty else { return }
-        processGroups = processGroups.map { group in
+    private func applyingTrackedFlags(to groups: [CPUProcessGroup]) -> [CPUProcessGroup] {
+        var anyGroupChanged = false
+        let mapped = groups.map { group -> CPUProcessGroup in
+            var anyMemberChanged = false
             let updatedMembers = group.memberSamples.map { sample -> CPUProcessSample in
                 let isTracked = trackedThrottles[sample.identity] != nil
                 let isOverridden = systemOverriddenIdentities.contains(sample.identity)
@@ -2351,6 +2421,7 @@ final class CPUControlStore {
                     nextBG = sample.isKernelBG
                 }
                 guard nextBG != sample.isKernelBG else { return sample }
+                anyMemberChanged = true
                 return CPUProcessSample(
                     identity: sample.identity,
                     ppid: sample.ppid,
@@ -2371,6 +2442,12 @@ final class CPUControlStore {
             let basisThrottled = basis.filter(\.isKernelBG).count
             let isKernelThrottled = rootBG || (basisThrottled * 2 > basis.count)
 
+            if !anyMemberChanged
+                && isKernelThrottled == group.isKernelThrottled
+                && throttledCount == group.kernelThrottledMemberCount {
+                return group
+            }
+            anyGroupChanged = true
             return CPUProcessGroup(
                 id: group.id,
                 rootIdentity: group.rootIdentity,
@@ -2386,6 +2463,17 @@ final class CPUControlStore {
                 isKernelThrottled: isKernelThrottled,
                 kernelThrottledMemberCount: throttledCount
             )
+        }
+        return anyGroupChanged ? mapped : groups
+    }
+
+    private func syncProcessGroupFlags(publishToUI: Bool = true) {
+        guard !latestProcessGroups.isEmpty else { return }
+        let updated = applyingTrackedFlags(to: latestProcessGroups)
+        latestProcessGroups = updated
+        guard publishToUI else { return }
+        if processGroups != updated {
+            processGroups = updated
         }
     }
 
@@ -2452,7 +2540,7 @@ final class CPUControlStore {
             systemOverriddenIdentities.remove(sample.identity)
             systemOverriddenPIDs.remove(sample.identity.pid)
         }
-        for group in processGroups where CPUExclusions.group(group, matchesTarget: target, matchPath: matchPath) {
+        for group in latestProcessGroups where CPUExclusions.group(group, matchesTarget: target, matchPath: matchPath) {
             for identity in group.memberIdentities {
                 manuallyRestoredIdentities.remove(identity)
                 systemOverriddenIdentities.remove(identity)

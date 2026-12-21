@@ -1018,6 +1018,7 @@ enum L10n {
         case cpuAutoYieldDescription = "cpu.autoYield.description"
         case cpuAutoYieldStatusIdle = "cpu.autoYield.status.idle"
         case cpuAutoYieldStatusReady = "cpu.autoYield.status.ready"
+        case cpuAutoYieldStatusStandbyPCoreFree = "cpu.autoYield.status.standbyPCoreFree"
         case cpuAutoYieldStatusYielding = "cpu.autoYield.status.yielding"
         case cpuAutoYieldTitle = "cpu.autoYield.title"
         case cpuBannerUndo = "cpu.banner.undo"
