@@ -25,4 +25,11 @@ public enum AppIdentity: Sendable {
         case .development: "AnyDoor Dev"
         }
     }
+
+    public var usesKeychain: Bool {
+        switch self {
+        case .production: true
+        case .development: false
+        }
+    }
 }

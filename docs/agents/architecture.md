@@ -89,8 +89,9 @@ otherwise unrelated user data appears "lost".
 
 The separately installed `AnyDoor Dev.app` is the sole exception to the production
 namespace: `AppIdentity.current` selects `dev.bybee.AnyDoor.Dev` for its exact
-bundle ID. Its SwiftData store, clipboard store and master key, plugin files,
-Hosts backup, sync state and credentials, and favicon cache are independent.
+bundle ID. Its SwiftData store, clipboard store and local `0600` master key file,
+plugin files, Hosts backup, sync state and local `0600` credentials file, and
+favicon cache are independent and do not read or write the macOS Keychain.
 Bare SwiftPM processes retain the production paths. The development app cannot
 use or change registration of the production privileged helper. See
 [isolated development installation](../development.md#isolated-development-installation).
