@@ -8,6 +8,13 @@ versioning.
 
 ### Added
 
+- CPU Monitor shows live per-core load for performance and efficiency cores and
+  groups busy processes with their children, in a menu-bar popover, the command
+  palette, or a window that can stay on top. Move a group to the efficiency
+  cores and restore it at any time without administrator rights, add
+  always-throttle and never-throttle rules, or turn on Auto Background Yield (off
+  by default) to move heavy background work aside when the foreground slows down.
+  It can also set how many cores Xcode, Cargo, and OrbStack use.
 - Add the native Launchd Manager plugin to browse, inspect, diagnose, create,
   and control macOS LaunchAgents and LaunchDaemons from the menu bar, command
   palette, and a dedicated manager window, with natural-language schedule
@@ -15,15 +22,17 @@ versioning.
 - Hosts options in the command palette include a fixed Open Hosts Manager
   footer action with a Command-O shortcut, available even with no profiles
   or matching search results.
-- Add temporary, content-free Keychain status diagnostics to investigate
-  Clipboard Sync remaining on "waiting for key" after iCloud Keychain is enabled.
 - Optional, end-to-end encrypted iCloud Clipboard Sync for selected tags, with
   separate activation on every Mac, complete files/folders/application packages,
-  per-version downloads above 5,000,000 bytes, linked-file conflicts, and explicit
-  application updates. See the [Clipboard Sync guide](docs/clipboard-sync.md).
+  per-version downloads above 5,000,000 bytes, linked-file conflicts, explicit
+  application updates, live transfer progress, and a recovery key for Macs that do
+  not receive the key through iCloud Keychain. See the
+  [Clipboard Sync guide](https://github.com/ZingerLittleBee/AnyDoor/blob/main/docs/clipboard-sync.md).
 
 ### Changed
 
+- The command palette opens faster, with installed applications listed from the
+  first frame.
 - The command palette reopens on the last options page, including Hosts and
   Port Manager, preserving search and selection while refreshing its actions.
 - Hosts profiles in the command palette show IP/domain summaries and an
@@ -38,13 +47,11 @@ versioning.
 
 ### Fixed
 
-- Harden Clipboard Sync, linked-file sync, and Clipboard History UI: scope sync
-  and file queries to the active store epoch, suspend and recover sync across
-  Keychain lock, migration, and permanent or corrupt-record errors, preserve
-  linked-file identities and atomic cleanup across volumes and read-only
-  directories, keep file action sheets, modal panels, transfer retries, and sync
-  settings state consistent, and block ambiguous tag creation on Return with
-  localized error notices.
+- Clear Notifications uses Notification Center's own clear-all button when it is
+  available, so a long backlog no longer stops partway or reports a failure
+  after the notifications were dismissed.
+- The Clipboard Wall stays open while one of its save panels, file pickers, or
+  alerts is showing.
 - App shortcut toggles (including Hyper Key combos) now fall back to
   Accessibility hiding when `NSRunningApplication.hide()` is ignored by apps
   launched hidden as background services (such as ego lite), and check all
@@ -66,8 +73,6 @@ versioning.
   changes made while an administrator authorization prompt is open.
 - Command palette search input stays aligned when entering and leaving a
   submenu. Submenu rows have space below the search divider.
-- Fix a startup crash when opening local app data in builds with Clipboard Sync
-  support.
 
 ## [4.2.11] - 2026-10-29
 
