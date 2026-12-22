@@ -20,6 +20,12 @@ struct ClipboardWallView: View {
             PluginClipboardPayload
         ) -> Void
     let onRevealInFinder: (ClipboardHistoryEntry) -> Void
+    let onOpenFiles: (ClipboardHistoryEntry) -> Void
+    let onSaveFiles: (ClipboardHistoryEntry) -> Void
+    let onAssociateFile: (ClipboardHistoryEntry, UUID) -> Void
+    let onReassociateFile: (ClipboardHistoryFileLocationSelection) -> Void
+    let onSetFileLocationPaused: (ClipboardHistoryFileLocationSelection, Bool) -> Void
+    let onRevealLinkedLocation: (URL) -> Void
     let onDelete: (ClipboardHistoryEntry) -> Void
     let onToggleTag: (ClipboardHistoryEntry, String) -> Void
     let onNewTag: (ClipboardHistoryEntry) -> Void
@@ -186,6 +192,18 @@ struct ClipboardWallView: View {
             if !sources.isEmpty { sourceMenuRequested = true }
         }
         .overlay { if state.tagDialog != nil { tagDialogOverlay } }
+        .sheet(isPresented: Binding(
+            get: { state.presentation.fileConflictEntryID != nil },
+            set: { if !$0 { state.presentation.dismissFileConflict() } }
+        )) {
+            ClipboardFileConflictSheet(presentation: state.presentation)
+        }
+        .sheet(isPresented: Binding(
+            get: { state.presentation.applicationUpdateSelection != nil },
+            set: { if !$0 { state.presentation.dismissApplicationUpdate() } }
+        )) {
+            ClipboardApplicationUpdateSheet(presentation: state.presentation)
+        }
         .focusEffectDisabled()
     }
 
@@ -463,7 +481,7 @@ struct ClipboardWallView: View {
             if let key = cat.titleKey {
                 LocalizedText(key)
             } else if let id = cat.tagFilter {
-                Text(tagName(for: id))
+                Text(state.presentation.tagTitle(id))
             }
         }
         .font(.caption)
@@ -735,11 +753,17 @@ struct ClipboardWallView: View {
                             onRevealInFinder: {
                                 state.select(item.id); onRevealInFinder(item)
                             },
+                            onOpenFiles: { state.select(item.id); onOpenFiles(item) },
+                            onSaveFiles: { state.select(item.id); onSaveFiles(item) },
+                            onAssociateFile: { state.select(item.id); onAssociateFile(item, $0) },
+                            onReassociateFile: { state.select(item.id); onReassociateFile($0) },
+                            onSetFileLocationPaused: { state.select(item.id); onSetFileLocationPaused($0, $1) },
+                            onRevealLinkedLocation: onRevealLinkedLocation,
                             onToggleTag: { state.select(item.id); onToggleTag(item, $0) },
                             onNewTag: { state.select(item.id); onNewTag(item) },
                             onIgnoreSource: { state.select(item.id); onIgnoreSource(item) },
                             onDelete: { state.select(item.id); onDelete(item) },
-                            menuSuppressed: { state.tagDialog != nil }
+                            menuSuppressed: { state.tagDialog != nil || state.presentation.hasFileActionSheet }
                         )
                         // Identify by the item's stable id (matching the ForEach
                         // key). A positional `.id(index)` here conflicts with the
@@ -992,9 +1016,21 @@ struct ClipboardWallView: View {
                 .onTapGesture { onTagDialogCancel() }
             VStack(spacing: 12) {
                 switch state.tagDialog {
-                case .create:
+                case .create(let entryID):
                     LocalizedText(.clipboardTagCreateTitle).font(.headline)
                     tagNameField
+                    if ambiguousTagChoices.count > 1 {
+                        LocalizedText(.clipboardTagChooseIdentity).font(.caption)
+                        ForEach(ambiguousTagChoices, id: \.id) { tag in
+                            Button(state.presentation.tagTitle(tag.id)) {
+                                if let entry = state.presentation.entries.first(where: { $0.id == entryID }),
+                                   !entry.tagIDs.contains(tag.id) {
+                                    onToggleTag(entry, tag.id)
+                                }
+                                onTagDialogCancel()
+                            }
+                        }
+                    }
                 case .rename:
                     LocalizedText(.clipboardTagRenameTitle).font(.headline)
                     tagNameField
@@ -1017,6 +1053,7 @@ struct ClipboardWallView: View {
                         LocalizedText(isDeleteDialog ? .clipboardActionDelete : .clipboardTagConfirm)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(isAmbiguousCreate)
                 }
             }
             .padding(20)
@@ -1027,6 +1064,16 @@ struct ClipboardWallView: View {
 
     private var isDeleteDialog: Bool {
         if case .confirmDelete = state.tagDialog { return true }
+        return false
+    }
+
+    private var ambiguousTagChoices: [ClipboardHistoryTagDefinition] {
+        let name = state.tagDialogText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return state.presentation.tags.filter { $0.displayName == name }
+    }
+
+    private var isAmbiguousCreate: Bool {
+        if case .create = state.tagDialog { return ambiguousTagChoices.count > 1 }
         return false
     }
 

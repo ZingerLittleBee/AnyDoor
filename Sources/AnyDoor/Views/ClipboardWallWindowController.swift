@@ -13,6 +13,7 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
     static let shared = ClipboardWallWindowController()
 
     private var configuredState: ClipboardWallState?
+    private var clipboardModule: ClipboardHistoryModule?
     private var clipboardHistoryLifecycle: ClipboardHistoryLifecycle?
     private var state: ClipboardWallState {
         guard let configuredState else {
@@ -54,6 +55,8 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
     /// Orders the slides, the dismissals asked for during them, and the work
     /// that waits for the wall to be off screen.
     private var lifecycle = ClipboardWallLifecycle()
+    private var modalPanelDepth = 0
+    private var isPresentingModalPanel: Bool { modalPanelDepth > 0 }
     private static let panelHeight: CGFloat = 325
     private static let animationDuration: TimeInterval = 0.22
 
@@ -94,6 +97,7 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
         lifecycle: ClipboardHistoryLifecycle
     ) {
         guard configuredState == nil else { return }
+        clipboardModule = module
         configuredState = ClipboardWallState(
             presentation: ClipboardHistoryPresentationModel(module: module)
         )
@@ -124,6 +128,8 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
         // Never resurface a stale tag dialog (it may pin a deleted item).
         state.tagDialog = nil
         state.tagDialogText = ""
+        state.presentation.dismissFileConflict()
+        state.presentation.dismissApplicationUpdate()
         // A rebuild started from an earlier session reports nothing here.
         state.forgetUserRebuild()
         // Seed from the live flags: ⌥ may already be held when the wall opens,
@@ -218,6 +224,8 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
     ) {
         // The floating panels have no life of their own once the wall goes away.
         closePreviews()
+        configuredState?.presentation.dismissFileConflict()
+        configuredState?.presentation.dismissApplicationUpdate()
         guard let window, window.isVisible, let screen = NSScreen.main else {
             // Nothing on screen to slide out. Settling runs what was queued
             // now, so none of it can run in a later session.
@@ -285,6 +293,12 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
                 )
             },
             onRevealInFinder: { [weak self] item in self?.revealInFinder(item) },
+            onOpenFiles: { [weak self] item in self?.openFiles(item) },
+            onSaveFiles: { [weak self] item in self?.saveFiles(item) },
+            onAssociateFile: { [weak self] item, objectID in self?.associateFile(item, objectID: objectID) },
+            onReassociateFile: { [weak self] selection in self?.reassociateFile(selection) },
+            onSetFileLocationPaused: { [weak self] selection, paused in self?.setFileLocationPaused(selection, paused: paused) },
+            onRevealLinkedLocation: { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
             onDelete: { [weak self] item in
                 self?.performMutation(.delete(item.id))
             },
@@ -351,7 +365,7 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
             MainThreadIsolation.run {
                 guard let self else { return }
                 // Don't throw away an in-progress edit on a stray outside click.
-                if ClipboardTextWindow.shared.isEditing { return }
+                if ClipboardTextWindow.shared.isEditing || self.state.presentation.hasFileActionSheet || self.isPresentingModalPanel { return }
                 if ClipboardQuickLookWindow.shared.containsMouseEvent(event) { return }
                 self.dismiss(restoreFocus: false)
             }
@@ -371,6 +385,8 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
             MainThreadIsolation.run {
                 guard let self, self.window?.isVisible == true,
                       !ClipboardTextWindow.shared.isEditing,
+                      !self.state.presentation.hasFileActionSheet,
+                      !self.isPresentingModalPanel,
                       ClipboardWallDismissalPolicy.shouldDismissAfterActivatingApplication(
                         hasQuickLook: ClipboardQuickLookWindow.shared.isVisible,
                         activatedProcessID: processID,
@@ -415,6 +431,7 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
         // cards advance under it). This subsumes the old floating-text-panel
         // check, since that panel is a different window.
         guard event.window === window else { return false }
+        if state.presentation.hasFileActionSheet || isPresentingModalPanel { return false }
         // The selection must not change behind the tag dialog's modal dimmer.
         if state.tagDialog != nil { return true }
         // The top strip (tab row + search field) hosts its own horizontal
@@ -444,6 +461,7 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
     /// to the field).
     private func handle(_ event: NSEvent) -> Bool {
         guard let window, window.isVisible else { return false }
+        if state.presentation.hasFileActionSheet || isPresentingModalPanel { return false }
         // Once the wall is closing, or a dismissal waits for the slide-in,
         // keys no longer act on it: a quick ⌫ after Return must not delete
         // the selected entry, and a second Return must not commit again.
@@ -734,27 +752,47 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
     /// wall stays open behind it (windowDidResignKey exempts the text panel);
     /// key status returns to the wall when the editor closes.
     private func beginEdit(_ entry: ClipboardHistoryEntry) {
+        guard let module = clipboardModule else { return }
+        let session = lifecycle.session
         Task { [self] in
-            guard let materialization =
-                await state.presentation.materialization(
-                    for: entry.id,
-                    purpose: .hostAction
-                ),
-                let text = materialization.editableText
-            else {
-                presentActionFailure()
-                return
-            }
-            ClipboardTextWindow.shared.showEditor(
-                entry: entry,
-                text: text,
-                onSave: { [weak self] text in
-                    self?.performMutation(.editText(entry.id, text))
-                },
-                onClose: { [weak self] in
-                    self?.window?.makeKey()
+            do {
+                var plan = try await module.textEditPlan(for: entry.id)
+                guard lifecycle.isOpen(forSession: session) else { return }
+                if plan.hasConflict {
+                    ClipboardTextWindow.shared.showConflict(
+                        entry: entry,
+                        plan: plan,
+                        onResolve: { versionID in
+                            _ = try await module.resolveTextConflict(.init(plan: plan, versionID: versionID))
+                        },
+                        reload: {
+                            plan = try await module.textEditPlan(for: entry.id)
+                            return plan.versions
+                        },
+                        onClose: { [weak self] in
+                            guard let self, self.window?.isVisible == true else { return }
+                            self.window?.makeKey()
+                        }
+                    )
+                } else {
+                    let editPlan = plan
+                    ClipboardTextWindow.shared.showEditor(
+                        entry: entry,
+                        text: plan.text,
+                        onSave: { text in
+                            let outcome = try await module.saveTextEdit(text, using: editPlan)
+                            if case .notFound = outcome { throw ClipboardHistoryModuleError.entryNotFound }
+                        },
+                        onClose: { [weak self] in
+                            guard let self, self.window?.isVisible == true else { return }
+                            self.window?.makeKey()
+                        }
+                    )
                 }
-            )
+            } catch {
+                guard lifecycle.isOpen(forSession: session) else { return }
+                ClipboardHistoryActionFailurePresenter.present(ClipboardHistoryActionFailure(error))
+            }
         }
     }
 
@@ -870,7 +908,7 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
             let panel = NSSavePanel()
             panel.nameFieldStringValue = member.suggestedName
             panel.title = L(.clipboardRestoreFile)
-            guard panel.runModal() == .OK, let url = panel.url else {
+            guard withModalPanel({ panel.runModal() }) == .OK, let url = panel.url else {
                 return nil
             }
             return [
@@ -887,7 +925,7 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let directory = panel.url else {
+        guard withModalPanel({ panel.runModal() }) == .OK, let directory = panel.url else {
             return nil
         }
         var usedNames = Set<String>()
@@ -949,7 +987,7 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
                 withTitle: L(.clipboardRestoreChooseAnother)
             )
             alert.addButton(withTitle: L(.settingsPanelCancel))
-            switch alert.runModal() {
+            switch withModalPanel({ alert.runModal() }) {
             case .alertFirstButtonReturn:
                 let existingURLs = Set(existing.map(\.url))
                 effectiveDestinations = destinations.map { destination in
@@ -1019,8 +1057,94 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
         }
     }
 
-    /// "Reveal in Finder" from a file card's context menu. Prefers each entry's
-    /// original path; falls back to the stored copy when the original is gone.
+    private func openFiles(_ entry: ClipboardHistoryEntry) {
+        Task {
+            guard let content = await state.presentation.materialization(for: entry.id, purpose: .hostAction, usesCache: false),
+                  !content.fileURLs.isEmpty else { presentActionFailure(); return }
+            for url in content.fileURLs {
+                if !NSWorkspace.shared.open(url) { ClipboardHistoryActionFailurePresenter.present(.operationUnavailable) }
+            }
+        }
+    }
+
+    private func associateFile(_ entry: ClipboardHistoryEntry, objectID: UUID) {
+        let panel = NSOpenPanel()
+        panel.title = L(.clipboardLinkedFileAssociate)
+        panel.message = L(.clipboardLinkedFileAssociateMessage)
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        guard withModalPanel({ panel.runModal() }) == .OK, let url = panel.url else { return }
+        Task {
+            if !(await state.presentation.associateFileLocation(.init(entryID: entry.id, objectID: objectID, url: url))) {
+                presentActionFailure()
+            }
+        }
+    }
+
+    private func reassociateFile(_ selection: ClipboardHistoryFileLocationSelection) {
+        let panel = NSOpenPanel()
+        panel.title = L(.clipboardLinkedFileReassociate)
+        panel.message = L(.clipboardLinkedFileReassociateMessage)
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        guard withModalPanel({ panel.runModal() }) == .OK, let url = panel.url else { return }
+        Task {
+            if !(await state.presentation.reassociateFileLocation(.init(selection: selection, url: url))) {
+                presentFileLocationFailure()
+            }
+        }
+    }
+
+    private func setFileLocationPaused(_ selection: ClipboardHistoryFileLocationSelection, paused: Bool) {
+        Task {
+            if !(await state.presentation.setFileLocationPaused(selection, paused: paused)) {
+                presentFileLocationFailure()
+            }
+        }
+    }
+
+    private func presentFileLocationFailure() {
+        if state.presentation.actionFailure == .operationUnavailable {
+            ToastPresenter.shared.show(.failure(L(.clipboardLinkedFileActionChanged)))
+        } else {
+            presentActionFailure()
+        }
+    }
+
+    private func saveFiles(_ entry: ClipboardHistoryEntry) {
+        Task {
+            guard let content = await state.presentation.materialization(for: entry.id, purpose: .hostAction, usesCache: false),
+                  !content.fileURLs.isEmpty else { presentActionFailure(); return }
+            let destinations: [URL]
+            if content.fileURLs.count == 1, let source = content.fileURLs.first {
+                let picker = ClipboardFileExportPicker()
+                guard let url = withModalPanel({ picker.chooseDestination(suggestedName: source.lastPathComponent) }) else { return }
+                destinations = [url]
+            } else {
+                let panel = NSOpenPanel()
+                panel.title = L(.clipboardActionSaveFiles)
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.canCreateDirectories = true
+                panel.allowsMultipleSelection = false
+                guard withModalPanel({ panel.runModal() }) == .OK, let directory = panel.url else { return }
+                do {
+                    destinations = try ClipboardFileExportPicker().destinations(for: content.fileURLs, in: directory)
+                } catch {
+                    ClipboardHistoryActionFailurePresenter.present(ClipboardHistoryActionFailure(error))
+                    return
+                }
+            }
+            if !(await state.presentation.exportFiles(entry.id, to: destinations)) { presentActionFailure() }
+        }
+    }
+
+    /// "Reveal in Finder" uses the module's complete local references or synced
+    /// working copies. Unavailable members fail the complete entry first.
     /// Activating Finder resigns the wall's key status and dismisses it, which
     /// is fine — the user is leaving for Finder anyway.
     private func revealInFinder(_ entry: ClipboardHistoryEntry) {
@@ -1066,14 +1190,13 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
     private func commitTagDialog() {
         guard let dialog = state.tagDialog else { return }
         let name = state.tagDialogText
-        if case .create = dialog,
-            name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-            return
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .create = dialog {
+            guard !trimmedName.isEmpty else { return }
+            let matchingTags = state.presentation.tags.filter { $0.displayName == trimmedName }
+            guard matchingTags.count <= 1 else { return }
         }
-        if case .rename = dialog,
-            name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
+        if case .rename = dialog, trimmedName.isEmpty {
             return
         }
         Task {
@@ -1152,12 +1275,9 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
     private func presentPreview(for entry: ClipboardHistoryEntry) {
         previewTask?.cancel()
         previewTask = Task {
-            guard let materialization =
-                await state.presentation.materialization(
-                    for: entry.id,
-                    purpose: .fullPreview
-                ),
-                !Task.isCancelled,
+            let content = await state.presentation.previewMaterialization(for: entry.id)
+            guard !Task.isCancelled else { return }
+            guard let materialization = content,
                 state.selectedItem?.id == entry.id
             else {
                 if state.presentation.actionFailure != nil {
@@ -1186,44 +1306,48 @@ final class ClipboardWallWindowController: NSWindowController, NSWindowDelegate 
         }
     }
 
+    private func withModalPanel<T>(_ body: () -> T) -> T {
+        modalPanelDepth += 1
+        defer {
+            modalPanelDepth -= 1
+            if modalPanelDepth == 0, window?.isVisible == true, lifecycle.acceptsInput {
+                window?.makeKey()
+            }
+        }
+        return body()
+    }
+
     func windowWillClose(_ notification: Notification) {
+        configuredState?.presentation.dismissFileConflict()
+        configuredState?.presentation.dismissApplicationUpdate()
         removeMonitors()
     }
     func windowDidResignKey(_ notification: Notification) {
-        // The preview panel itself cannot become key, but its menus can move
-        // focus away from the wall. Outside clicks and application switches
-        // have their own dismissal paths; key loss alone is not enough here.
-        // During a slide the lifecycle decides: lost key focus while opening
-        // (⌘-Tab) closes the wall once it is open, and while closing it
-        // joins the slide-out.
         guard ClipboardWallDismissalPolicy.shouldDismissAfterResigningKey(
             hasTextWindow: ClipboardTextWindow.shared.isVisible,
             hasQuickLook: ClipboardQuickLookWindow.shared.isVisible,
             isOpening: lifecycle.phase == .opening,
-            openedOverAnotherApp: previousApp != nil
+            openedOverAnotherApp: previousApp != nil,
+            hasFileConflictSheet: configuredState?.presentation.fileConflictEntryID != nil,
+            hasApplicationUpdateSheet: configuredState?.presentation.applicationUpdateSelection != nil,
+            isPresentingModalPanel: isPresentingModalPanel
         ) else { return }
-        // A click elsewhere already moved focus; don't yank it back.
         dismiss(restoreFocus: false)
     }
 }
 
-/// Whether focus moving elsewhere dismisses the wall. When it happens is not
-/// decided here: `ClipboardWallLifecycle` defers a dismissal asked for during
-/// the slide-in and folds one asked for during the slide-out into it.
 enum ClipboardWallDismissalPolicy {
-    /// A wall opened over AnyDoor itself (from the command palette or
-    /// Settings) can lose key focus during the slide-in to the focus handoff
-    /// AnyDoor started on the way, which is not the user leaving, so that
-    /// loss is ignored as before. Over another app it is a switch away
-    /// (⌘-Tab), and the wall closes once it is open.
     static func shouldDismissAfterResigningKey(
         hasTextWindow: Bool,
         hasQuickLook: Bool,
         isOpening: Bool,
-        openedOverAnotherApp: Bool
+        openedOverAnotherApp: Bool,
+        hasFileConflictSheet: Bool = false,
+        hasApplicationUpdateSheet: Bool = false,
+        isPresentingModalPanel: Bool = false
     ) -> Bool {
         if isOpening && !openedOverAnotherApp { return false }
-        return !hasTextWindow && !hasQuickLook
+        return !hasTextWindow && !hasQuickLook && !hasFileConflictSheet && !hasApplicationUpdateSheet && !isPresentingModalPanel
     }
 
     static func shouldDismissAfterActivatingApplication(

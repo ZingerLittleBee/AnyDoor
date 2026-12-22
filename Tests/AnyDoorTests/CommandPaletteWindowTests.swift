@@ -1,4 +1,5 @@
 import AppKit
+import PluginInterface
 import SwiftUI
 import XCTest
 
@@ -262,7 +263,10 @@ final class CommandPaletteWindowTests: XCTestCase {
             onCancel: {}, onConfirm: {}, onRefreshRates: {},
             onOpenDetailLink: { _ in }, onLoadDetailMore: {}, onLoadListMore: {},
             onDetailAction: { _ in }, onRetryDetail: {}, onRetryList: {},
-            onDetailActiveChange: { _ in },
+            onSearchFieldActiveChange: { _ in },
+            makeCustomPageContext: {
+                PluginPalettePageContext(popPage: {}, closePalette: {}, setPreferredSize: { _ in })
+            },
             registerSearchAnchor: { newAnchor, _, _ in
                 anchor = newAnchor
                 positionField()

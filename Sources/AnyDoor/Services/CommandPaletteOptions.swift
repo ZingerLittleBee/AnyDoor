@@ -221,6 +221,102 @@ enum CommandPaletteOptions {
         case .css: return .colorFormatCSS
         }
     }
+
+    static func cpuControlOptions(store: CPUControlStore) -> [CommandPaletteOption] {
+        let topology = store.topology
+
+        let autoYieldSubtitle: String
+        if store.autoYieldEnabled {
+            if store.isPausedForUserIdle {
+                autoYieldSubtitle = L(.cpuAutoYieldStatusIdle)
+            } else if store.autoYieldThrottledGroupCount > 0 {
+                autoYieldSubtitle = L(.cpuAutoYieldStatusYielding, store.autoYieldThrottledGroupCount)
+            } else {
+                autoYieldSubtitle = L(.cpuAutoYieldStatusReady)
+            }
+        } else {
+            autoYieldSubtitle = L(.cpuAutoYieldDescription)
+        }
+
+        var options: [CommandPaletteOption] = [
+            CommandPaletteOption(
+                id: "cpu.openWindow",
+                title: L(.cpuPaletteOpenWindow),
+                subtitle: topology.shortSummary,
+                symbol: "macwindow.badge.plus",
+                staysOpen: false,
+                perform: { CPUMonitorWindowController.shared.show() }
+            ),
+            CommandPaletteOption(
+                id: "cpu.autoYield.toggle",
+                title: L(store.autoYieldEnabled ? .cpuPaletteAutoYieldDisable : .cpuPaletteAutoYieldEnable),
+                subtitle: autoYieldSubtitle,
+                symbol: store.autoYieldEnabled ? "shield.lefthalf.filled" : "shield",
+                isChecked: store.autoYieldEnabled,
+                staysOpen: true,
+                perform: { await CPUControlStore.shared.toggleAutoYield() }
+            ),
+        ]
+
+        let liveGroups = CPUManagerPopoverView.visibleLiveGroups(from: store)
+
+        if !liveGroups.isEmpty {
+            options.append(
+                CommandPaletteOption(
+                    id: "cpu.batch.yield",
+                    title: L(.cpuPaletteYieldHeavyBackground),
+                    subtitle: L(.cpuLiveHint),
+                    symbol: "leaf.fill",
+                    staysOpen: true,
+                    perform: { await CPUControlStore.shared.yieldHeavyBackgroundGroups() }
+                )
+            )
+        }
+
+        if store.activeThrottledGroupCount > 0 {
+            options.append(
+                CommandPaletteOption(
+                    id: "cpu.batch.restore",
+                    title: L(.cpuPaletteRestoreThrottled),
+                    symbol: "arrow.uturn.backward.circle",
+                    staysOpen: true,
+                    perform: { await CPUControlStore.shared.restoreAllThrottledProcesses() }
+                )
+            )
+        }
+
+        for group in liveGroups.prefix(8) {
+            let isThrottled = store.isGroupThrottled(group)
+            let stateText = isThrottled ? L(.cpuPaletteStateThrottled) : L(.cpuPaletteStateDefault)
+            let title = group.memberCount > 1
+                ? "\(group.displayName) (\(group.memberCount))"
+                : group.displayName
+            options.append(
+                CommandPaletteOption(
+                    id: "cpu.group.\(group.id)",
+                    title: title,
+                    subtitle: L(.cpuPaletteGroupSubtitle, group.pCoreUsage, group.totalCPUUsage * 100.0, stateText),
+                    symbol: isThrottled ? "leaf.fill" : "gauge.with.needle",
+                    isChecked: isThrottled,
+                    staysOpen: true,
+                    perform: { await CPUControlStore.shared.toggleGroupThrottle(group) }
+                )
+            )
+        }
+
+        options.append(
+            CommandPaletteOption(
+                id: "cpu.restoreAllDefaults",
+                title: L(.cpuFooterRestoreAll),
+                symbol: "arrow.counterclockwise",
+                role: .destructive,
+                staysOpen: true,
+                perform: { await CPUControlStore.shared.restoreAllDefaults() }
+            )
+        )
+
+        return options
+    }
 }
 
 extension CommandPaletteExtensions {
@@ -255,6 +351,13 @@ extension CommandPaletteExtensions {
             buildOptions: {
                 await PortInventory.shared.refresh()
                 return CommandPaletteOptions.portOptions(records: PortInventory.shared.records)
+            }
+        ))
+        registry.registerOptionParent(for: .cpuControl, CommandPaletteOptionParent(
+            listsAtRoot: { true },
+            buildOptions: {
+                await CPUControlStore.shared.refreshOnce()
+                return CommandPaletteOptions.cpuControlOptions(store: CPUControlStore.shared)
             }
         ))
         registry.registerOptionParent(for: .pickColor, CommandPaletteOptionParent(

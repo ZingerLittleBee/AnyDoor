@@ -45,6 +45,7 @@ struct MenuBarView: View {
     var secureInputHolder: SecureInputHolder? = nil
 
     @State private var panel = PanelStore.shared
+    @State private var cpuStore = CPUControlStore.shared
     @State private var updateService = UpdateService.shared
     @State private var popover: HoverPopover?
     @State private var gate = HoverGate()
@@ -131,12 +132,19 @@ struct MenuBarView: View {
             )
         } else if case let .builtin(item) = entry.source, item.kind == .submenu {
             let target = HoverPopoverTarget.submenu(item)
+            let trailingView: AnyView? = {
+                if item == .cpuControl {
+                    return cpuControlTrailingAccessory()
+                }
+                return PluginRegistry.shared.panelRowBadge(for: item).map { AnyView(panelBadgeView($0)) }
+            }()
             PanelRowView(
                 entry: entry,
                 onToggle: {},
                 onAction: {},
                 onSubmenu: { triggerSubmenu(item) },
-                onPermission: openPermissionsSettings
+                onPermission: openPermissionsSettings,
+                trailingAccessory: trailingView
             )
             .background(
                 ScreenFrameReader { frame in
@@ -300,6 +308,65 @@ struct MenuBarView: View {
         return checked ? "✓ " + title : title
     }
 
+    private func cpuControlTrailingAccessory() -> AnyView? {
+        let throttledGroups = cpuStore.activeThrottledGroupCount
+        if throttledGroups > 0 {
+            return AnyView(
+                HStack(spacing: 2) {
+                    Image(systemName: "leaf.fill")
+                        .font(.system(size: 8, weight: .bold))
+                    Text("\(throttledGroups)")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(.teal)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(Capsule(style: .continuous).fill(Color.teal.opacity(0.16)))
+                .fixedSize()
+            )
+        }
+        if cpuStore.autoYieldEnabled {
+            let color: Color = cpuStore.isPausedForUserIdle ? .orange : .green
+            let symbol = cpuStore.isPausedForUserIdle ? "moon.zzz.fill" : "shield.lefthalf.filled"
+            let labelKey: L10n.Key = cpuStore.isPausedForUserIdle ? .cpuMenuBadgeIdle : .cpuMenuBadgeAuto
+            return AnyView(
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(color)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule(style: .continuous).fill(color.opacity(0.16)))
+                    .fixedSize()
+                    .help(L(labelKey))
+            )
+        }
+        return nil
+    }
+
+    private func panelBadgeView(_ badge: PluginPanelBadge) -> some View {
+        let foreground: Color
+        let fill: Color
+        switch badge.tone {
+        case .critical:
+            foreground = .red
+            fill = Color.red.opacity(0.16)
+        case .warning:
+            foreground = .orange
+            fill = Color.orange.opacity(0.16)
+        case .neutral:
+            foreground = .secondary
+            fill = Color.secondary.opacity(0.14)
+        }
+        return Text(badge.text)
+            .font(.system(size: 10, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule(style: .continuous).fill(fill))
+    }
+
     private func wireGate() {
         gate.onShow = {
             guard let target = activeHoverTarget else { return }
@@ -308,6 +375,7 @@ struct MenuBarView: View {
             mountPopoverContent(for: target)
         }
         gate.onHide = {
+            CPUControlStore.shared.stopMonitoring(consumer: "popover")
             popover?.scheduleHide()
             popover?.needsKeyFocus = false
             mountedTarget = nil
@@ -348,10 +416,16 @@ struct MenuBarView: View {
         // same row): the popover views observe their own stores and update in
         // place, so just re-anchor instead of rebuilding the SwiftUI tree.
         if target == mountedTarget {
+            if target == .submenu(.cpuControl) {
+                CPUControlStore.shared.startMonitoring(consumer: "popover")
+            }
             if let frame = convertedTriggerFrame(for: target) {
                 popover.show(anchoredTo: frame)
             }
             return
+        }
+        if mountedTarget == .submenu(.cpuControl) {
+            CPUControlStore.shared.stopMonitoring(consumer: "popover")
         }
         switch target {
         case .submenu(.appShortcuts):
@@ -391,6 +465,25 @@ struct MenuBarView: View {
                 )
             }
             Task { await PortInventory.shared.refresh() }
+            anchorPopover(popover, to: target)
+        case .submenu(.cpuControl):
+            popover.needsKeyFocus = true
+            popover.updateContent {
+                CPUManagerPopoverView(
+                    store: CPUControlStore.shared,
+                    presentation: .popover,
+                    onOpenWindow: {
+                        openCPUMonitorWindow()
+                    },
+                    onHoverChange: { gate.popoverHover($0) },
+                    onClose: {
+                        CPUControlStore.shared.stopMonitoring(consumer: "popover")
+                        gate.reset()
+                        popover.hide()
+                    }
+                )
+            }
+            CPUControlStore.shared.startMonitoring(consumer: "popover")
             anchorPopover(popover, to: target)
         case .brightnessControl:
             popover.needsKeyFocus = false
@@ -522,6 +615,7 @@ struct MenuBarView: View {
     /// otherwise every showing of the panel leaks a `HoverPopover` and its
     /// window. `onAppear` creates and wires fresh ones.
     private func releasePopover() {
+        CPUControlStore.shared.stopMonitoring(consumer: "popover")
         gate.onShow = {}
         gate.onHide = {}
         gate.reset()
@@ -538,8 +632,20 @@ struct MenuBarView: View {
     }
 
     private func triggerSubmenu(_ item: BuiltinItem) {
+        if item == .cpuControl {
+            openCPUMonitorWindow()
+            return
+        }
         activeHoverTarget = .submenu(item)
         gate.showImmediately()
+    }
+
+    private func openCPUMonitorWindow() {
+        CPUMonitorWindowController.shared.show()
+        gate.reset()
+        popover?.hide()
+        CPUControlStore.shared.stopMonitoring(consumer: "popover")
+        onRequestClose()
     }
 
     private func openPermissionsSettings() {

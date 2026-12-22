@@ -186,8 +186,11 @@ final class HotkeyCoordinator {
                 action = .toggleBuiltin(itemKey: item.rawValue)
             case .action:
                 action = .runBuiltin(itemKey: item.rawValue)
-            case .submenu, .brightnessControl:
-                continue   // hover-opened items don't bind a top-level hotkey
+            case .submenu:
+                guard item == .cpuControl else { continue }
+                action = .toggleCPUMonitor
+            case .brightnessControl:
+                continue
             case .hiddenHotkey:
                 switch item {
                 case .brightnessUp:   action = .brightnessUp
@@ -239,6 +242,8 @@ final class HotkeyCoordinator {
             DisplayBrightnessService.shared.bump(-1.0 / 16.0, target: .displayUnderMouse)
         case .showCommandPalette:
             CommandPaletteWindowController.shared.toggle()
+        case .toggleCPUMonitor:
+            CPUMonitorWindowController.shared.toggle()
         case .openQuicklink(let id):
             guard let quicklink = quicklinkResolver(id) else { return }
             if QuicklinkDestination.isSearchTemplate(link: quicklink.link) {

@@ -39,6 +39,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
     case clearNotifications
     case keyboardLock
     case portManager
+    case cpuControl
     case qrcode
     case brightness
     case brightnessUp
@@ -62,6 +63,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
     case windowMovePreviousDisplay
     case windowLayout
     case hostsManager
+    case launchdManager
     case bluetoothBattery
     case translate
     case screenshotTranslate
@@ -78,7 +80,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
 
     public var kind: Kind {
         switch self {
-        case .appShortcuts, .portManager, .windowLayout, .hostsManager, .bluetoothBattery: return .submenu
+        case .appShortcuts, .portManager, .cpuControl, .windowLayout, .hostsManager, .launchdManager, .bluetoothBattery: return .submenu
         case .keepAwake, .muteAudio, .microphoneMute, .hideDesktopIcons, .showHiddenFiles, .darkMode,
              .hideDock, .autoHideMenuBar, .keyboardLock, .scheduledShutdown: return .toggle
         case .clipboardMonitoring: return .toggle
@@ -134,6 +136,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
         case .clearNotifications: return "bell.badge.slash"
         case .keyboardLock: return "keyboard.fill"
         case .portManager: return "network"
+        case .cpuControl: return "cpu"
         case .qrcode: return "qrcode.viewfinder"
         case .brightness: return "sun.max"
         case .brightnessUp: return "sun.max"
@@ -157,6 +160,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
         case .windowMovePreviousDisplay: return "rectangle.on.rectangle"
         case .windowLayout: return "macwindow"
         case .hostsManager: return "list.bullet.rectangle"
+        case .launchdManager: return "gearshape.2"
         case .bluetoothBattery: return "battery.100"
         case .translate: return "character.bubble"
         case .screenshotTranslate: return "text.viewfinder"
@@ -200,6 +204,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
         case .clearNotifications: return 1750
         case .keyboardLock: return 1800
         case .portManager: return 1900
+        case .cpuControl: return 1920
         case .qrcode: return 960
         case .brightness: return 650
         case .brightnessUp: return 999_998
@@ -223,6 +228,7 @@ public enum BuiltinItem: String, CaseIterable, Sendable {
         case .windowMovePreviousDisplay: return 2190
         case .windowLayout:    return 2000
         case .hostsManager:    return 1950
+        case .launchdManager:  return 1960
         case .bluetoothBattery: return 1980
         case .translate: return 980
         case .screenshotTranslate: return 982

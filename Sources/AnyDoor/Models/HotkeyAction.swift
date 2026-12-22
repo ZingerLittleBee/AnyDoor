@@ -11,6 +11,7 @@ enum HotkeyAction: Sendable, Hashable {
     case brightnessUp
     case brightnessDown
     case showCommandPalette
+    case toggleCPUMonitor
     case openQuicklink(id: UUID)
 }
 

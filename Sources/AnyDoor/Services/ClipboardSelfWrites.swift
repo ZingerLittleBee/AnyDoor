@@ -23,11 +23,28 @@ enum ClipboardSelfWrites {
         return try funnel.perform(to: pasteboard, body)
     }
 
+    private static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+    private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+
     static func write(
         string: String,
         to pasteboard: NSPasteboard = .general
     ) {
         funnel.write(string: string, to: pasteboard)
+    }
+
+    static func writeConcealed(
+        string: String,
+        to pasteboard: NSPasteboard = .general
+    ) {
+        perform(to: pasteboard) { pasteboard in
+            let item = NSPasteboardItem()
+            item.setString(string, forType: .string)
+            item.setData(Data(), forType: concealedType)
+            item.setData(Data(), forType: transientType)
+            pasteboard.clearContents()
+            pasteboard.writeObjects([item])
+        }
     }
 
     static var current: ClipboardHistoryPasteboardSelfWriteFunnel {

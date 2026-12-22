@@ -41,6 +41,7 @@ extension BuiltinItem {
         case .clearNotifications: return .builtinClearNotifications
         case .keyboardLock:      return .builtinKeyboardLock
         case .portManager:       return .builtinPortManager
+        case .cpuControl:        return .builtinCPUControl
         case .qrcode:            return .builtinQRCode
         case .brightness:        return .builtinBrightness
         case .brightnessUp:      return .builtinBrightnessUp
@@ -64,6 +65,7 @@ extension BuiltinItem {
         case .windowMovePreviousDisplay: return .builtinWindowMovePreviousDisplay
         case .windowLayout:      return .builtinWindowLayout
         case .hostsManager:      return .builtinHostsManager
+        case .launchdManager:    return .builtinLaunchdManager
         case .bluetoothBattery:  return .builtinBluetoothBattery
         case .translate:           return .builtinTranslate
         case .screenshotTranslate: return .builtinScreenshotTranslate
@@ -86,8 +88,10 @@ extension BuiltinItem {
         case .recordScreen: return ["screen recording", "录屏"]
         case .captureTimer: return ["timer", "延时"]
         case .qrcode:       return ["scan", "QR", "扫描", "二维码"]
-        case .keepAwake:    return ["keep awake", "保持唤醒"]
-        default:            return []
+        case .keepAwake:      return ["keep awake", "保持唤醒"]
+        case .cpuControl:     return ["cpu", "core", "cores", "throttle", "ecore", "taskpolicy", "核", "核心", "限速", "能效核", "防卡", "调度"]
+        case .launchdManager: return ["launchd", "launchctl", "daemon", "agent", "plist", "cron", "服务", "定时任务", "守护进程", "后台"]
+        default:              return []
         }
     }
 

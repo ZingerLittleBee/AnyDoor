@@ -22,6 +22,19 @@ struct CommandPaletteOptionParent {
     }
 }
 
+struct CommandPalettePageParent {
+    let subtitle: @MainActor () -> String?
+    let buildPage: @MainActor (_ route: String?) -> PluginPalettePage?
+
+    init(
+        subtitle: @escaping @MainActor () -> String? = { nil },
+        buildPage: @escaping @MainActor (_ route: String?) -> PluginPalettePage?
+    ) {
+        self.subtitle = subtitle
+        self.buildPage = buildPage
+    }
+}
+
 /// The command palette's generic extension points (ADR-0007): the
 /// option-parent table and the plugin row sources. Any owner — the Core
 /// today, an installed Native Plugin later — declares its parents and row
@@ -40,10 +53,24 @@ final class CommandPaletteExtensions {
     struct RowSourceRegistration {
         let key: PluginRowSourceKey
         let sectionTitleKey: String
+        let matchesSectionTitleAtRoot: Bool
         let source: any PluginRowSource
+
+        init(
+            key: PluginRowSourceKey,
+            sectionTitleKey: String,
+            matchesSectionTitleAtRoot: Bool = true,
+            source: any PluginRowSource
+        ) {
+            self.key = key
+            self.sectionTitleKey = sectionTitleKey
+            self.matchesSectionTitleAtRoot = matchesSectionTitleAtRoot
+            self.source = source
+        }
     }
 
     private var optionParents: [BuiltinItem: CommandPaletteOptionParent] = [:]
+    private var pageParents: [BuiltinItem: CommandPalettePageParent] = [:]
     private(set) var rowSources: [RowSourceRegistration] = []
     private(set) var revision: UInt64 = 0
 
@@ -57,6 +84,28 @@ final class CommandPaletteExtensions {
         revision &+= 1
     }
 
+    func registerPageParent(for item: BuiltinItem, _ parent: CommandPalettePageParent) {
+        pageParents[item] = parent
+        revision &+= 1
+    }
+
+    func unregisterPageParent(for item: BuiltinItem) {
+        guard pageParents.removeValue(forKey: item) != nil else { return }
+        revision &+= 1
+    }
+
+    func isPageParent(_ item: BuiltinItem) -> Bool {
+        pageParents[item] != nil
+    }
+
+    func page(for item: BuiltinItem, route: String? = nil) -> PluginPalettePage? {
+        pageParents[item]?.buildPage(route)
+    }
+
+    func pageSubtitle(for item: BuiltinItem) -> String? {
+        pageParents[item]?.subtitle()
+    }
+
     /// Items that drill into a second level instead of acting directly.
     func isOptionParent(_ item: BuiltinItem) -> Bool {
         optionParents[item] != nil
@@ -65,7 +114,7 @@ final class CommandPaletteExtensions {
     /// Whether the palette should list `item` as a root row. Only consulted
     /// for submenu/brightnessControl kinds — see `CommandPaletteOptionParent`.
     func listsAtRoot(_ item: BuiltinItem) -> Bool {
-        optionParents[item]?.listsAtRoot() ?? false
+        (optionParents[item]?.listsAtRoot() ?? false) || pageParents[item] != nil
     }
 
     /// Options for an option-bearing builtin, or nil when it is not
@@ -85,7 +134,12 @@ final class CommandPaletteExtensions {
         let key = PluginRowSourceKey(pluginID: ownerID, localID: source.id)
         rowSources.removeAll { $0.key == key }
         rowSources.append(
-            RowSourceRegistration(key: key, sectionTitleKey: source.sectionTitleKey, source: source)
+            RowSourceRegistration(
+                key: key,
+                sectionTitleKey: source.sectionTitleKey,
+                matchesSectionTitleAtRoot: source.matchesSectionTitleAtRoot,
+                source: source
+            )
         )
         revision &+= 1
     }
@@ -132,6 +186,14 @@ final class CommandPaletteExtensions {
                 }
             ))
         }
+        for parent in plugin.palettePageParents {
+            registerPageParent(for: parent, CommandPalettePageParent(
+                subtitle: { plugin.palettePageSubtitle(for: parent) },
+                buildPage: { route in
+                    plugin.palettePage(for: parent, route: route)
+                }
+            ))
+        }
         for source in plugin.paletteRowSources {
             registerRowSource(source, ownerID: plugin.id)
         }
@@ -141,6 +203,9 @@ final class CommandPaletteExtensions {
     func unregisterContributions(of plugin: any NativePlugin) {
         for parent in plugin.paletteOptionParents {
             unregisterOptionParent(for: parent)
+        }
+        for parent in plugin.palettePageParents {
+            unregisterPageParent(for: parent)
         }
         for source in plugin.paletteRowSources {
             unregisterRowSource(

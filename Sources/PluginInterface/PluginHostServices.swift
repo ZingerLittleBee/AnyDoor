@@ -55,4 +55,10 @@ public protocol PluginHostServices: AnyObject {
     /// The host's shared privileged helper daemon (Core infrastructure,
     /// amended ADR-0005). See `PrivilegedHelperAccess`.
     var privilegedHelper: any PrivilegedHelperAccess { get }
+
+    func openPalettePage(for command: BuiltinItem, route: String?)
+}
+
+public extension PluginHostServices {
+    func openPalettePage(for command: BuiltinItem, route: String?) {}
 }

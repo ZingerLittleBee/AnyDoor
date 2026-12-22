@@ -11,6 +11,21 @@ struct ClipboardHistoryActionFailureNotice: Equatable {
 
     init(_ failure: ClipboardHistoryActionFailure) {
         switch failure {
+        case .previewChanged:
+            titleKey = .clipboardToastPreviewChanged
+            details = []
+        case .syncFilesPending:
+            titleKey = .clipboardSyncFilesPending
+            details = []
+        case .fileExportCollision:
+            titleKey = .clipboardFileExportCollision
+            details = []
+        case .invalidFileAssociation:
+            titleKey = .clipboardLinkedFileInvalid
+            details = []
+        case .fileLocationAlreadyAssociated:
+            titleKey = .clipboardLinkedFileAlreadyAssociated
+            details = []
         case .fileReferencesUnavailable(_, let count):
             titleKey = .clipboardToastFileMissing
             details = [.unavailable(count: count)]
@@ -36,6 +51,9 @@ struct ClipboardHistoryActionFailureNotice: Equatable {
                 restoreDetails.append(.unavailable(count: unavailableCount))
             }
             details = restoreDetails
+        case .invalidTagDefinition:
+            titleKey = .clipboardToastTagUpdateFailed
+            details = []
         default:
             titleKey = .clipboardToastCopyFailed
             details = []

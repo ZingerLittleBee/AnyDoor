@@ -151,6 +151,17 @@ let package = Package(
                 .swiftLanguageMode(.v6),
             ]
         ),
+        .target(
+            name: "LaunchdPlugin",
+            dependencies: [
+                "AppIdentity",
+                "PluginInterface",
+                "PluginSupport",
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
         .executableTarget(
             name: "AnyDoor",
             dependencies: [
@@ -164,6 +175,7 @@ let package = Package(
                 "PluginSupport",
                 "ImageConversionPlugin",
                 "HostsPlugin",
+                "LaunchdPlugin",
                 "ScriptPluginRuntime",
             ],
             resources: [
@@ -208,7 +220,7 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle"),
                 "AnyDoor", "ClipboardHistory", "ClipboardHistoryTestSupport", "ImageCodec",
                 "PluginInterface", "PluginSupport",
-                "ImageConversionPlugin", "HostsPlugin", "ScriptPluginRuntime",
+                "ImageConversionPlugin", "HostsPlugin", "LaunchdPlugin", "ScriptPluginRuntime",
             ],
             resources: [.process("Fixtures")],
             swiftSettings: [

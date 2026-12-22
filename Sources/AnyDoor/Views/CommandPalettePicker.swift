@@ -29,19 +29,16 @@ struct CommandPalettePicker: View {
     /// Fired by a failed pushed list's retry button; the controller re-requests
     /// the rows through the state's retry gate.
     let onRetryList: () -> Void
-    /// Notifies the controller when the Detail level is entered/left so it can
-    /// hide the overlaid AppKit search field (no text input in Detail) and
-    /// restore focus on return.
-    let onDetailActiveChange: (Bool) -> Void
+    let onSearchFieldActiveChange: (Bool) -> Void
+    let makeCustomPageContext: () -> PluginPalettePageContext
     let registerSearchAnchor: (CommandPaletteSearchAnchorView, String, String) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            if state.isInDetail {
-                // The Detail level replaces the root search chrome entirely: only
-                // the back header and the rendered markdown occupy the surface, so
-                // the search field, its placeholder/caret, and the root list can
-                // neither show through nor accept stray input.
+            if let customPage = state.customPageLevel {
+                customPage.page.makeContent(makeCustomPageContext())
+                    .id(customPage.token)
+            } else if state.isInDetail {
                 backHeader
                 CommandPaletteDivider()
                 detailView
@@ -101,8 +98,8 @@ struct CommandPalettePicker: View {
             state.selectedIndex = 0
             state.refreshPortsIfNeeded()
         }
-        .onChange(of: state.isInDetail) { _, inDetail in
-            onDetailActiveChange(inDetail)
+        .onChange(of: state.hidesRootSearchField) { _, hides in
+            onSearchFieldActiveChange(!hides)
         }
         .focusEffectDisabled()
     }
@@ -351,6 +348,9 @@ struct CommandPalettePicker: View {
             if state.option(id: id)?.role == .destructive { return L(.commandPaletteActionQuit) }
             return L(.commandPaletteActionSelect)
         case .builtin(let item):
+            if CommandPaletteExtensions.shared.isPageParent(item) {
+                return L(.commandPaletteActionOpen)
+            }
             switch item.kind {
             case .toggle: return L(.commandPaletteActionToggle)
             case .action: return L(.commandPaletteActionRun)
@@ -367,7 +367,7 @@ struct CommandPalettePicker: View {
         case .options(let optionsLevel): return optionsLevel.parentTitle
         case .detail(let detailLevel): return detailLevel.content.title
         case .list(let listLevel): return listLevel.title
-        case .root, .argumentInput, .pluginArgumentInput: return nil
+        case .root, .argumentInput, .pluginArgumentInput, .customPage: return nil
         }
     }
 
@@ -792,9 +792,14 @@ private struct CommandPaletteRow: View {
                                 .fill(Color.secondary.opacity(0.12))
                         )
                         .foregroundStyle(.secondary)
-                } else if let hotkey = entry.hotkey {
-                    ForEach(Array(hotkey.displayParts(hyperFlags: hyperFlags).enumerated()), id: \.offset) { _, part in
-                        keycap(Text(part).font(.system(size: 12, design: .rounded)), lit: isSelected)
+                } else {
+                    if let panelBadge = builtinPanelBadge {
+                        panelBadgeView(panelBadge)
+                    }
+                    if let hotkey = entry.hotkey {
+                        ForEach(Array(hotkey.displayParts(hyperFlags: hyperFlags).enumerated()), id: \.offset) { _, part in
+                            keycap(Text(part).font(.system(size: 12, design: .rounded)), lit: isSelected)
+                        }
                     }
                 }
                 // Return commits the selected row; the hint marks which one.
@@ -843,7 +848,7 @@ private struct CommandPaletteRow: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(titleStyle)
                 .lineLimit(1)
-            if showsSubtitle, let subtitle = entry.subtitle, !subtitle.isEmpty {
+            if let subtitle = resolvedSubtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -948,6 +953,44 @@ private struct CommandPaletteRow: View {
         guard case .pluginRow(_, let descriptor) = entry.source,
               let badge = descriptor.badge, !badge.isEmpty else { return nil }
         return badge
+    }
+
+    private var builtinPanelBadge: PluginPanelBadge? {
+        guard case .builtin(let item) = entry.source,
+              CommandPaletteExtensions.shared.isPageParent(item) else { return nil }
+        return PluginRegistry.shared.panelRowBadge(for: item)
+    }
+
+    private func panelBadgeView(_ badge: PluginPanelBadge) -> some View {
+        let foreground: Color
+        let fill: Color
+        switch badge.tone {
+        case .critical:
+            foreground = .red
+            fill = Color.red.opacity(0.16)
+        case .warning:
+            foreground = .orange
+            fill = Color.orange.opacity(0.16)
+        case .neutral:
+            foreground = .secondary
+            fill = Color.secondary.opacity(0.14)
+        }
+        return Text(badge.text)
+            .font(.system(size: 10, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule(style: .continuous).fill(fill))
+    }
+
+    private var resolvedSubtitle: String? {
+        if case .builtin(let item) = entry.source,
+           let pageSubtitle = CommandPaletteExtensions.shared.pageSubtitle(for: item) {
+            return pageSubtitle
+        }
+        guard showsSubtitle else { return nil }
+        return entry.subtitle
     }
 
     private func currentAppIcon(for path: String) -> NSImage? {

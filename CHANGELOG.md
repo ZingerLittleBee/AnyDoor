@@ -8,20 +8,50 @@ versioning.
 
 ### Added
 
+- CPU Monitor shows live per-core load for performance and efficiency cores and
+  groups busy processes with their children, in a menu-bar popover, the command
+  palette, or a window that can stay on top. Move a group to the efficiency
+  cores and restore it at any time without administrator rights, add
+  always-throttle and never-throttle rules, or turn on Auto Background Yield (off
+  by default) to move heavy background work aside when the foreground slows down.
+  It can also set how many cores Xcode, Cargo, and OrbStack use.
+- Add the native Launchd Manager plugin to browse, inspect, diagnose, create,
+  and control macOS LaunchAgents and LaunchDaemons from the menu bar, command
+  palette, and a dedicated manager window, with natural-language schedule
+  parsing, live log streaming, and pinned jobs.
 - Hosts options in the command palette include a fixed Open Hosts Manager
   footer action with a Command-O shortcut, available even with no profiles
   or matching search results.
+- Optional, end-to-end encrypted iCloud Clipboard Sync for selected tags, with
+  separate activation on every Mac, complete files/folders/application packages,
+  per-version downloads above 5,000,000 bytes, linked-file conflicts, explicit
+  application updates, live transfer progress, and a recovery key for Macs that do
+  not receive the key through iCloud Keychain. See the
+  [Clipboard Sync guide](https://github.com/ZingerLittleBee/AnyDoor/blob/main/docs/clipboard-sync.md).
 
 ### Changed
 
+- The command palette opens faster, with installed applications listed from the
+  first frame.
 - The command palette reopens on the last options page, including Hosts and
   Port Manager, preserving search and selection while refreshing its actions.
 - Hosts profiles in the command palette show IP/domain summaries and an
   accent-filled icon while active. Return toggles a profile without closing
   the palette, preserving the current filter and selection for repeated use.
+- Move automatic clipboard-tag sharing from Config Sync to selected-tag Clipboard
+  Sync. Keep local identities and memberships, and retain tags in explicit manual
+  backups. Older clients and historical sync files may still contain previously
+  shared plaintext tag names; upgrading does not erase those copies.
+- Settings shows the Beta number in the current version of a Beta build, such
+  as 4.3.0 Beta 5.
 
 ### Fixed
 
+- Clear Notifications uses Notification Center's own clear-all button when it is
+  available, so a long backlog no longer stops partway or reports a failure
+  after the notifications were dismissed.
+- The Clipboard Wall stays open while one of its save panels, file pickers, or
+  alerts is showing.
 - App shortcut toggles (including Hyper Key combos) now fall back to
   Accessibility hiding when `NSRunningApplication.hide()` is ignored by apps
   launched hidden as background services (such as ego lite), and check all

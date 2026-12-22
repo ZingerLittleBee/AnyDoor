@@ -198,6 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // already subscribed PanelStore to the service's state pushes, so the
         // panel row shows a restored schedule.
         ScheduledShutdownService.shared.bootstrapOnLaunch()
+        CPUControlStore.shared.recoverOrphanedThrottlesOnLaunch()
 
         // Brightness control (external DDC/CI displays). Arch-selected backend.
         #if arch(arm64)
@@ -364,6 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        CPUControlStore.shared.restoreSessionThrottlesOnTerminate()
         HotkeyService.shared.stop()
     }
 
