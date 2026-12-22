@@ -6,6 +6,8 @@ versioning.
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-22
+
 ### Added
 
 - CPU Monitor shows live per-core load for performance and efficiency cores and
