@@ -12,6 +12,11 @@ versioning.
   inside the linked app was saved moments before. The update sheet now shows
   that the app has local changes.
 
+### Security
+
+- Update Sparkle to 2.9.6, which closes symlink and file-handling
+  vulnerabilities in the app updater.
+
 ## [4.3.0] - 2026-12-22
 
 ### Added

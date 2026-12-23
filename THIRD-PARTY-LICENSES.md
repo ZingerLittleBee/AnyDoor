@@ -45,7 +45,7 @@ SOFTWARE.
 
 Linked as a Swift Package dependency for application auto-updates.
 
-- Project: https://github.com/sparkle-project/Sparkle (pinned to 2.9.2)
+- Project: https://github.com/sparkle-project/Sparkle (pinned to 2.9.6)
 
 ```
 Copyright (c) 2006-2013 Andy Matuschak.

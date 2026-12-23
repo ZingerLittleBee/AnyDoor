@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sparkle EdDSA (ed25519) key helpers for the release pipeline.
 
-Key format, as read by Sparkle 2.9.2 `sign_update --ed-key-file` and
+Key format, as read by Sparkle 2.9.6 `sign_update --ed-key-file` and
 `generate_appcast --ed-key-file`: one line of base64 whose decoded bytes are
 either
   * 32 bytes: the private seed ("new format", what `generate_keys` creates and
