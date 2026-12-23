@@ -17,9 +17,9 @@ Press a shortcut to open an app. Press it again to hide it. Use the same
 muscle memory to mute audio, lock the screen, sample a color, OCR a screen
 region, translate selected or on-screen text, convert and compress images, or
 capture and record the screen
-— and reach for clipboard history, window layouts, `/etc/hosts` profiles,
-external-display brightness, a Hyper Key, and a Spotlight-style command palette
-when you need them.
+— and reach for clipboard history, window layouts, `/etc/hosts` profiles, CPU
+load, launchd jobs, external-display brightness, a Hyper Key, and a
+Spotlight-style command palette when you need them.
 
 ## Features
 
@@ -205,6 +205,37 @@ when you need them.
 - Flat list and process-grouped tree views.
 - Live refresh with retry on scan failure.
 
+### CPU Monitor
+
+- Live per-core load for performance and efficiency cores, with busy processes
+  grouped together with their children. Open it from the **CPU Topology &
+  Throttle** row in the panel, from the command palette, or in a window that can
+  stay on top.
+- Move a heavy group to the efficiency cores on Apple silicon and restore it at
+  any time, without administrator rights.
+- Always-throttle and never-throttle rules keep working after the window closes.
+- **Yield Heavy Background** moves heavy background groups to the efficiency
+  cores in one click. **Auto Background Yield** (off by default) does it when the
+  foreground slows down, and releases them after 60 seconds without user input.
+  Both leave apps with visible windows, active audio, and virtual machines alone.
+- Set how many cores Xcode, Cargo, and OrbStack use; the original values can be
+  restored.
+
+### Launchd Manager
+
+- Ships as an installable plugin — enable it from Settings → Plugins.
+- Browse LaunchAgents and LaunchDaemons in the command palette. Search and
+  filter by running, scheduled, or broken services, and pin the ones you use so
+  they appear in the panel's Launchd Manager popover.
+- Inspect a service's plist, runtime state, and logs with live streaming.
+  Diagnostics explain common failures, such as a missing executable or wrong
+  permissions, and offer guided fixes.
+- Load, unload, enable, disable, or run a service on demand. Changes to system
+  services ask for administrator authorization, and Apple's own services are
+  read-only.
+- Create a job from a plain-language schedule such as `daily at 09:00 run
+  ~/scripts/backup.sh`, or start from a template.
+
 ### Command Palette
 
 - A Spotlight-style launcher (global hotkey) that searches and runs any
@@ -252,9 +283,9 @@ Optional features are plugins, managed from **Settings → Plugins**, in two
 kinds:
 
 - **Native plugins** ship inside the app and toggle on and off — Image
-  Conversion and Hosts management today. Uninstalling removes every surface
-  (panel rows, palette commands, hotkeys) but keeps the plugin's data, so
-  reinstalling restores it without a relaunch.
+  Conversion, Hosts management, and Launchd Manager today. Uninstalling removes
+  every surface (panel rows, palette commands, hotkeys) but keeps the plugin's
+  data, so reinstalling restores it without a relaunch.
 - **Script plugins** are packages you install yourself — authored in
   TypeScript, run on the system JavaScriptCore, and confined to the
   capabilities their manifest declares (no shell, no filesystem, no clipboard
