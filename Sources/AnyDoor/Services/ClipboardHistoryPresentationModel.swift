@@ -651,22 +651,38 @@ final class ClipboardHistoryPresentationModel {
     private func loadApplicationUpdate(generation: Int) async {
         guard let selection = applicationUpdateSelection else { return }
         do {
-            let locations = try await operations.linkedFileLocations(selection.entryID)
-            guard generation == applicationUpdateGeneration else { return }
-            guard let location = locations.first(where: { $0.id == selection.locationID }) else {
-                throw ClipboardHistoryApplicationUpdateError.stalePlan
+            var current = try await currentApplicationUpdateSelection(selection)
+            var remainingRetries = 4
+            while generation == applicationUpdateGeneration {
+                do {
+                    let plan = try await operations.applicationUpdatePlan(current)
+                    guard generation == applicationUpdateGeneration else { return }
+                    applicationUpdateSelection = current
+                    applicationUpdatePlan = plan
+                    return
+                } catch {
+                    let refreshed = try await currentApplicationUpdateSelection(selection)
+                    guard remainingRetries > 0, refreshed.expectedRevision != current.expectedRevision else { throw error }
+                    remainingRetries -= 1
+                    current = refreshed
+                }
             }
-            let current = ClipboardHistoryFileLocationSelection(entryID: selection.entryID,
-                locationID: location.id, expectedRevision: location.revision)
-            let plan = try await operations.applicationUpdatePlan(current)
-            guard generation == applicationUpdateGeneration else { return }
-            applicationUpdateSelection = current
-            applicationUpdatePlan = plan
         } catch {
             guard generation == applicationUpdateGeneration else { return }
             applicationUpdatePlan = nil
             applicationUpdateNotice = .unavailable
         }
+    }
+
+    private func currentApplicationUpdateSelection(
+        _ selection: ClipboardHistoryFileLocationSelection
+    ) async throws -> ClipboardHistoryFileLocationSelection {
+        let locations = try await operations.linkedFileLocations(selection.entryID)
+        guard let location = locations.first(where: { $0.id == selection.locationID }) else {
+            throw ClipboardHistoryApplicationUpdateError.stalePlan
+        }
+        return ClipboardHistoryFileLocationSelection(entryID: selection.entryID,
+            locationID: location.id, expectedRevision: location.revision)
     }
 
     func dismissApplicationUpdate() {

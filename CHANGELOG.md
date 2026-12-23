@@ -6,6 +6,12 @@ versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Clipboard Sync no longer reports an app update as unavailable when a file
+  inside the linked app was saved moments before. The update sheet now shows
+  that the app has local changes.
+
 ## [4.3.0] - 2026-12-22
 
 ### Added
