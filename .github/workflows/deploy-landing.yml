@@ -22,7 +22,7 @@ permissions: {}
 jobs:
   build:
     name: Build
-    if: ${{ github.event_name != 'workflow_call' || inputs.mode != 'deploy' }}
+    if: inputs.mode != 'deploy'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -65,12 +65,12 @@ jobs:
           name: landing-site
           path: landing/dist/client/
           if-no-files-found: error
-          retention-days: ${{ github.event_name == 'workflow_call' && 7 || 1 }}
+          retention-days: ${{ inputs.tag && 7 || 1 }}
 
   deploy:
     name: Deploy
     needs: build
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && (github.event_name != 'workflow_call' || inputs.mode != 'build') && (needs.build.result == 'success' || (github.event_name == 'workflow_call' && inputs.mode == 'deploy' && needs.build.result == 'skipped')) }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && inputs.mode != 'build' && (needs.build.result == 'success' || (inputs.mode == 'deploy' && needs.build.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
