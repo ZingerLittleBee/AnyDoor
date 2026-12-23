@@ -3,8 +3,8 @@
 AnyDoor has two kinds of plugins:
 
 - **Native Plugins** — first-party feature modules that ship inside the app
-  and are switched on and off from Settings. Today: Image Conversion and
-  Hosts management.
+  and are switched on and off from Settings. Today: Image Conversion, Hosts
+  management, and Launchd Manager.
 - **Script Plugins** — third-party packages you install yourself, authored in
   TypeScript and executed in a capability sandbox. They extend the command
   palette.
