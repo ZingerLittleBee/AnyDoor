@@ -113,7 +113,7 @@ uninstall:
 
 # Sparkle CLI tools (generate_keys, sign_update) for key maintenance; the
 # release pipeline fetches its own pinned copy (scripts/release/release.conf).
-SPARKLE_VERSION := 2.9.2
+SPARKLE_VERSION := 2.9.6
 
 sparkle-tools:
 	@./scripts/install-sparkle-tools.sh $(SPARKLE_VERSION)

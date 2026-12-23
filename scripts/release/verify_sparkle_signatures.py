@@ -8,7 +8,7 @@ trust its exit code. This checks, with the public key the shipped app trusts:
     signature over the file's bytes and its length attribute is the file size;
   * the signed-feed block that Sparkle 2.9 appends to appcast.xml.
 
-Signed-feed format (Sparkle 2.9.2):
+Signed-feed format (Sparkle 2.9.6):
   * writer, common_cli/Signing.swift:85-99: the signature covers every byte
     before the block, and the block is appended verbatim as
     "<!-- sparkle-signatures:\\nedSignature: <base64>\\nlength: <n>\\n-->\\n";

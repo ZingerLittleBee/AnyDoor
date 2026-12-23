@@ -1483,7 +1483,8 @@ AppKit graphics context composes elements, crop, blur, and pixelation.
 ## Dependency and release policy
 
 Update dependencies manually, including Sparkle, libwebp, and AskForPermission. Keep Sparkle's package
-version synchronized with `SPARKLE_VERSION` in the [Makefile](../../Makefile). Dependabot is used for
+version synchronized with `SPARKLE_VERSION` in the [Makefile](../../Makefile) and in
+[release.conf](../../scripts/release/release.conf), where the tarball digest changes with it. Dependabot is used for
 vulnerability alerts only: keep repository alerts enabled and automatic security updates disabled;
 version-update configuration is intentionally absent. Third-party license texts live in
 [THIRD-PARTY-LICENSES.md](../../THIRD-PARTY-LICENSES.md).

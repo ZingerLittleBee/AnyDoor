@@ -12,7 +12,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/sparkle-project/Sparkle",
-            exact: "2.9.2"
+            exact: "2.9.6"
         ),
         // WebP encoder (BSD-3-Clause). ImageIO decodes WebP but cannot encode
         // it, so Target Size's same-format WebP path needs the bundled codec.

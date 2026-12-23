@@ -616,7 +616,7 @@ class FetchSparkleToolsTests(TempDirTestCase):
 @unittest.skipUnless(sys.platform == "darwin", "Sparkle's tools are macOS binaries")
 @unittest.skipUnless(shutil.which("uv") and shutil.which("ditto"), "needs uv and ditto")
 class AppcastRoundTripTests(unittest.TestCase):
-    """appcast.sh against the real Sparkle 2.9.2 generate_appcast and sign_update."""
+    """appcast.sh against the real Sparkle 2.9.6 generate_appcast and sign_update."""
 
     tools: ClassVar[Path]
     _tools_dir: ClassVar[tempfile.TemporaryDirectory[str]]
