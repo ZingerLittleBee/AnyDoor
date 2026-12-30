@@ -146,6 +146,66 @@ final class SyncWebDAVTransportTests: XCTestCase {
         XCTAssertEqual(names, ["AnyDoor-SyncState-abc.json", "AnyDoor-SyncState-x-y.json"])
     }
 
+    func testMultistatusParserExtractsValidatorsAcrossNamespacesAndPropstats() {
+        let xml = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <multistatus xmlns="DAV:">
+          <response>
+            <href>/dav/AnyDoor</href>
+            <propstat>
+              <prop>
+                <resourcetype><collection/></resourcetype>
+                <getlastmodified>Tue, 29 Dec 2026 12:00:00 GMT</getlastmodified>
+              </prop>
+              <status>HTTP/1.1 200 OK</status>
+            </propstat>
+          </response>
+          <response>
+            <href>/dav/AnyDoor/AnyDoor-SyncState-peer-1.json</href>
+            <propstat>
+              <prop>
+                <resourcetype/>
+                <getetag>&quot;etag-1&quot;</getetag>
+                <getlastmodified>Tue, 29 Dec 2026 12:00:00 GMT</getlastmodified>
+              </prop>
+              <status>HTTP/1.1 200 OK</status>
+            </propstat>
+            <propstat>
+              <prop>
+                <getetag>"stale-404-should-be-ignored"</getetag>
+              </prop>
+              <status>HTTP/1.1 404 Not Found</status>
+            </propstat>
+          </response>
+          <response>
+            <href>/dav/AnyDoor/AnyDoor-SyncState-peer-2.json</href>
+            <propstat>
+              <status>HTTP/1.1 200 OK</status>
+              <prop>
+                <resourcetype/>
+                <getetag/>
+                <getlastmodified>Tue, 29 Dec 2026 12:05:00 GMT</getlastmodified>
+              </prop>
+            </propstat>
+          </response>
+        </multistatus>
+        """
+
+        let resources = WebDAVMultistatusParser.resources(from: Data(xml.utf8))
+        XCTAssertEqual(resources, [
+            WebDAVResource(
+                name: "AnyDoor-SyncState-peer-1.json",
+                etag: "\"etag-1\"",
+                lastModified: "Tue, 29 Dec 2026 12:00:00 GMT"
+            ),
+            WebDAVResource(
+                name: "AnyDoor-SyncState-peer-2.json",
+                etag: nil,
+                lastModified: "Tue, 29 Dec 2026 12:05:00 GMT"
+            ),
+        ])
+    }
+
     // MARK: - Engine over WebDAV
 
     func testTwoEnginesConvergeOverWebDAV() async throws {
