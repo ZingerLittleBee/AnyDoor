@@ -55,7 +55,10 @@ public enum LaunchdDiagnosticsEngine {
 
         var isDir: ObjCBool = false
         let executableExistsOnDisk: Bool
-        if let expandedExecutable, expandedExecutable.hasPrefix("/") {
+        if (!domain.isReadOnly || lastExitCode == 127),
+           let expandedExecutable,
+           expandedExecutable.hasPrefix("/")
+        {
             executableExistsOnDisk = fileManager.fileExists(atPath: expandedExecutable, isDirectory: &isDir)
         } else {
             executableExistsOnDisk = true
