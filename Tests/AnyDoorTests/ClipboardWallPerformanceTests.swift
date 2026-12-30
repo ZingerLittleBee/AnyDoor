@@ -85,10 +85,9 @@ final class ClipboardWallPerformanceTests: XCTestCase {
         XCTAssertTrue(model.supportsPlainTextPaste(for: initial[0].id))
         XCTAssertTrue(model.supportsPlainTextPaste(for: initial[count - 1].id))
 
-        let clock = ContinuousClock()
-        let editElapsed = await clock.measure {
-            await model.setQuery(ClipboardHistoryQuery(text: "wave1"))
-        }
+        let editStart = ContinuousClock.now
+        await model.setQuery(ClipboardHistoryQuery(text: "wave1"))
+        let editElapsed = ContinuousClock.now - editStart
 
         // Edited entries lost eligibility; unchanged entries kept it.
         XCTAssertFalse(model.supportsPlainTextPaste(for: initial[0].id))
@@ -99,9 +98,9 @@ final class ClipboardWallPerformanceTests: XCTestCase {
 
         // Clearing to an empty query result must drop all 5,000 entries in a
         // single O(N) pass and leave zero leaked generation entries.
-        let clearElapsed = await clock.measure {
-            await model.setQuery(ClipboardHistoryQuery(text: "empty"))
-        }
+        let clearStart = ContinuousClock.now
+        await model.setQuery(ClipboardHistoryQuery(text: "empty"))
+        let clearElapsed = ContinuousClock.now - clearStart
         XCTAssertEqual(model.entries.count, 0)
         XCTAssertEqual(model.trackedEntryGenerationCountForTesting, 0)
         XCTAssertFalse(model.supportsPlainTextPaste(for: initial[500].id))
@@ -166,31 +165,30 @@ final class ClipboardWallPerformanceTests: XCTestCase {
         XCTAssertEqual(state.selectedIndex, startIndex)
         XCTAssertEqual(state.selectedItem?.id, entries[startIndex].id)
 
-        let clock = ContinuousClock()
-        let step50Elapsed = clock.measure {
-            for offset in 1...50 {
-                state.moveRight()
-                let idx = state.selectedIndex
-                let item = state.selectedItem
-                let window = state.renderWindow
-                XCTAssertEqual(idx, startIndex + offset)
-                XCTAssertEqual(item?.id, entries[startIndex + offset].id)
-                XCTAssertTrue(window.contains(startIndex + offset))
-            }
+        let step50Start = ContinuousClock.now
+        for offset in 1...50 {
+            state.moveRight()
+            let idx = state.selectedIndex
+            let item = state.selectedItem
+            let window = state.renderWindow
+            XCTAssertEqual(idx, startIndex + offset)
+            XCTAssertEqual(item?.id, entries[startIndex + offset].id)
+            XCTAssertTrue(window.contains(startIndex + offset))
         }
+        let step50Elapsed = ContinuousClock.now - step50Start
 
         // Jump across 5,000 entries (tail, head, middle, pseudo-random indices).
         let jumpTargets = (0..<500).map { step in
             (step * 997 + 13) % count
         }
-        let jump500Elapsed = clock.measure {
-            for target in jumpTargets {
-                state.select(entries[target].id)
-                XCTAssertEqual(state.selectedIndex, target)
-                XCTAssertEqual(state.selectedItem?.id, entries[target].id)
-                XCTAssertTrue(state.renderWindow.contains(target))
-            }
+        let jump500Start = ContinuousClock.now
+        for target in jumpTargets {
+            state.select(entries[target].id)
+            XCTAssertEqual(state.selectedIndex, target)
+            XCTAssertEqual(state.selectedItem?.id, entries[target].id)
+            XCTAssertTrue(state.renderWindow.contains(target))
         }
+        let jump500Elapsed = ContinuousClock.now - jump500Start
 
         let step50Ms = Self.milliseconds(step50Elapsed)
         let jump500Ms = Self.milliseconds(jump500Elapsed)
@@ -270,31 +268,30 @@ final class ClipboardWallPerformanceTests: XCTestCase {
         // multi-MB image entries) following the exact ClipboardCardView mount
         // path: `.preview` + off-main `decodedPreviewImage`, plus
         // `ensurePlainTextEligibility` for the selected card ONLY.
-        let clock = ContinuousClock()
-        let previewMountElapsed = await clock.measure {
-            for round in 0..<4 {
-                for entry in model.entries {
-                    let identity = model.materializationIdentity(for: entry)
-                    let preview = await model.materialization(
-                        for: entry.id,
-                        purpose: .preview,
-                        recordsFailure: false
+        let previewMountStart = ContinuousClock.now
+        for round in 0..<4 {
+            for entry in model.entries {
+                let identity = model.materializationIdentity(for: entry)
+                let preview = await model.materialization(
+                    for: entry.id,
+                    purpose: .preview,
+                    recordsFailure: false
+                )
+                if let data = preview?.firstBitmapData,
+                    model.cachedPreviewImage(forIdentity: identity) == nil
+                {
+                    let decoded = await model.decodedPreviewImage(
+                        from: data,
+                        forIdentity: identity
                     )
-                    if let data = preview?.firstBitmapData,
-                        model.cachedPreviewImage(forIdentity: identity) == nil
-                    {
-                        let decoded = await model.decodedPreviewImage(
-                            from: data,
-                            forIdentity: identity
-                        )
-                        XCTAssertNotNil(decoded)
-                    }
-                    if round == 0, entry.id == model.selectedID {
-                        await model.ensurePlainTextEligibility(for: entry)
-                    }
+                    XCTAssertNotNil(decoded)
+                }
+                if round == 0, entry.id == model.selectedID {
+                    await model.ensurePlainTextEligibility(for: entry)
                 }
             }
         }
+        let previewMountElapsed = ContinuousClock.now - previewMountStart
 
         let hostActionCountAfterMount = await counter.count(for: .hostAction)
         let plainTextCountAfterMount = await counter.count(for: .plainTextPaste)
@@ -314,12 +311,12 @@ final class ClipboardWallPerformanceTests: XCTestCase {
         // Verify O(1) synchronous cache lookup for body re-evaluations (1,000 lookups).
         let firstEntry = try XCTUnwrap(model.entries.first)
         let firstIdentity = model.materializationIdentity(for: firstEntry)
-        let cacheLookupElapsed = clock.measure {
-            for _ in 0..<1_000 {
-                let hit = model.cachedPreviewImage(forIdentity: firstIdentity)
-                XCTAssertNotNil(hit)
-            }
+        let cacheLookupStart = ContinuousClock.now
+        for _ in 0..<1_000 {
+            let hit = model.cachedPreviewImage(forIdentity: firstIdentity)
+            XCTAssertNotNil(hit)
         }
+        let cacheLookupElapsed = ContinuousClock.now - cacheLookupStart
 
         // Measure what one full-res `.hostAction` decrypt actually weighs (on-demand only).
         let sampleFullRes = await model.materialization(
@@ -664,7 +661,7 @@ final class ClipboardWallPerformanceTests: XCTestCase {
         }
     }
 
-    private static func exactTextMaterialization(
+    private nonisolated static func exactTextMaterialization(
         _ text: String
     ) -> ClipboardHistoryMaterialization {
         ClipboardHistoryMaterialization(

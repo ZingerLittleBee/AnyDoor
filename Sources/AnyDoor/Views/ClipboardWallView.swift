@@ -14,7 +14,7 @@ struct ClipboardWallView: View {
     let onEdit: (ClipboardHistoryEntry) -> Void
     let onCopy: (ClipboardHistoryEntry) -> Void
     let onPluginAction:
-        (
+        @MainActor (
             NativePluginID,
             PluginClipboardAction,
             PluginClipboardPayload

@@ -12,7 +12,7 @@ struct ClipboardCardView: View {
     var onEdit: (() -> Void)?
     var onCopy: (() -> Void)?
     var onPluginAction:
-        ((NativePluginID, PluginClipboardAction, PluginClipboardPayload) -> Void)?
+        (@MainActor (NativePluginID, PluginClipboardAction, PluginClipboardPayload) -> Void)?
     var onRevealInFinder: (() -> Void)?
     var onOpenFiles: (() -> Void)?
     var onSaveFiles: (() -> Void)?
@@ -115,7 +115,7 @@ struct ClipboardCardView: View {
     private func invokePluginAction(
         owner: NativePluginID,
         action: PluginClipboardAction,
-        onPluginAction: @escaping (
+        onPluginAction: @escaping @MainActor (
             NativePluginID,
             PluginClipboardAction,
             PluginClipboardPayload
