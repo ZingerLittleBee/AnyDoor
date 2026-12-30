@@ -575,8 +575,8 @@ final class ClipboardHistorySyncNetworkPerformanceTests: XCTestCase {
         ))
     }
 
-    private func allEntries(in module: ClipboardHistoryModule) async throws -> [ClipboardHistorySummary] {
-        var collected: [ClipboardHistorySummary] = []
+    private func allEntries(in module: ClipboardHistoryModule) async throws -> [ClipboardHistoryEntry] {
+        var collected: [ClipboardHistoryEntry] = []
         var cursor: ClipboardHistoryCursor?
         while true {
             let page = try await module.page(ClipboardHistoryQuery(), after: cursor)
