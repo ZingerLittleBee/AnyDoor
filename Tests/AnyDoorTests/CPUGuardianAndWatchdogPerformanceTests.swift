@@ -761,12 +761,12 @@ final class CPUGuardianAndWatchdogPerformanceTests: XCTestCase {
         ]
 
         let controller = HyperKeyController(runner: runner, defaultsSuiteName: suite.name)
-        var simulatedTapHealth: HotkeyService.TapHealth = .healthy
+        let simulatedTapHealth = OSAllocatedUnfairLock<HotkeyService.TapHealth>(initialState: .healthy)
 
         let service = HyperKeyService(
             defaults: suite.makeDefaults(),
             controller: controller,
-            tapHealthProvider: { simulatedTapHealth }
+            tapHealthProvider: { simulatedTapHealth.withLock { $0 } }
         )
         defer { service.stopWatchdog() }
 
@@ -787,7 +787,7 @@ final class CPUGuardianAndWatchdogPerformanceTests: XCTestCase {
         XCTAssertGreaterThan(service.watchdogTimerTolerance ?? 0, 0.0)
 
         // 3. Tap failure still triggers emergency clear via watchdogTick.
-        simulatedTapHealth = .failed(reason: .tapCreateFailed)
+        simulatedTapHealth.withLock { $0 = .failed(reason: .tapCreateFailed) }
         service.watchdogTick()
         for _ in 0..<20 where service.isActive {
             try? await Task.sleep(for: .milliseconds(10))
