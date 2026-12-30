@@ -613,6 +613,7 @@ final class ClipboardHistoryRetentionTests: XCTestCase {
             clock: clock,
             maintenanceScheduler: firstScheduler
         )
+        _ = await first.status()
 
         await waitForMaintenanceScheduler(firstScheduler, sleepCount: 1)
         let firstDeadlines = await firstScheduler.recordedDeadlines
@@ -638,6 +639,7 @@ final class ClipboardHistoryRetentionTests: XCTestCase {
             clock: clock,
             maintenanceScheduler: secondScheduler
         )
+        _ = await second.status()
         await waitForMaintenanceScheduler(secondScheduler, sleepCount: 1)
         let reopenedDeadlines = await secondScheduler.recordedDeadlines
         let reopenedDeadline = try XCTUnwrap(reopenedDeadlines.first)
@@ -671,6 +673,7 @@ final class ClipboardHistoryRetentionTests: XCTestCase {
                 try fault.failOnce()
             }
         )
+        _ = await module.status()
 
         await waitForMaintenanceScheduler(scheduler, sleepCount: 1)
         let deadline = start.addingTimeInterval(86_400)
@@ -771,6 +774,7 @@ final class ClipboardHistoryRetentionTests: XCTestCase {
             clock: clock,
             maintenanceScheduler: scheduler
         )
+        _ = await module.status()
         await waitForMaintenanceScheduler(scheduler, sleepCount: 1)
         let initialWaiterCount = await scheduler.activeWaiterCount
         XCTAssertEqual(initialWaiterCount, 1)

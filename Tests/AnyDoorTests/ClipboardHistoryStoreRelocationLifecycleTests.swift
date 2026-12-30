@@ -83,6 +83,8 @@ final class ClipboardHistoryStoreRelocationLifecycleTests: XCTestCase {
         )
 
         let module = makeModule(in: root, keyStore: keyStore)
+        let status = await module.status()
+        XCTAssertEqual(status.availability, .ready)
 
         XCTAssertTrue(
             FileManager.default.fileExists(
