@@ -201,10 +201,10 @@ final class HostsManager {
                 hasLoadedOnce = true
                 return
             }
-            let parsed = HostsFile.parse(live)
+            let parsed: HostsFile.Parsed
             let recovered: [(name: String?, content: String)]
             do {
-                recovered = try HostsFile.managedProfiles(in: live)
+                (parsed, recovered) = try HostsFile.parseForRecovery(in: live)
             } catch {
                 if systemHosts != live {
                     systemHosts = live
@@ -228,11 +228,11 @@ final class HostsManager {
             var workingProfiles = fetched
             for entry in recovered {
                 let name = entry.name ?? L(host, .hostsProfileRecoveredName)
-                let content = entry.content.trimmingCharacters(in: .newlines)
+                let content = HostsFile.trimSurroundingNewlines(entry.content)
                 let profile: HostProfile
                 if let existing = workingProfiles.first(where: {
                     !matched.contains($0.id) && ($0.name == name || entry.name == nil)
-                        && $0.content.trimmingCharacters(in: .newlines) == content
+                        && HostsFile.trimSurroundingNewlines($0.content) == content
                 }) {
                     profile = existing
                 } else {
@@ -253,7 +253,7 @@ final class HostsManager {
             for (index, profile) in reordered.enumerated() {
                 profile.displayOrder = Double(index + 1) * 100
             }
-            for profile in reordered where !profile.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            for profile in reordered where HostsFile.hasNonWhitespace(profile.content) {
                 profile.isActive = matched.contains(profile.id)
             }
             if context.hasChanges {
@@ -382,15 +382,12 @@ final class HostsManager {
         }
         do {
             guard systemHosts == expectedSystemContent else { throw HostsManagerError.liveChanged }
-            try await applyContent(composedContent(systemPrefix: newContent))
+            try await composeAndApply(systemPrefix: newContent)
             lastError = backupError != nil ? L(host, .hostsErrorBackupFailed) : nil
-            needsLocalReload = true
-            reload()
         } catch {
             lastError = message(for: error)
             logger.error("System hosts edit failed: \(error)")
             needsLocalReload = true
-            reload()
         }
     }
 
@@ -417,9 +414,9 @@ final class HostsManager {
             for p in profiles { p.isActive = false }
             try? modelContainer?.mainContext.save()
             needsLocalReload = true
-            reload()
         } catch {
             lastError = String(describing: error)
+            needsLocalReload = true
         }
     }
 
@@ -435,7 +432,6 @@ final class HostsManager {
             applyTask = Task { @MainActor in
                 defer {
                     self.applyTask = nil
-                    self.needsLocalReload = true
                     self.reload()
                 }
                 do {
@@ -444,6 +440,7 @@ final class HostsManager {
                 } catch {
                     self.applyPending = false
                     self.lastApplySucceeded = false
+                    self.needsLocalReload = true
                     return
                 }
                 // Serial retry loop: pick up any toggle that arrived during the write.
@@ -468,7 +465,6 @@ final class HostsManager {
     private func endDirectOperation() {
         activeDirectOperations -= 1
         guard activeDirectOperations == 0 else { return }
-        needsLocalReload = true
         reload()
         let waiters = operationDrainWaiters
         operationDrainWaiters.removeAll()
@@ -500,32 +496,33 @@ final class HostsManager {
         }
 
         do {
-            try await applyContent(composedContent(systemPrefix: nil))
-            try? modelContainer?.mainContext.save()
+            try await composeAndApply(systemPrefix: nil)
+            if let context = modelContainer?.mainContext, context.hasChanges {
+                suppressingSaveNotification.withLock { $0 = true }
+                defer { suppressingSaveNotification.withLock { $0 = false } }
+                try? context.save()
+            }
             // Surface backup warning instead of clearing error on success.
             if let _ = backupError {
                 lastError = L(host, .hostsErrorBackupFailed)
             } else {
                 lastError = nil
             }
-            needsLocalReload = true
-            reload()
             return true
         } catch {
             modelContainer?.mainContext.rollback()
             lastError = message(for: error)
             logger.error("Apply failed: \(error)")
             needsLocalReload = true
-            reload()
             return false
         }
     }
 
-    /// Build the full `/etc/hosts` text. When `systemPrefix` is nil the existing
-    /// system content is preserved from the live file; otherwise it is replaced
-    /// (used by `updateSystemHosts`). The managed block is always rebuilt from
-    /// the currently active profiles.
-    private func composedContent(systemPrefix: String?) throws -> String {
+    /// Read `/etc/hosts` once, verify the fail-closed CAS baseline (`live == liveSnapshot`),
+    /// compose the new file, and write it through the current writer. Skips the
+    /// privileged write entirely when the composed content matches `live` so the
+    /// user is never prompted for a no-op.
+    private func composeAndApply(systemPrefix: String?) async throws {
         let live = try readLive()
         guard let liveSnapshot else { throw HostsManagerError.unsafeManagedBlock }
         guard live == liveSnapshot else { throw HostsManagerError.liveChanged }
@@ -539,20 +536,18 @@ final class HostsManager {
             .filter(\.isActive)
             .sorted { $0.displayOrder < $1.displayOrder }
             .map { (name: $0.name, content: $0.content) }
-        return HostsFile.compose(parsed: parsed, activeProfiles: active)
-    }
-
-    /// Write `content` through the current writer, skipping the privileged write
-    /// entirely when it would not change the file (e.g. toggling or deleting a
-    /// blank profile) so the user is never prompted for a no-op.
-    private func applyContent(_ content: String) async throws {
-        let live = try readLive()
-        guard live == liveSnapshot else { throw HostsManagerError.liveChanged }
+        let content = HostsFile.compose(parsed: parsed, activeProfiles: active)
         guard content != live else { return }
         let writer = makeWriter()
         try await writer.write(content, replacing: live)
-        liveSnapshot = content
-        lastLiveSignature = nil
+        self.liveSnapshot = content
+        let reparsed = HostsFile.parse(content)
+        let nextSystemHosts = [reparsed.prefix, reparsed.suffix].filter { !$0.isEmpty }.joined(separator: "\n")
+        if systemHosts != nextSystemHosts {
+            systemHosts = nextSystemHosts
+        }
+        parsedLiveSnapshot = content
+        lastLiveSignature = liveFileSignature?()
     }
 
     /// Read the live `/etc/hosts`, mapping any failure to `liveReadFailed` so

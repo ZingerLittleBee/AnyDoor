@@ -197,6 +197,13 @@ public protocol PluginRowSource: AnyObject {
     /// Defaults to `.ready` for synchronous sources.
     var loadState: PluginRowLoadState { get }
 
+    /// Lightweight monotonic revision for the current `rows()` snapshot, or
+    /// `nil` if the source does not track revisions. When non-nil, the command
+    /// palette compares this integer before calling `rows()` and caches the
+    /// raw descriptors across keystrokes and arrow navigation while the
+    /// revision, load state, and localization remain unchanged.
+    var rowsRevision: UInt64? { get }
+
     /// Runs the action behind a committed row.
     func performRow(id: String) async
 
@@ -232,6 +239,7 @@ extension PluginRowSource {
     public var matchesSectionTitleAtRoot: Bool { true }
     public func reload() {}
     public var loadState: PluginRowLoadState { .ready }
+    public var rowsRevision: UInt64? { nil }
     public func performRow(id: String, argument: String) async {
         await performRow(id: id)
     }

@@ -43,6 +43,8 @@ struct CommandPalettePicker: View {
                 CommandPaletteDivider()
                 detailView
             } else {
+                let snapshot = state.currentSnapshot()
+                let entries = snapshot.flatEntries
                 // Argument-input mode carries its own search-field badge (Raycast
                 // style), so only the options level shows the back header.
                 if backHeaderTitle != nil { backHeader }
@@ -51,21 +53,24 @@ struct CommandPalettePicker: View {
 
                 CommandPaletteDivider()
 
-                if state.flatEntries.isEmpty {
+                if entries.isEmpty {
                     if let scope = state.activeDevToolScope {
                         scopeTips(for: scope)
                     } else {
                         emptyState
                     }
                 } else if state.isAtRoot {
-                    entryList
+                    entryList(entries: entries, flattenedItems: snapshot.flattenedItems)
                 } else {
-                    optionList
+                    optionList(entries: entries)
                 }
 
-                if state.isCurrencyContext {
+                if snapshot.isCurrencyContext {
                     CommandPaletteDivider()
-                    footerBar
+                    let selectedEntry: PanelEntry? = entries.indices.contains(state.selectedIndex)
+                        ? entries[state.selectedIndex]
+                        : nil
+                    footerBar(selectedEntry: selectedEntry)
                 } else if !state.optionFooterEntries.isEmpty {
                     CommandPaletteDivider()
                     optionFooterBar
@@ -251,7 +256,7 @@ struct CommandPalettePicker: View {
 
     /// Raycast-style bottom chrome: the selected row's primary action on the left
     /// ("the footer title"), and an "更新汇率" refresh button on the right.
-    private var footerBar: some View {
+    private func footerBar(selectedEntry: PanelEntry?) -> some View {
         HStack(spacing: 8) {
             if let entry = selectedEntry {
                 // Clickable, like Raycast: running it performs the selected row's
@@ -318,13 +323,6 @@ struct CommandPalettePicker: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
-    }
-
-    /// The currently selected row, or nil when there is no selection.
-    private var selectedEntry: PanelEntry? {
-        let entries = state.flatEntries
-        guard entries.indices.contains(state.selectedIndex) else { return nil }
-        return entries[state.selectedIndex]
     }
 
     /// The primary action of `entry`, shown as the footer title (mirrors Raycast's
@@ -490,9 +488,8 @@ struct CommandPalettePicker: View {
             })
     }
 
-    private var optionList: some View {
+    private func optionList(entries: [PanelEntry]) -> some View {
         ScrollViewReader { proxy in
-            let entries = state.flatEntries
             let selectedID: String? = entries.indices.contains(state.selectedIndex)
                 ? entries[state.selectedIndex].id
                 : nil
@@ -611,9 +608,11 @@ struct CommandPalettePicker: View {
         }
     }
 
-    private var entryList: some View {
+    private func entryList(
+        entries: [PanelEntry],
+        flattenedItems: [CommandPaletteListItem]
+    ) -> some View {
         ScrollViewReader { proxy in
-            let entries = state.flatEntries
             let selectedID: String? = entries.indices.contains(state.selectedIndex)
                 ? entries[state.selectedIndex].id
                 : nil
@@ -638,7 +637,7 @@ struct CommandPalettePicker: View {
                     Color.clear
                         .frame(height: 0)
                         .id("top-sentinel")
-                    ForEach(state.flattenedItems) { item in
+                    ForEach(flattenedItems) { item in
                         switch item {
                         case .header(_, let titleKey):
                             sectionHeader(titleKey: titleKey)

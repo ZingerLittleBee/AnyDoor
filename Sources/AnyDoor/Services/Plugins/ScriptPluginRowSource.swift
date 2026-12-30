@@ -44,6 +44,7 @@ final class ScriptPluginRowSource: PluginRowSource {
     private let surfacesErrorDetail: Bool
     private var cachedRows: [PluginRowDescriptor] = []
     private var currentLoadState: PluginRowLoadState = .loading
+    private var currentRowsRevision: UInt64 = 0
     private var inflightReloadTask: Task<Void, Never>?
     /// Nudges a visible palette to recompute its rows once an async fetch lands.
     private let onRowsChanged: @MainActor () -> Void
@@ -67,6 +68,7 @@ final class ScriptPluginRowSource: PluginRowSource {
     }
 
     var loadState: PluginRowLoadState { currentLoadState }
+    var rowsRevision: UInt64? { currentRowsRevision }
 
     func reload() {
         guard inflightReloadTask == nil else { return }
@@ -91,6 +93,7 @@ final class ScriptPluginRowSource: PluginRowSource {
             ))
         }
         if cachedRows != previousRows || currentLoadState != previousState {
+            currentRowsRevision &+= 1
             onRowsChanged()
         }
     }
@@ -105,6 +108,7 @@ final class ScriptPluginRowSource: PluginRowSource {
         cachedRows = []
         currentLoadState = .failed(message)
         if cachedRows != previousRows || currentLoadState != previousState {
+            currentRowsRevision &+= 1
             onRowsChanged()
         }
     }

@@ -830,6 +830,8 @@ final class CommandPaletteState {
             derivedCache = nil
             if !Self.rowSourcesEqual(rowSources, pluginRowSources) {
                 rowSources = pluginRowSources
+                let activeKeys = Set(pluginRowSources.map(\.key))
+                pluginSourceRowsCache = pluginSourceRowsCache.filter { activeKeys.contains($0.key) }
                 changed = true
             }
         }
@@ -1013,6 +1015,7 @@ final class CommandPaletteState {
 
     func notePluginRowsChanged() {
         derivedCache = nil
+        pluginSourceRowsCache.removeAll(keepingCapacity: true)
         pluginRowRevision += 1
     }
 
@@ -1026,8 +1029,31 @@ final class CommandPaletteState {
 
     @ObservationIgnored private var sectionsVersion: UInt64 = 0
     @ObservationIgnored private var derivedCache: DerivedCache?
+    @ObservationIgnored private var pluginSourceRowsCache: [PluginRowSourceKey: CachedPluginSourceRows] = [:]
 
-    private struct PluginRowSnapshot: Equatable {
+    private enum PluginRowRevisionToken: Equatable {
+        case revision(UInt64)
+        case rows([PluginRowDescriptor])
+    }
+
+    private struct PluginRowSourceToken: Equatable {
+        let key: PluginRowSourceKey
+        let sourceIdentifier: ObjectIdentifier
+        let sectionTitleKey: String
+        let matchesSectionTitleAtRoot: Bool
+        let loadState: PluginRowLoadState
+        let contentToken: PluginRowRevisionToken
+    }
+
+    private struct CachedPluginSourceRows {
+        let sourceIdentifier: ObjectIdentifier
+        let loadState: PluginRowLoadState
+        let rowsRevision: UInt64
+        let localizationRevision: UInt64
+        let rows: [PluginRowDescriptor]
+    }
+
+    private struct PluginRowSnapshot {
         let key: PluginRowSourceKey
         let sectionTitleKey: String
         let matchesSectionTitleAtRoot: Bool
@@ -1044,10 +1070,10 @@ final class CommandPaletteState {
         let localizationRevision: UInt64
         let portRecords: [PortRecord]?
         let currencyRates: RateTable?
-        let pluginRowSnapshots: [PluginRowSnapshot]?
+        let pluginRowSourceTokens: [PluginRowSourceToken]?
     }
 
-    private struct DerivedSnapshot {
+    struct Snapshot {
         let filteredSections: [CommandPaletteSection]
         let flattenedItems: [CommandPalettePicker.CommandPaletteListItem]
         let flatEntries: [PanelEntry]
@@ -1056,7 +1082,7 @@ final class CommandPaletteState {
 
     private struct DerivedCache {
         let key: DerivedKey
-        let snapshot: DerivedSnapshot
+        let snapshot: Snapshot
     }
 
     init(
@@ -1075,6 +1101,13 @@ final class CommandPaletteState {
         self.currencyRatesProvider = currencyRatesProvider
     }
 
+    /// Returns the cached derived palette snapshot in one lookup so SwiftUI
+    /// render passes can read `flatEntries`, `flattenedItems`, and
+    /// `isCurrencyContext` without re-validating `DerivedKey` repeatedly.
+    func currentSnapshot() -> Snapshot {
+        resolvedSnapshot()
+    }
+
     var filteredSections: [CommandPaletteSection] {
         resolvedSnapshot().filteredSections
     }
@@ -1083,7 +1116,7 @@ final class CommandPaletteState {
         resolvedSnapshot().flattenedItems
     }
 
-    private func resolvedSnapshot() -> DerivedSnapshot {
+    private func resolvedSnapshot() -> Snapshot {
         let currentLevel = level
         let currentQuery = query
         let currentScope = activeDevToolScope
@@ -1099,9 +1132,9 @@ final class CommandPaletteState {
             ? portInventory.records
             : nil
         let currentRates: RateTable? = needsDynamicRootData ? currencyRatesProvider() : nil
-        let currentPluginRows: [PluginRowSnapshot]? =
+        let currentPluginTokens: [PluginRowSourceToken]? =
             (needsDynamicRootData && !rowSources.isEmpty)
-            ? capturePluginRowSnapshots()
+            ? capturePluginRowSourceTokens()
             : nil
 
         let key = DerivedKey(
@@ -1113,11 +1146,15 @@ final class CommandPaletteState {
             localizationRevision: currentLocalizationRev,
             portRecords: currentPortRecords,
             currencyRates: currentRates,
-            pluginRowSnapshots: currentPluginRows
+            pluginRowSourceTokens: currentPluginTokens
         )
         if let cached = derivedCache, cached.key == key {
             return cached.snapshot
         }
+
+        let pluginRowSnapshots = currentPluginTokens.map {
+            resolvePluginRowSnapshots(from: $0, localizationRevision: currentLocalizationRev)
+        } ?? []
 
         let snapshot = computeSnapshot(
             level: currentLevel,
@@ -1125,26 +1162,78 @@ final class CommandPaletteState {
             trimmed: trimmed,
             scope: currentScope,
             rates: currentRates,
-            pluginRowSnapshots: currentPluginRows ?? []
+            pluginRowSnapshots: pluginRowSnapshots
         )
         derivedCache = DerivedCache(key: key, snapshot: snapshot)
         return snapshot
     }
 
-    private func capturePluginRowSnapshots() -> [PluginRowSnapshot] {
+    /// Reads only cheap `loadState` + `rowsRevision` integers for versioned
+    /// sources so cache hits (arrows, SwiftUI re-renders) never invoke `rows()`
+    /// or deep-compare `[PluginRowDescriptor]` arrays. Unversioned sources
+    /// (`rowsRevision == nil`) fall back to capturing `rows()` directly.
+    private func capturePluginRowSourceTokens() -> [PluginRowSourceToken] {
         rowSources.map { registration in
             let loadState = registration.source.loadState
-            let rows: [PluginRowDescriptor]
+            let contentToken: PluginRowRevisionToken
             if case .ready = loadState {
-                rows = registration.source.rows()
+                if let revision = registration.source.rowsRevision {
+                    contentToken = .revision(revision)
+                } else {
+                    contentToken = .rows(registration.source.rows())
+                }
             } else {
-                rows = []
+                contentToken = .revision(0)
             }
-            return PluginRowSnapshot(
+            return PluginRowSourceToken(
                 key: registration.key,
+                sourceIdentifier: ObjectIdentifier(registration.source),
                 sectionTitleKey: registration.sectionTitleKey,
                 matchesSectionTitleAtRoot: registration.matchesSectionTitleAtRoot,
                 loadState: loadState,
+                contentToken: contentToken
+            )
+        }
+    }
+
+    private func resolvePluginRowSnapshots(
+        from tokens: [PluginRowSourceToken],
+        localizationRevision: UInt64
+    ) -> [PluginRowSnapshot] {
+        zip(rowSources, tokens).map { registration, token in
+            let rows: [PluginRowDescriptor]
+            switch token.loadState {
+            case .ready:
+                switch token.contentToken {
+                case .rows(let captured):
+                    rows = captured
+                case .revision(let revision):
+                    if let cached = pluginSourceRowsCache[token.key],
+                       cached.sourceIdentifier == token.sourceIdentifier,
+                       cached.loadState == token.loadState,
+                       cached.rowsRevision == revision,
+                       cached.localizationRevision == localizationRevision {
+                        rows = cached.rows
+                    } else {
+                        let fetched = registration.source.rows()
+                        pluginSourceRowsCache[token.key] = CachedPluginSourceRows(
+                            sourceIdentifier: token.sourceIdentifier,
+                            loadState: token.loadState,
+                            rowsRevision: revision,
+                            localizationRevision: localizationRevision,
+                            rows: fetched
+                        )
+                        rows = fetched
+                    }
+                }
+            case .loading, .failed:
+                rows = []
+            }
+            return PluginRowSnapshot(
+                key: token.key,
+                sectionTitleKey: token.sectionTitleKey,
+                matchesSectionTitleAtRoot: token.matchesSectionTitleAtRoot,
+                loadState: token.loadState,
                 rows: rows
             )
         }
@@ -1157,7 +1246,7 @@ final class CommandPaletteState {
         scope: DevToolScope?,
         rates: RateTable?,
         pluginRowSnapshots: [PluginRowSnapshot]
-    ) -> DerivedSnapshot {
+    ) -> Snapshot {
         switch level {
         case .root:
             let sections: [CommandPaletteSection]
@@ -1198,42 +1287,42 @@ final class CommandPaletteState {
                 currencyContext = hasCurrencyRow || (rates == nil && CurrencyConversion.isCurrencyQuery(query))
             }
             let items = CommandPalettePicker.CommandPaletteListItem.flatten(sections)
-            return DerivedSnapshot(
+            return Snapshot(
                 filteredSections: sections,
                 flattenedItems: items,
                 flatEntries: flat,
                 isCurrencyContext: currencyContext
             )
         case .options(let optionsLevel):
-            return DerivedSnapshot(
+            return Snapshot(
                 filteredSections: [],
                 flattenedItems: [],
                 flatEntries: computeFilteredOptionEntries(optionsLevel, trimmed: trimmed),
                 isCurrencyContext: false
             )
         case .argumentInput:
-            return DerivedSnapshot(
+            return Snapshot(
                 filteredSections: [],
                 flattenedItems: [],
                 flatEntries: argumentInputEntry().map { [$0] } ?? [],
                 isCurrencyContext: false
             )
         case .pluginArgumentInput:
-            return DerivedSnapshot(
+            return Snapshot(
                 filteredSections: [],
                 flattenedItems: [],
                 flatEntries: pluginArgumentInputEntry().map { [$0] } ?? [],
                 isCurrencyContext: false
             )
         case .detail, .customPage:
-            return DerivedSnapshot(
+            return Snapshot(
                 filteredSections: [],
                 flattenedItems: [],
                 flatEntries: [],
                 isCurrencyContext: false
             )
         case .list(let listLevel):
-            return DerivedSnapshot(
+            return Snapshot(
                 filteredSections: [],
                 flattenedItems: [],
                 flatEntries: listEntries(listLevel),
@@ -1246,25 +1335,84 @@ final class CommandPaletteState {
         query: String,
         pluginRowSnapshots: [PluginRowSnapshot]
     ) -> [CommandPaletteSection] {
-        let combined = allSections + pluginRowSections(matching: query, snapshots: pluginRowSnapshots)
-        return CommandPaletteQueryMatch.rankedBySection(combined, items: \.entries) {
-            rankedRootRank(of: $0, query: query)
-        }.map { section, entries in
-            CommandPaletteSection(rawTitleKey: section.titleKey, entries: entries)
+        var rankedSections: [(section: CommandPaletteSection, key: CommandPaletteQueryMatch.Key)] = []
+        rankedSections.reserveCapacity(allSections.count + pluginRowSnapshots.count)
+
+        for (sectionIndex, section) in allSections.enumerated() {
+            let survivors = CommandPaletteQueryMatch.ranked(section.entries) {
+                rootRank(of: $0, query: query)
+            }
+            guard let best = survivors.first?.rank else { continue }
+            rankedSections.append((
+                section: CommandPaletteSection(rawTitleKey: section.titleKey, entries: survivors.map(\.item)),
+                key: CommandPaletteQueryMatch.Key(rank: best, index: sectionIndex)
+            ))
         }
+
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let pluginSectionBaseIndex = allSections.count
+            for (offset, snapshot) in pluginRowSnapshots.enumerated() {
+                let sectionIndex = pluginSectionBaseIndex + offset
+                switch snapshot.loadState {
+                case .loading:
+                    let entry = Self.pluginRowStatusEntry(
+                        sourceKey: snapshot.key, status: .loading, message: nil
+                    )
+                    rankedSections.append((
+                        section: CommandPaletteSection(rawTitleKey: snapshot.sectionTitleKey, entries: [entry]),
+                        key: CommandPaletteQueryMatch.Key(
+                            rank: Self.statusEntryRank(entry, query: query),
+                            index: sectionIndex
+                        )
+                    ))
+                case .failed(let message):
+                    let entry = Self.pluginRowStatusEntry(
+                        sourceKey: snapshot.key, status: .error, message: message
+                    )
+                    rankedSections.append((
+                        section: CommandPaletteSection(rawTitleKey: snapshot.sectionTitleKey, entries: [entry]),
+                        key: CommandPaletteQueryMatch.Key(
+                            rank: Self.statusEntryRank(entry, query: query),
+                            index: sectionIndex
+                        )
+                    ))
+                case .ready:
+                    let includeAllForSection = snapshot.matchesSectionTitleAtRoot
+                        && L(raw: snapshot.sectionTitleKey).localizedCaseInsensitiveContains(trimmed)
+                    let rankedRows = Self.rankedFilteredPluginRows(
+                        snapshot.rows,
+                        query: trimmed,
+                        includeUnmatchedAsOther: includeAllForSection
+                    )
+                    guard let best = rankedRows.first?.rank else { continue }
+                    let entries = rankedRows.enumerated().map { index, item in
+                        Self.pluginRowEntry(
+                            sourceKey: snapshot.key,
+                            descriptor: item.row,
+                            displayOrder: Double(index)
+                        )
+                    }
+                    rankedSections.append((
+                        section: CommandPaletteSection(rawTitleKey: snapshot.sectionTitleKey, entries: entries),
+                        key: CommandPaletteQueryMatch.Key(rank: best, index: sectionIndex)
+                    ))
+                }
+            }
+        }
+
+        rankedSections.sort { $0.key < $1.key }
+        return rankedSections.map(\.section)
     }
 
-    private func rankedRootRank(
-        of entry: PanelEntry,
+    private static func statusEntryRank(
+        _ entry: PanelEntry,
         query: String
-    ) -> CommandPaletteQueryMatch.Rank? {
+    ) -> CommandPaletteQueryMatch.Rank {
         if case .pluginRow(_, let descriptor) = entry.source {
-            // Already-filtered plugin rows (including section-title-only
-            // survivors and status placeholders) stay in `.other` rather
-            // than being dropped by a nil rank.
-            return Self.pluginRowRank(descriptor, query: query) ?? .other
+            return pluginRowRank(descriptor, query: query) ?? .other
         }
-        return rootRank(of: entry, query: query)
+        return .other
     }
 
     private func rootRank(of entry: PanelEntry, query: String) -> CommandPaletteQueryMatch.Rank? {
@@ -1274,34 +1422,6 @@ final class CommandPaletteState {
             wordStartAliases: entry.wordStartAliases,
             query: query
         )
-    }
-
-    private func pluginRowSections(
-        matching query: String,
-        snapshots: [PluginRowSnapshot]
-    ) -> [CommandPaletteSection] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        return snapshots.compactMap { snapshot in
-            let content: PluginRowsContent
-            switch snapshot.loadState {
-            case .loading:
-                content = .loading
-            case .failed(let message):
-                content = .failed(message)
-            case .ready:
-                let sectionTitle = L(raw: snapshot.sectionTitleKey)
-                content = .rows(Self.filterRootPluginRows(
-                    snapshot.rows,
-                    query: trimmed,
-                    sectionTitle: sectionTitle,
-                    matchesSectionTitle: snapshot.matchesSectionTitleAtRoot
-                ))
-            }
-            let entries = Self.pluginContentEntries(sourceKey: snapshot.key, content: content)
-            guard !entries.isEmpty else { return nil }
-            return CommandPaletteSection(rawTitleKey: snapshot.sectionTitleKey, entries: entries)
-        }
     }
 
     /// One plugin level's row content — a row source's load state at the root,
@@ -1348,12 +1468,13 @@ final class CommandPaletteState {
     ) -> [PluginRowDescriptor] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let filtered = if matchesSectionTitle, sectionTitle.localizedCaseInsensitiveContains(trimmed) {
-            rows
-        } else {
-            rows.filter { pluginRowMatches($0, query: trimmed) }
-        }
-        return rankedPluginRows(filtered, query: trimmed)
+        let includeAllForSection = matchesSectionTitle
+            && sectionTitle.localizedCaseInsensitiveContains(trimmed)
+        return rankedFilteredPluginRows(
+            rows,
+            query: trimmed,
+            includeUnmatchedAsOther: includeAllForSection
+        ).map(\.row)
     }
 
     /// Whether a plugin row matches a query on its own text — title or subtitle,
@@ -1363,20 +1484,27 @@ final class CommandPaletteState {
         pluginRowRank(row, query: query) != nil
     }
 
-    /// Title prefix / exact ranks outrank a subtitle or later-in-title hit.
-    /// Rows kept only because the section title matched (no row-text hit) stay
-    /// at `.other` so they sort after real title matches without dropping.
-    nonisolated private static func rankedPluginRows(
+    /// Filters and ranks plugin rows in a single pass so each row's rank is
+    /// computed at most once. Rows kept only because the section title matched
+    /// stay at `.other` so they sort after real title matches without dropping.
+    nonisolated private static func rankedFilteredPluginRows(
         _ rows: [PluginRowDescriptor],
-        query: String
-    ) -> [PluginRowDescriptor] {
-        rows.enumerated()
-            .map { index, row -> (PluginRowDescriptor, CommandPaletteQueryMatch.Key) in
-                let rank = pluginRowRank(row, query: query) ?? .other
-                return (row, CommandPaletteQueryMatch.Key(rank: rank, index: index))
+        query: String,
+        includeUnmatchedAsOther: Bool
+    ) -> [(row: PluginRowDescriptor, rank: CommandPaletteQueryMatch.Rank)] {
+        var matched: [(row: PluginRowDescriptor, key: CommandPaletteQueryMatch.Key)] = []
+        if includeUnmatchedAsOther {
+            matched.reserveCapacity(rows.count)
+        }
+        for (index, row) in rows.enumerated() {
+            if let rank = pluginRowRank(row, query: query) {
+                matched.append((row, CommandPaletteQueryMatch.Key(rank: rank, index: index)))
+            } else if includeUnmatchedAsOther {
+                matched.append((row, CommandPaletteQueryMatch.Key(rank: .other, index: index)))
             }
-            .sorted { $0.1 < $1.1 }
-            .map(\.0)
+        }
+        matched.sort { $0.key < $1.key }
+        return matched.map { (row: $0.row, rank: $0.key.rank) }
     }
 
     nonisolated private static func pluginRowRank(
@@ -1662,10 +1790,11 @@ final class CommandPaletteState {
             content = .rows(
                 trimmed.isEmpty
                     ? rows
-                    : Self.rankedPluginRows(
-                        rows.filter { Self.pluginRowMatches($0, query: trimmed) },
-                        query: trimmed
-                    )
+                    : Self.rankedFilteredPluginRows(
+                        rows,
+                        query: trimmed,
+                        includeUnmatchedAsOther: false
+                    ).map(\.row)
             )
         }
         return Self.pluginContentEntries(sourceKey: listLevel.sourceKey, content: content)
