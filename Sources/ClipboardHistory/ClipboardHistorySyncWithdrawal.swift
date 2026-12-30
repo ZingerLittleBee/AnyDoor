@@ -67,14 +67,52 @@ extension ClipboardHistoryModule {
     /// The durable marker, rather than absence of a cloud record, fences replay.
     func recordSyncWithdrawals(in database: Database) throws {
         guard let scope = try Self.activeSyncScope(in: database) else { return }
-        for row in try Row.fetchAll(database, sql: """
+        let rows = try Row.fetchAll(database, sql: """
             SELECT shared.shared_id FROM clipboard_sync_entries AS shared
             JOIN clipboard_entries AS entry ON entry.id = shared.local_entry_id
             WHERE shared.account_id = ? AND shared.epoch = ? AND NOT EXISTS (
                 SELECT 1 FROM clipboard_entry_tags AS membership
                 JOIN clipboard_sync_tags AS selected ON selected.tag_id = membership.tag_id
                 WHERE membership.entry_id = shared.local_entry_id AND selected.account_id = shared.account_id AND selected.selected = 1)
-            """, arguments: [scope.accountID, scope.epoch]) {
+            """, arguments: [scope.accountID, scope.epoch])
+        try recordSyncWithdrawals(for: rows, scope: scope, in: database)
+    }
+
+    func recordSyncWithdrawals(in database: Database, forLocalEntryID localEntryID: String) throws {
+        guard let scope = try Self.activeSyncScope(in: database) else { return }
+        let rows = try Row.fetchAll(database, sql: """
+            SELECT shared.shared_id FROM clipboard_sync_entries AS shared
+            JOIN clipboard_entries AS entry ON entry.id = shared.local_entry_id
+            WHERE shared.local_entry_id = ? AND shared.account_id = ? AND shared.epoch = ? AND NOT EXISTS (
+                SELECT 1 FROM clipboard_entry_tags AS membership
+                JOIN clipboard_sync_tags AS selected ON selected.tag_id = membership.tag_id
+                WHERE membership.entry_id = shared.local_entry_id AND selected.account_id = shared.account_id AND selected.selected = 1)
+            """, arguments: [localEntryID, scope.accountID, scope.epoch])
+        try recordSyncWithdrawals(for: rows, scope: scope, in: database)
+    }
+
+    func recordSyncWithdrawals(in database: Database, forLocalEntryIDs localEntryIDs: [String]) throws {
+        guard !localEntryIDs.isEmpty,
+              let scope = try Self.activeSyncScope(in: database) else { return }
+        let encodedIDs = Self.jsonArray(Set(localEntryIDs))
+        let rows = try Row.fetchAll(database, sql: """
+            SELECT shared.shared_id FROM clipboard_sync_entries AS shared
+            JOIN clipboard_entries AS entry ON entry.id = shared.local_entry_id
+            WHERE shared.local_entry_id IN (SELECT value FROM json_each(?))
+              AND shared.account_id = ? AND shared.epoch = ? AND NOT EXISTS (
+                SELECT 1 FROM clipboard_entry_tags AS membership
+                JOIN clipboard_sync_tags AS selected ON selected.tag_id = membership.tag_id
+                WHERE membership.entry_id = shared.local_entry_id AND selected.account_id = shared.account_id AND selected.selected = 1)
+            """, arguments: [encodedIDs, scope.accountID, scope.epoch])
+        try recordSyncWithdrawals(for: rows, scope: scope, in: database)
+    }
+
+    private func recordSyncWithdrawals(
+        for rows: [Row],
+        scope: (accountID: String, epoch: String),
+        in database: Database
+    ) throws {
+        for row in rows {
             let sharedID: String = row["shared_id"]
             guard try !Self.isSyncWithdrawn(sharedID, accountID: scope.accountID, epoch: scope.epoch, in: database),
                   try !Self.isSyncDeleted(sharedID, accountID: scope.accountID, epoch: scope.epoch, in: database) else { continue }

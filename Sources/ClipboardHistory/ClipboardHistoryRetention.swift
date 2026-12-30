@@ -251,26 +251,37 @@ extension ClipboardHistoryModule {
                             """,
                         arguments: [id]
                     )) ?? false
-                let removedMembershipCount =
-                    try Int.fetchOne(
-                        database,
-                        sql: """
-                            SELECT COUNT(*)
-                            FROM clipboard_entry_tags
-                            WHERE tag_id = ?
-                            """,
-                        arguments: [id]
-                    ) ?? 0
-                let previouslyProtected = Set(
-                    try String.fetchAll(
-                        database,
-                        sql: """
-                            SELECT entry_id
-                            FROM clipboard_retention_state
-                            WHERE is_protected = 1
-                            """
-                    )
+                let affectedEntryIDs = try String.fetchAll(
+                    database,
+                    sql: """
+                        SELECT entry_id
+                        FROM clipboard_entry_tags
+                        WHERE tag_id = ?
+                        """,
+                    arguments: [id]
                 )
+                let removedMembershipCount = affectedEntryIDs.count
+                let encodedAffectedIDs =
+                    affectedEntryIDs.isEmpty
+                    ? nil
+                    : Self.jsonArray(Set(affectedEntryIDs))
+                let previouslyProtected: Set<String>
+                if let encodedAffectedIDs {
+                    previouslyProtected = Set(
+                        try String.fetchAll(
+                            database,
+                            sql: """
+                                SELECT entry_id
+                                FROM clipboard_retention_state
+                                WHERE entry_id IN (SELECT value FROM json_each(?))
+                                  AND is_protected = 1
+                                """,
+                            arguments: [encodedAffectedIDs]
+                        )
+                    )
+                } else {
+                    previouslyProtected = []
+                }
                 try database.execute(
                     sql: """
                         DELETE FROM clipboard_entry_tags
@@ -285,53 +296,65 @@ extension ClipboardHistoryModule {
                         """,
                     arguments: [id]
                 )
-                try database.execute(
-                    sql: """
-                        UPDATE clipboard_retention_state
-                        SET is_protected = (
-                            SELECT CASE
-                                WHEN entry.is_favorite = 1
-                                  OR EXISTS (
-                                      SELECT 1
-                                      FROM clipboard_entry_tags AS assignment
-                                      JOIN clipboard_tag_definitions AS definition
-                                        ON definition.id = assignment.tag_id
-                                      WHERE assignment.entry_id =
-                                            clipboard_retention_state.entry_id
-                                  )
-                                THEN 1
-                                ELSE 0
-                            END
-                            FROM clipboard_entries AS entry
-                            WHERE entry.id =
-                                  clipboard_retention_state.entry_id
-                        )
-                        """
-                )
-                let currentlyProtected = Set(
-                    try String.fetchAll(
-                        database,
-                        sql: """
-                            SELECT entry_id
-                            FROM clipboard_retention_state
-                            WHERE is_protected = 1
-                            """
-                    )
-                )
-                let newlyUnprotected = previouslyProtected.subtracting(
-                    currentlyProtected
-                )
-                for entryID in newlyUnprotected {
+                let newlyUnprotected: Set<String>
+                if let encodedAffectedIDs {
                     try database.execute(
                         sql: """
                             UPDATE clipboard_retention_state
-                            SET retention_started_at = ?
-                            WHERE entry_id = ?
+                            SET is_protected = (
+                                SELECT CASE
+                                    WHEN entry.is_favorite = 1
+                                      OR EXISTS (
+                                          SELECT 1
+                                          FROM clipboard_entry_tags AS assignment
+                                          JOIN clipboard_tag_definitions AS definition
+                                            ON definition.id = assignment.tag_id
+                                          WHERE assignment.entry_id =
+                                                clipboard_retention_state.entry_id
+                                      )
+                                    THEN 1
+                                    ELSE 0
+                                END
+                                FROM clipboard_entries AS entry
+                                WHERE entry.id =
+                                      clipboard_retention_state.entry_id
+                            )
+                            WHERE entry_id IN (SELECT value FROM json_each(?))
                             """,
-                        arguments: [timestamp, entryID]
+                        arguments: [encodedAffectedIDs]
                     )
+                    let currentlyProtected = Set(
+                        try String.fetchAll(
+                            database,
+                            sql: """
+                                SELECT entry_id
+                                FROM clipboard_retention_state
+                                WHERE entry_id IN (SELECT value FROM json_each(?))
+                                  AND is_protected = 1
+                                """,
+                            arguments: [encodedAffectedIDs]
+                        )
+                    )
+                    newlyUnprotected = previouslyProtected.subtracting(
+                        currentlyProtected
+                    )
+                    for entryID in newlyUnprotected {
+                        try database.execute(
+                            sql: """
+                                UPDATE clipboard_retention_state
+                                SET retention_started_at = ?
+                                WHERE entry_id = ?
+                                """,
+                            arguments: [timestamp, entryID]
+                        )
+                    }
+                    try recordSyncWithdrawals(
+                        in: database,
+                        forLocalEntryIDs: affectedEntryIDs
+                    )
+                } else {
+                    newlyUnprotected = []
                 }
-                try recordSyncWithdrawals(in: database)
                 if definitionExists || removedMembershipCount > 0 {
                     try Self.bumpHistoryRevision(in: database)
                     try Self.bumpSearchIndexGeneration(in: database)
@@ -871,7 +894,10 @@ extension ClipboardHistoryModule {
                         arguments: [storedID, tagID]
                     )
                 }
-                try recordSyncWithdrawals(in: database)
+                try recordSyncWithdrawals(
+                    in: database,
+                    forLocalEntryID: storedID
+                )
                 try authorizeAssignedSyncTags(
                     tagIDs.subtracting(currentTagIDs),
                     forEntryID: storedID,
@@ -1378,7 +1404,7 @@ extension ClipboardHistoryModule {
         }
     }
 
-    private static func jsonArray(_ values: Set<String>) -> String {
+    static func jsonArray(_ values: Set<String>) -> String {
         let data = try? JSONEncoder().encode(values.sorted())
         return data.flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
     }
@@ -1513,13 +1539,28 @@ extension ClipboardHistoryModule {
         )
     }
 
+    nonisolated static func shouldRebuildSearchIndexes(
+        deletingCount: Int,
+        totalEntryCount: Int
+    ) -> Bool {
+        deletingCount >= 512 && deletingCount * 3 >= totalEntryCount
+    }
+
     nonisolated func logicallyDelete(
         entryIDs: [String],
         in database: Database
     ) throws -> [String] {
         let entryIDs = Array(Set(entryIDs)).sorted()
         guard !entryIDs.isEmpty else { return [] }
-        let rebuildsSearchIndexes = entryIDs.count >= 512
+        let totalEntryCount =
+            try Int.fetchOne(
+                database,
+                sql: "SELECT COUNT(*) FROM clipboard_entries"
+            ) ?? 0
+        let rebuildsSearchIndexes = Self.shouldRebuildSearchIndexes(
+            deletingCount: entryIDs.count,
+            totalEntryCount: totalEntryCount
+        )
         let encodedIDs = Self.jsonArray(Set(entryIDs))
         let payloads = try Row.fetchAll(
             database,
