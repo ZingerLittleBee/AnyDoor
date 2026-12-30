@@ -111,13 +111,32 @@ final class LaunchdStore {
         let isDestructive: Bool
     }
 
+    private struct FilterCacheKey: Equatable {
+        let jobsRevision: UInt64
+        let searchQuery: String
+        let activeChip: FilterChip
+        let pinnedLabels: [String]
+    }
+
+    private struct JobSummaryCache {
+        let revision: UInt64
+        let brokenJobs: [LaunchdJob]
+        let runningCount: Int
+        let scheduledCount: Int
+        let chipCounts: [FilterChip: Int]
+    }
+
     let hostContext: PluginHostContext
     let pinStore: LaunchdPinStore
     private let discoveryService: LaunchdDiscoveryService
     private let executor: LaunchdExecutor
     private let liveLogTailer: LaunchdLogStreamer.LiveLogTailer
 
-    private(set) var jobs: [LaunchdJob] = []
+    private(set) var jobs: [LaunchdJob] = [] {
+        didSet {
+            jobsRevision &+= 1
+        }
+    }
     private(set) var isLoading = false
     private(set) var hasLoadedOnce = false
     private(set) var lastRefreshAt: Date?
@@ -155,6 +174,7 @@ final class LaunchdStore {
     private(set) var detailSnapshot: LaunchdJobDetailSnapshot?
     private(set) var detailJobID: String?
     private(set) var isLoadingDetail = false
+    private(set) var isLoadingUnifiedLogs = false
     var editablePlistXML = ""
     private(set) var originalPlistXML = ""
     private(set) var lintResult: LaunchdLintResult?
@@ -175,15 +195,32 @@ final class LaunchdStore {
     private(set) var isCreatingJob = false
 
     @ObservationIgnored private var acceptsMutations = false
+    @ObservationIgnored private(set) var isPageVisible = false
+    @ObservationIgnored private var isRefreshScheduled = false
     @ObservationIgnored private var activeMutationCount = 0
     @ObservationIgnored private var mutationDrainWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var detailTask: Task<Void, Never>?
+    @ObservationIgnored private var unifiedLogsTask: Task<Void, Never>?
+    @ObservationIgnored private var unifiedLogsLoadedJobID: String?
     @ObservationIgnored private var lintTask: Task<Void, Never>?
     @ObservationIgnored private var quickCreateLintTask: Task<Void, Never>?
     @ObservationIgnored private var liveLogTask: Task<Void, Never>?
     @ObservationIgnored private var pendingRouteTarget: String?
     @ObservationIgnored private var liveLogCounter: Int = 0
+    @ObservationIgnored private var jobsRevision: UInt64 = 0
+    @ObservationIgnored private var cachedFilterKey: FilterCacheKey?
+    @ObservationIgnored private var cachedFilteredJobs: [LaunchdJob] = []
+    @ObservationIgnored private var cachedBrowseKey: FilterCacheKey?
+    @ObservationIgnored private var cachedBrowseListItems: [BrowseListItem] = []
+    @ObservationIgnored private var cachedOrderedVisibleJobs: [LaunchdJob] = []
+    @ObservationIgnored private var cachedSummary: JobSummaryCache?
+    @ObservationIgnored private var cachedJobsByIDRevision: UInt64?
+    @ObservationIgnored private var cachedJobsByID: [String: LaunchdJob] = [:]
+    @ObservationIgnored private var cachedTimeFormatter: DateFormatter?
+    @ObservationIgnored private var cachedTimeFormatterLocaleID: String?
+    @ObservationIgnored private(set) var filterComputeCount: Int = 0
+    @ObservationIgnored private(set) var browseComputeCount: Int = 0
 
     init(
         hostContext: PluginHostContext,
@@ -200,30 +237,40 @@ final class LaunchdStore {
         self.liveLogTailer = LaunchdLogStreamer.LiveLogTailer()
     }
 
+    func setJobsForTesting(_ newJobs: [LaunchdJob]) {
+        jobs = newJobs
+        hasLoadedOnce = true
+        lastRefreshAt = Date()
+    }
+
     var isPlistDirty: Bool {
         !originalPlistXML.isEmpty && editablePlistXML != originalPlistXML
     }
 
     var brokenJobs: [LaunchdJob] {
-        jobs.filter { !$0.domain.isReadOnly && ($0.status == .error || $0.diagnostics.contains { $0.severity == .error }) }
+        jobSummary().brokenJobs
     }
 
     var brokenCount: Int {
-        brokenJobs.count
+        jobSummary().brokenJobs.count
     }
 
     var runningCount: Int {
-        jobs.filter { $0.status == .running && !$0.domain.isReadOnly }.count
+        jobSummary().runningCount
     }
 
     var scheduledCount: Int {
-        jobs.filter { $0.status == .scheduled && !$0.domain.isReadOnly }.count
+        jobSummary().scheduledCount
     }
 
     var pinnedJobs: [LaunchdJob] {
-        let byLabel = Dictionary(grouping: jobs, by: \.label)
+        let currentJobs = jobs
+        let pinnedLabels = pinStore.pinnedLabels
+        guard !pinnedLabels.isEmpty else { return [] }
+        let byLabel = Dictionary(grouping: currentJobs, by: \.label)
         var result: [LaunchdJob] = []
-        for label in pinStore.pinnedLabels {
+        result.reserveCapacity(pinnedLabels.count)
+        for label in pinnedLabels {
             if let matches = byLabel[label], let first = matches.first {
                 result.append(first)
             }
@@ -232,75 +279,187 @@ final class LaunchdStore {
     }
 
     var selectedJob: LaunchdJob? {
-        if let selectedJobID, let found = jobs.first(where: { $0.id == selectedJobID }) {
+        if let selectedJobID, let found = jobByID(selectedJobID) {
             return found
         }
         return orderedVisibleJobs.first
     }
 
     var chipCounts: [FilterChip: Int] {
-        var counts: [FilterChip: Int] = [:]
-        counts[.all] = jobs.count
-        counts[.broken] = brokenCount
-        counts[.running] = jobs.filter { $0.status == .running }.count
-        counts[.scheduled] = jobs.filter { $0.status == .scheduled }.count
-        counts[.userAgents] = jobs.filter { $0.domain == .userAgent }.count
-        counts[.systemDaemons] = jobs.filter { $0.domain == .systemDaemon || $0.domain == .globalAgent }.count
-        return counts
+        jobSummary().chipCounts
     }
 
     var filteredJobs: [LaunchdJob] {
-        let parsed = parseSearchQuery(searchQuery)
-        return jobs.filter { job in
-            if !matchesChip(job, chip: activeChip) {
-                return false
-            }
-            for token in parsed.tokens {
-                if !matchesPrefixToken(job, token: token) {
-                    return false
-                }
-            }
-            if !parsed.text.isEmpty {
-                return matchesText(job, query: parsed.text)
-            }
-            return true
+        let currentJobs = jobs
+        let query = searchQuery
+        let chip = activeChip
+        let pinned = pinStore.pinnedLabels
+        let key = FilterCacheKey(
+            jobsRevision: jobsRevision,
+            searchQuery: query,
+            activeChip: chip,
+            pinnedLabels: pinned
+        )
+        if cachedFilterKey == key {
+            return cachedFilteredJobs
         }
+        let result = computeFilteredJobs(
+            jobs: currentJobs,
+            searchQuery: query,
+            activeChip: chip,
+            pinnedSet: Set(pinned)
+        )
+        cachedFilterKey = key
+        cachedFilteredJobs = result
+        filterComputeCount += 1
+        return result
     }
 
     var browseListItems: [BrowseListItem] {
-        let matching = filteredJobs
+        ensureBrowseCache()
+        return cachedBrowseListItems
+    }
+
+    var orderedVisibleJobs: [LaunchdJob] {
+        ensureBrowseCache()
+        return cachedOrderedVisibleJobs
+    }
+
+    private func jobSummary() -> JobSummaryCache {
+        let currentJobs = jobs
+        if let cachedSummary, cachedSummary.revision == jobsRevision {
+            return cachedSummary
+        }
+        var broken: [LaunchdJob] = []
+        var nonReadOnlyRunning = 0
+        var nonReadOnlyScheduled = 0
+        var allRunning = 0
+        var allScheduled = 0
+        var userAgents = 0
+        var systemDaemons = 0
+
+        for job in currentJobs {
+            let readOnly = job.domain.isReadOnly
+            if !readOnly && (job.status == .error || job.diagnostics.contains { $0.severity == .error }) {
+                broken.append(job)
+            }
+            if job.status == .running {
+                allRunning += 1
+                if !readOnly {
+                    nonReadOnlyRunning += 1
+                }
+            } else if job.status == .scheduled {
+                allScheduled += 1
+                if !readOnly {
+                    nonReadOnlyScheduled += 1
+                }
+            }
+            if job.domain == .userAgent {
+                userAgents += 1
+            } else if job.domain == .systemDaemon || job.domain == .globalAgent {
+                systemDaemons += 1
+            }
+        }
+
+        let counts: [FilterChip: Int] = [
+            .all: currentJobs.count,
+            .broken: broken.count,
+            .running: allRunning,
+            .scheduled: allScheduled,
+            .userAgents: userAgents,
+            .systemDaemons: systemDaemons,
+        ]
+        let summary = JobSummaryCache(
+            revision: jobsRevision,
+            brokenJobs: broken,
+            runningCount: nonReadOnlyRunning,
+            scheduledCount: nonReadOnlyScheduled,
+            chipCounts: counts
+        )
+        cachedSummary = summary
+        return summary
+    }
+
+    private func jobByID(_ id: String) -> LaunchdJob? {
+        let currentJobs = jobs
+        if cachedJobsByIDRevision != jobsRevision {
+            var map: [String: LaunchdJob] = [:]
+            map.reserveCapacity(currentJobs.count)
+            for job in currentJobs where map[job.id] == nil {
+                map[job.id] = job
+            }
+            cachedJobsByID = map
+            cachedJobsByIDRevision = jobsRevision
+        }
+        return cachedJobsByID[id]
+    }
+
+    private func ensureBrowseCache() {
+        let currentJobs = jobs
+        let query = searchQuery
+        let chip = activeChip
+        let pinned = pinStore.pinnedLabels
+        let key = FilterCacheKey(
+            jobsRevision: jobsRevision,
+            searchQuery: query,
+            activeChip: chip,
+            pinnedLabels: pinned
+        )
+        if cachedBrowseKey == key {
+            return
+        }
+
+        let pinnedSet = Set(pinned)
+        let matching: [LaunchdJob]
+        if cachedFilterKey == key {
+            matching = cachedFilteredJobs
+        } else {
+            matching = computeFilteredJobs(
+                jobs: currentJobs,
+                searchQuery: query,
+                activeChip: chip,
+                pinnedSet: pinnedSet
+            )
+            cachedFilterKey = key
+            cachedFilteredJobs = matching
+            filterComputeCount += 1
+        }
+
         var buckets: [BrowseSection: [LaunchdJob]] = [:]
         for section in BrowseSection.allCases {
             buckets[section] = []
         }
 
         for job in matching {
-            let section = sectionForJob(job)
+            let section = sectionForJob(job, pinnedSet: pinnedSet)
             buckets[section, default: []].append(job)
         }
 
         var items: [BrowseListItem] = []
+        items.reserveCapacity(matching.count + BrowseSection.allCases.count)
+        var ordered: [LaunchdJob] = []
+        ordered.reserveCapacity(matching.count)
+
         for section in BrowseSection.allCases {
             let group = (buckets[section] ?? []).sorted { lhs, rhs in
-                if lhs.displayName.caseInsensitiveCompare(rhs.displayName) == .orderedSame {
+                let cmp = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
+                if cmp == .orderedSame {
                     return lhs.label < rhs.label
                 }
-                return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+                return cmp == .orderedAscending
             }
             guard !group.isEmpty else { continue }
             items.append(.header(section, group.count))
             for job in group {
                 items.append(.job(job))
+                ordered.append(job)
             }
         }
-        return items
-    }
 
-    var orderedVisibleJobs: [LaunchdJob] {
-        browseListItems.compactMap { item in
-            if case .job(let job) = item { return job }
-            return nil
-        }
+        cachedBrowseKey = key
+        cachedBrowseListItems = items
+        cachedOrderedVisibleJobs = ordered
+        browseComputeCount += 1
     }
 
     var filteredLogEntries: [LaunchdLogEntry] {
@@ -468,19 +627,22 @@ final class LaunchdStore {
     func activate() {
         acceptsMutations = true
         pinStore.reload()
-        Task { [weak self] in
-            await self?.refresh(force: true)
-        }
     }
 
     func deactivate() async {
         acceptsMutations = false
+        isPageVisible = false
+        isRefreshScheduled = false
         stopLiveLogStreamingSync()
         await liveLogTailer.stop()
         refreshTask?.cancel()
         refreshTask = nil
         detailTask?.cancel()
         detailTask = nil
+        unifiedLogsTask?.cancel()
+        unifiedLogsTask = nil
+        unifiedLogsLoadedJobID = nil
+        isLoadingUnifiedLogs = false
         lintTask?.cancel()
         lintTask = nil
         quickCreateLintTask?.cancel()
@@ -494,11 +656,21 @@ final class LaunchdStore {
         pinStore.reload()
     }
 
+    func handlePageAppear(route: String?) {
+        isPageVisible = true
+        applyRoute(route)
+    }
+
     func handlePageDisappear() {
+        isPageVisible = false
         stopLiveLogStreamingSync()
         isActionMenuOpen = false
         pendingConfirmation = nil
         detailTask?.cancel()
+        detailTask = nil
+        unifiedLogsTask?.cancel()
+        unifiedLogsTask = nil
+        isLoadingUnifiedLogs = false
         lintTask?.cancel()
         quickCreateLintTask?.cancel()
     }
@@ -507,8 +679,12 @@ final class LaunchdStore {
         if let lastRefreshAt, Date().timeIntervalSince(lastRefreshAt) < maxAge, hasLoadedOnce {
             return
         }
-        Task { [weak self] in
-            await self?.refresh(force: false)
+        guard refreshTask == nil, !isRefreshScheduled else { return }
+        isRefreshScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isRefreshScheduled = false
+            await self.refresh(force: false)
         }
     }
 
@@ -518,6 +694,7 @@ final class LaunchdStore {
             return
         }
         refreshTask?.cancel()
+        isRefreshScheduled = false
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             self.isLoading = true
@@ -531,6 +708,8 @@ final class LaunchdStore {
             self.hasLoadedOnce = true
             self.lastRefreshAt = Date()
 
+            guard self.isPageVisible else { return }
+
             if let target = self.pendingRouteTarget {
                 if let matched = self.findJob(matchingRouteTarget: target) {
                     self.pendingRouteTarget = nil
@@ -541,7 +720,7 @@ final class LaunchdStore {
             }
 
             if let currentID = self.selectedJobID,
-               let updated = discovered.first(where: { $0.id == currentID }) {
+               let updated = self.jobByID(currentID) {
                 let hasUnsavedXMLEdit = self.detailJobID == updated.id && self.editablePlistXML != self.originalPlistXML
                 if !hasUnsavedXMLEdit && (force || self.detailJobID != updated.id || self.pageMode != .browse) {
                     self.loadDetail(for: updated, immediate: true)
@@ -598,6 +777,9 @@ final class LaunchdStore {
     func selectJob(_ job: LaunchdJob, immediate: Bool = false) {
         if selectedJobID != job.id {
             stopLiveLogStreamingSync()
+            unifiedLogsTask?.cancel()
+            unifiedLogsTask = nil
+            isLoadingUnifiedLogs = false
             selectedJobID = job.id
         }
         loadDetail(for: job, immediate: immediate)
@@ -611,9 +793,14 @@ final class LaunchdStore {
             loadDetail(for: job, immediate: true)
         } else if tab == .plistXML && lintResult == nil && !editablePlistXML.isEmpty {
             scheduleXMLLint(editablePlistXML)
+        } else if tab == .logs {
+            loadUnifiedLogsIfNeeded(for: job)
         }
         if tab != .logs {
             stopLiveLogStreamingSync()
+            unifiedLogsTask?.cancel()
+            unifiedLogsTask = nil
+            isLoadingUnifiedLogs = false
         }
     }
 
@@ -624,15 +811,27 @@ final class LaunchdStore {
         }
         if tab != .logs {
             stopLiveLogStreamingSync()
+            unifiedLogsTask?.cancel()
+            unifiedLogsTask = nil
+            isLoadingUnifiedLogs = false
         }
         pageMode = .detail(tab)
         if tab == .plistXML && lintResult == nil && !editablePlistXML.isEmpty {
             scheduleXMLLint(editablePlistXML)
+        } else if tab == .logs, let job = selectedJob {
+            if detailJobID == job.id && detailSnapshot != nil {
+                loadUnifiedLogsIfNeeded(for: job)
+            } else if detailJobID != job.id {
+                loadDetail(for: job, immediate: true)
+            }
         }
     }
 
     func returnToBrowse() {
         stopLiveLogStreamingSync()
+        unifiedLogsTask?.cancel()
+        unifiedLogsTask = nil
+        isLoadingUnifiedLogs = false
         isActionMenuOpen = false
         pendingConfirmation = nil
         pageMode = .browse
@@ -640,6 +839,9 @@ final class LaunchdStore {
 
     func enterQuickCreate() {
         stopLiveLogStreamingSync()
+        unifiedLogsTask?.cancel()
+        unifiedLogsTask = nil
+        isLoadingUnifiedLogs = false
         isActionMenuOpen = false
         pendingConfirmation = nil
         pageMode = .quickCreate
@@ -1144,10 +1346,19 @@ final class LaunchdStore {
 
     func nextRunFormatted(for date: Date?) -> String {
         guard let date else { return "—" }
-        let formatter = DateFormatter()
-        formatter.locale = hostContext.effectiveLocale
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
+        let locale = hostContext.effectiveLocale
+        let formatter: DateFormatter
+        if let cached = cachedTimeFormatter, cachedTimeFormatterLocaleID == locale.identifier {
+            formatter = cached
+        } else {
+            let newFormatter = DateFormatter()
+            newFormatter.locale = locale
+            newFormatter.dateStyle = .none
+            newFormatter.timeStyle = .short
+            cachedTimeFormatter = newFormatter
+            cachedTimeFormatterLocaleID = locale.identifier
+            formatter = newFormatter
+        }
         let timeString = formatter.string(from: date)
         let diff = Int(date.timeIntervalSinceNow)
         if diff > 0 && diff < 3600 {
@@ -1185,28 +1396,109 @@ final class LaunchdStore {
     }
 
     private func loadDetail(for job: LaunchdJob, immediate: Bool) {
+        guard isPageVisible else { return }
         detailTask?.cancel()
+        unifiedLogsTask?.cancel()
+        unifiedLogsTask = nil
+        unifiedLogsLoadedJobID = nil
+        isLoadingUnifiedLogs = false
         detailJobID = job.id
         isLoadingDetail = true
         let expectedID = job.id
+        let shouldFetchUnifiedLogs = (pageMode == .detail(.logs))
         detailTask = Task { @MainActor [weak self] in
             guard let self else { return }
             if !immediate {
                 try? await Task.sleep(for: .milliseconds(70))
                 guard !Task.isCancelled else { return }
             }
-            let snapshot = await self.discoveryService.inspectDetail(for: job)
-            guard !Task.isCancelled, self.detailJobID == expectedID else { return }
+            guard self.isPageVisible else { return }
+            let snapshot = await self.discoveryService.inspectDetail(
+                for: job,
+                includeUnifiedLogs: shouldFetchUnifiedLogs
+            )
+            guard !Task.isCancelled, self.isPageVisible, self.detailJobID == expectedID else { return }
             self.detailSnapshot = snapshot
             self.originalPlistXML = snapshot.plistXML
             self.editablePlistXML = snapshot.plistXML
             self.lintResult = nil
             self.isLoadingDetail = false
             self.rebuildInitialLogs(from: snapshot)
+            if shouldFetchUnifiedLogs {
+                self.unifiedLogsLoadedJobID = expectedID
+            } else if case .detail(.logs) = self.pageMode {
+                self.loadUnifiedLogsIfNeeded(for: job)
+            }
             if case .detail(.plistXML) = self.pageMode {
                 self.scheduleXMLLint(snapshot.plistXML)
             }
         }
+    }
+
+    private func loadUnifiedLogsIfNeeded(for job: LaunchdJob) {
+        guard isPageVisible, case .detail(.logs) = pageMode else { return }
+        guard unifiedLogsLoadedJobID != job.id else { return }
+        guard logEntries.isEmpty else {
+            unifiedLogsLoadedJobID = job.id
+            return
+        }
+        if hasExistingLogFiles(for: job) {
+            unifiedLogsLoadedJobID = job.id
+            return
+        }
+        unifiedLogsTask?.cancel()
+        let expectedID = job.id
+        isLoadingUnifiedLogs = true
+        unifiedLogsTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.detailJobID == expectedID {
+                    self.isLoadingUnifiedLogs = false
+                }
+            }
+            let lines = await self.discoveryService.fetchUnifiedLogs(for: job)
+            guard !Task.isCancelled,
+                  self.isPageVisible,
+                  self.detailJobID == expectedID,
+                  case .detail(.logs) = self.pageMode
+            else {
+                return
+            }
+            self.unifiedLogsLoadedJobID = expectedID
+            guard !lines.isEmpty else { return }
+            if let current = self.detailSnapshot, current.label == job.label {
+                let updated = LaunchdJobDetailSnapshot(
+                    label: current.label,
+                    plistXML: current.plistXML,
+                    runtimeState: current.runtimeState,
+                    blameReason: current.blameReason,
+                    spawnCount: current.spawnCount,
+                    runtimeEnvironment: current.runtimeEnvironment,
+                    rawPrintOutput: current.rawPrintOutput,
+                    stdoutLines: lines,
+                    stderrLines: current.stderrLines
+                )
+                self.detailSnapshot = updated
+                self.rebuildInitialLogs(from: updated)
+            }
+        }
+    }
+
+    private func hasExistingLogFiles(for job: LaunchdJob) -> Bool {
+        let fm = FileManager.default
+        if let outPath = job.stdoutPath {
+            let expanded = NSString(string: outPath).expandingTildeInPath
+            if fm.fileExists(atPath: expanded) {
+                return true
+            }
+        }
+        if let errPath = job.stderrPath {
+            let expanded = NSString(string: errPath).expandingTildeInPath
+            if fm.fileExists(atPath: expanded) {
+                return true
+            }
+        }
+        return false
     }
 
     private func rebuildInitialLogs(from snapshot: LaunchdJobDetailSnapshot) {
@@ -1454,7 +1746,7 @@ final class LaunchdStore {
     }
 
     private func findJob(matchingRouteTarget target: String) -> LaunchdJob? {
-        if let byID = jobs.first(where: { $0.id == target }) {
+        if let byID = jobByID(target) {
             return byID
         }
         if let byLabel = jobs.first(where: { $0.label == target }) {
@@ -1463,11 +1755,41 @@ final class LaunchdStore {
         return jobs.first(where: { $0.label.caseInsensitiveCompare(target) == .orderedSame })
     }
 
-    private func sectionForJob(_ job: LaunchdJob) -> BrowseSection {
+    private func computeFilteredJobs(
+        jobs: [LaunchdJob],
+        searchQuery: String,
+        activeChip: FilterChip,
+        pinnedSet: Set<String>
+    ) -> [LaunchdJob] {
+        let parsed = parseSearchQuery(searchQuery)
+        let hasTokens = !parsed.tokens.isEmpty
+        let hasWords = !parsed.words.isEmpty
+        if activeChip == .all && !hasTokens && !hasWords {
+            return jobs
+        }
+        return jobs.filter { job in
+            if !matchesChip(job, chip: activeChip) {
+                return false
+            }
+            if hasTokens {
+                for token in parsed.tokens {
+                    if !matchesPrefixToken(job, token: token, pinnedSet: pinnedSet) {
+                        return false
+                    }
+                }
+            }
+            if hasWords {
+                return matchesText(job, words: parsed.words)
+            }
+            return true
+        }
+    }
+
+    private func sectionForJob(_ job: LaunchdJob, pinnedSet: Set<String>) -> BrowseSection {
         if !job.domain.isReadOnly && (job.status == .error || !job.diagnostics.isEmpty) {
             return .needsAttention
         }
-        if pinStore.isPinned(job.label) {
+        if pinnedSet.contains(job.label) {
             return .pinned
         }
         if job.domain.isReadOnly {
@@ -1492,22 +1814,23 @@ final class LaunchdStore {
         }
     }
 
-    private func parseSearchQuery(_ query: String) -> (tokens: [String], text: String) {
-        let parts = query.split(whereSeparator: \.isWhitespace).map(String.init)
+    private func parseSearchQuery(_ query: String) -> (tokens: [String], words: [String]) {
+        guard !query.isEmpty else { return ([], []) }
+        let parts = query.split(whereSeparator: \.isWhitespace)
         var tokens: [String] = []
-        var terms: [String] = []
+        var words: [String] = []
         for part in parts {
             let lower = part.lowercased()
             if lower.hasPrefix("@") {
                 tokens.append(lower)
             } else {
-                terms.append(lower)
+                words.append(lower)
             }
         }
-        return (tokens, terms.joined(separator: " "))
+        return (tokens, words)
     }
 
-    private func matchesPrefixToken(_ job: LaunchdJob, token: String) -> Bool {
+    private func matchesPrefixToken(_ job: LaunchdJob, token: String, pinnedSet: Set<String>) -> Bool {
         switch token {
         case "@error", "@broken":
             return !job.domain.isReadOnly && (job.status == .error || !job.diagnostics.isEmpty)
@@ -1520,13 +1843,13 @@ final class LaunchdStore {
         case "@apple", "@sip":
             return job.domain == .appleSystem
         case "@pinned", "@pin":
-            return pinStore.isPinned(job.label)
+            return pinnedSet.contains(job.label)
         default:
             return true
         }
     }
 
-    private func matchesText(_ job: LaunchdJob, query: String) -> Bool {
+    private func matchesText(_ job: LaunchdJob, words: [String]) -> Bool {
         let fields = [
             job.displayName.lowercased(),
             job.label.lowercased(),
@@ -1535,7 +1858,6 @@ final class LaunchdStore {
             job.domainTarget.lowercased(),
             job.programArguments.joined(separator: " ").lowercased()
         ]
-        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         for word in words {
             let matched = fields.contains { field in
                 field.contains(word) || fuzzySubsequenceMatch(query: word, in: field)

@@ -148,53 +148,42 @@ public enum LaunchdPlistCodec {
         _ xml: String,
         runner: any LaunchdSubprocessRunning = LaunchdProcessRunner()
     ) async -> LaunchdLintResult {
+        _ = runner
+        return validateXMLSync(xml)
+    }
+
+    public static func validateXMLSync(_ xml: String) -> LaunchdLintResult {
         let trimmed = xml.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return LaunchdLintResult(isValid: false, errors: ["Plist XML is empty."])
         }
 
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("anydoor-lint-\(UUID().uuidString).plist")
-        defer {
-            try? FileManager.default.removeItem(at: tempURL)
-        }
-
         do {
-            try Data(xml.utf8).write(to: tempURL, options: .atomic)
-        } catch {
-            return validateWithPropertyListSerializationOnly(xml)
-        }
-
-        do {
-            let result = try await runner.run(
-                URL(fileURLWithPath: "/usr/bin/plutil"),
-                arguments: ["-lint", tempURL.path],
-                timeout: .seconds(5)
+            var format = PropertyListSerialization.PropertyListFormat.xml
+            let object = try PropertyListSerialization.propertyList(
+                from: Data(xml.utf8),
+                options: [],
+                format: &format
             )
-            if result.exitCode != 0 {
-                let combined = [result.stdout, result.stderr]
-                    .joined(separator: "\n")
-                    .components(separatedBy: .newlines)
-                    .map { line -> String in
-                        var cleaned = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let prefix = "\(tempURL.path): "
-                        if cleaned.hasPrefix(prefix) {
-                            cleaned = String(cleaned.dropFirst(prefix.count))
-                        }
-                        return cleaned
-                    }
-                    .filter { !$0.isEmpty }
-                let errors = combined.isEmpty ? ["plutil -lint failed with exit code \(result.exitCode)."] : combined
-                return LaunchdLintResult(isValid: false, errors: errors)
+            guard format == .xml else {
+                return LaunchdLintResult(
+                    isValid: false,
+                    errors: ["Property list must be in XML format."]
+                )
             }
+            guard let dict = object as? [String: Any] else {
+                return LaunchdLintResult(
+                    isValid: false,
+                    errors: ["Root plist element must be a dictionary."]
+                )
+            }
+            return validateDictionary(dict)
         } catch {
-            let fallback = validateWithPropertyListSerializationOnly(xml)
-            if !fallback.isValid {
-                return fallback
-            }
+            return LaunchdLintResult(
+                isValid: false,
+                errors: [formatPropertyListError(error)]
+            )
         }
-
-        return validateStructure(xml)
     }
 
     public static func generatePlistXML(for draft: LaunchdCreateDraft) -> String {
@@ -369,36 +358,16 @@ public enum LaunchdPlistCodec {
         }
     }
 
-    private static func validateWithPropertyListSerializationOnly(_ xml: String) -> LaunchdLintResult {
-        do {
-            let object = try PropertyListSerialization.propertyList(
-                from: Data(xml.utf8),
-                options: [],
-                format: nil
-            )
-            guard let dict = object as? [String: Any] else {
-                return LaunchdLintResult(isValid: false, errors: ["Root plist element must be a dictionary."])
+    private static func formatPropertyListError(_ error: Error) -> String {
+        let nsError = error as NSError
+        if let debug = nsError.userInfo[NSDebugDescriptionErrorKey] as? String {
+            let trimmed = debug.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
             }
-            return validateDictionary(dict)
-        } catch {
-            return LaunchdLintResult(isValid: false, errors: [error.localizedDescription])
         }
-    }
-
-    private static func validateStructure(_ xml: String) -> LaunchdLintResult {
-        do {
-            let object = try PropertyListSerialization.propertyList(
-                from: Data(xml.utf8),
-                options: [],
-                format: nil
-            )
-            guard let dict = object as? [String: Any] else {
-                return LaunchdLintResult(isValid: false, errors: ["Root plist element must be a dictionary."])
-            }
-            return validateDictionary(dict)
-        } catch {
-            return LaunchdLintResult(isValid: false, errors: [error.localizedDescription])
-        }
+        let localized = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return localized.isEmpty ? "Invalid property list XML." : localized
     }
 
     private static func validateDictionary(_ dict: [String: Any]) -> LaunchdLintResult {

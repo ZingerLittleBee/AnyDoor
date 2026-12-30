@@ -14,9 +14,13 @@ public final class LaunchdNativePlugin: NativePlugin {
     private let jobRowSource: LaunchdJobRowSource
     private var activePageContext: PluginPalettePageContext?
 
-    public init(host: any PluginHostServices) {
+    public convenience init(host: any PluginHostServices) {
         let hostContext = PluginHostContext(services: host)
         let store = LaunchdStore(hostContext: hostContext)
+        self.init(hostContext: hostContext, store: store)
+    }
+
+    init(hostContext: PluginHostContext, store: LaunchdStore) {
         self.hostContext = hostContext
         self.store = store
         self.jobRowSource = LaunchdJobRowSource(host: hostContext, store: store)
@@ -60,7 +64,7 @@ public final class LaunchdNativePlugin: NativePlugin {
                 )
             },
             onAppear: {
-                store.applyRoute(route)
+                store.handlePageAppear(route: route)
                 await store.refresh(force: true)
             },
             onDisappear: { [weak self] in
@@ -89,6 +93,7 @@ public final class LaunchdNativePlugin: NativePlugin {
 
     public func panelRowBadge(for command: BuiltinItem) -> PluginPanelBadge? {
         guard command == .launchdManager else { return nil }
+        store.refreshIfStale()
         let broken = store.brokenCount
         guard broken > 0 else { return nil }
         return PluginPanelBadge(text: "\(broken)", tone: .critical)

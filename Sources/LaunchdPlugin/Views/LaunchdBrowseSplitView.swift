@@ -173,7 +173,8 @@ struct LaunchdBrowseSplitView: View {
     }
 
     private var listPane: some View {
-        Group {
+        let items = store.browseListItems
+        return Group {
             if !store.hasLoadedOnce && store.isLoading {
                 VStack(spacing: 10) {
                     Spacer()
@@ -184,7 +185,7 @@ struct LaunchdBrowseSplitView: View {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if store.browseListItems.isEmpty {
+            } else if items.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
                     Image(systemName: "magnifyingglass")
@@ -213,8 +214,8 @@ struct LaunchdBrowseSplitView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
-                    let items = store.browseListItems
                     let selectedID = store.selectedJob?.id
+                    let pinnedSet = Set(store.pinStore.pinnedLabels)
                     ScrollView {
                         LazyVStack(spacing: 1) {
                             Color.clear
@@ -245,7 +246,7 @@ struct LaunchdBrowseSplitView: View {
                                         job: job,
                                         store: store,
                                         isSelected: job.id == selectedID,
-                                        isPinned: store.pinStore.isPinned(job.label),
+                                        isPinned: pinnedSet.contains(job.label),
                                         isInFlight: store.inFlightJobIDs.contains(job.id),
                                         onSelect: { store.selectJob(job, immediate: false) },
                                         onInspect: {
