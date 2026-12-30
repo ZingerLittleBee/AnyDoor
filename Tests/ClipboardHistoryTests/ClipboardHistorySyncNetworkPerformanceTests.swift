@@ -33,7 +33,8 @@ final class ClipboardHistorySyncNetworkPerformanceTests: XCTestCase {
         )
         serialStore.seed(records: records, extraPreservedIDs: [tombstoneID])
         let serialCloud = ClipboardSyncCloudKit(nativeOperations: serialStore.operations)
-        var serialControl = try XCTUnwrap(await serialCloud.control(for: account))
+        let observedSerialControl = try await serialCloud.control(for: account)
+        var serialControl = try XCTUnwrap(observedSerialControl)
         serialStore.resetCounters()
 
         let serialStart = ContinuousClock.now
@@ -57,7 +58,8 @@ final class ClipboardHistorySyncNetworkPerformanceTests: XCTestCase {
         )
         batchedStore.seed(records: records, extraPreservedIDs: [tombstoneID])
         let batchedCloud = ClipboardSyncCloudKit(nativeOperations: batchedStore.operations)
-        var batchedControl = try XCTUnwrap(await batchedCloud.control(for: account))
+        let observedBatchedControl = try await batchedCloud.control(for: account)
+        var batchedControl = try XCTUnwrap(observedBatchedControl)
         batchedStore.resetCounters()
 
         let batchedStart = ContinuousClock.now
@@ -400,7 +402,8 @@ final class ClipboardHistorySyncNetworkPerformanceTests: XCTestCase {
             store.seed(records: records)
             let initialMarker = store.controlCommitMarker()
             let cloud = ClipboardSyncCloudKit(nativeOperations: store.operations)
-            let control = try XCTUnwrap(await cloud.control(for: account))
+            let observedControl = try await cloud.control(for: account)
+            let control = try XCTUnwrap(observedControl)
             let cleaned = try await cloud.purgeMany(records, for: account, control: control)
             XCTAssertEqual(cleaned.epoch, control.epoch)
             XCTAssertEqual(cleaned.keyID, control.keyID)
@@ -426,7 +429,8 @@ final class ClipboardHistorySyncNetworkPerformanceTests: XCTestCase {
                 store.removeManifest(for: records[index])
             }
             let cloud = ClipboardSyncCloudKit(nativeOperations: store.operations)
-            let control = try XCTUnwrap(await cloud.control(for: account))
+            let observedControl = try await cloud.control(for: account)
+            let control = try XCTUnwrap(observedControl)
             _ = try await cloud.purgeMany(records, for: account, control: control)
             let metrics = store.snapshot()
             XCTAssertEqual(metrics.chunksBeforeManifestViolations, 0)
@@ -442,7 +446,8 @@ final class ClipboardHistorySyncNetworkPerformanceTests: XCTestCase {
             store.seed(records: records)
             store.injectNextModifyError(.missingDeleteTarget)
             let cloud = ClipboardSyncCloudKit(nativeOperations: store.operations)
-            let control = try XCTUnwrap(await cloud.control(for: account))
+            let observedControl = try await cloud.control(for: account)
+            let control = try XCTUnwrap(observedControl)
             do {
                 _ = try await cloud.purgeMany(records, for: account, control: control)
                 XCTFail("Missing deletion target during atomic CAS must report .conflict")
@@ -467,7 +472,8 @@ final class ClipboardHistorySyncNetworkPerformanceTests: XCTestCase {
             store.seed(records: records)
             store.injectModifyError(onModifyCall: 2, fault: .controlCASConflict)
             let cloud = ClipboardSyncCloudKit(nativeOperations: store.operations)
-            let control = try XCTUnwrap(await cloud.control(for: account))
+            let observedControl = try await cloud.control(for: account)
+            let control = try XCTUnwrap(observedControl)
             do {
                 _ = try await cloud.purgeMany(records, for: account, control: control)
                 XCTFail("Phase 2 control CAS conflict must surface .conflict")
@@ -477,7 +483,8 @@ final class ClipboardHistorySyncNetworkPerformanceTests: XCTestCase {
             // All 10 chunks were already deleted in Phase 1; 10 manifests remain.
             XCTAssertEqual(store.snapshot().remainingContentRecords, 10)
 
-            let refreshed = try XCTUnwrap(await cloud.control(for: account))
+            let observedRefreshed = try await cloud.control(for: account)
+            let refreshed = try XCTUnwrap(observedRefreshed)
             let markerBeforeRetry = store.controlCommitMarker()
             store.resetCounters()
             let finished = try await cloud.purgeMany(records, for: account, control: refreshed)
