@@ -152,7 +152,7 @@ private final class ThrottleCallRecorder: Sendable {
 
 @MainActor
 final class CPUGuardianAndWatchdogPerformanceTests: XCTestCase {
-    private static let testUID: uid_t = 501
+    private nonisolated static let testUID: uid_t = 501
 
     private func seedDefaults(
         rules: [CPURule],
@@ -379,18 +379,18 @@ final class CPUGuardianAndWatchdogPerformanceTests: XCTestCase {
         let ticks = 60
         let measureClock = ContinuousClock()
 
-        let fullDuration = await measureClock.measure {
-            for _ in 0..<ticks {
-                await fullStore.runFullBackgroundGuardianTickForTesting()
-            }
+        let fullStart = measureClock.now
+        for _ in 0..<ticks {
+            await fullStore.runFullBackgroundGuardianTickForTesting()
         }
+        let fullDuration = measureClock.now - fullStart
         let fullCounters = fullInspector.counters()
 
-        let deltaDuration = await measureClock.measure {
-            for _ in 0..<ticks {
-                await deltaStore.runBackgroundGuardianTickForTesting()
-            }
+        let deltaStart = measureClock.now
+        for _ in 0..<ticks {
+            await deltaStore.runBackgroundGuardianTickForTesting()
         }
+        let deltaDuration = measureClock.now - deltaStart
         let deltaCounters = deltaInspector.counters()
 
         let fullMs = Double(fullDuration.components.seconds) * 1_000.0

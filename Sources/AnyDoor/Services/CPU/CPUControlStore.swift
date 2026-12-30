@@ -38,7 +38,8 @@ final class CPUControlStore {
     }
 
     var activeThrottledGroupCount: Int {
-        trackedIdentitiesByGroupID.count
+        _ = trackedThrottles.count
+        return trackedIdentitiesByGroupID.count
     }
 
     var autoYieldThrottledGroupCount: Int {
