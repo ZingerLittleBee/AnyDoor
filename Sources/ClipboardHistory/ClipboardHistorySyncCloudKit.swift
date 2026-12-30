@@ -82,6 +82,7 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
     private static let accountCacheTTL: Duration = .seconds(15)
 
     nonisolated var supportsBatchedCommits: Bool { true }
+    nonisolated var supportsBatchedPurges: Bool { true }
 
     private var container: CKContainer?
     private var cancellationGeneration = 0
@@ -798,20 +799,59 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
 
     func purge(_ record: ClipboardSyncRemoteRecord, for account: ClipboardSyncAccount,
                control: ClipboardSyncControl) async throws -> ClipboardSyncControl {
+        try await purgeMany([record], for: account, control: control)
+    }
+
+    func purgeMany(
+        _ records: [ClipboardSyncRemoteRecord],
+        for account: ClipboardSyncAccount,
+        control: ClipboardSyncControl
+    ) async throws -> ClipboardSyncControl {
         let generation = cancellationGeneration
         let database = try await checkedDatabase(for: account)
         try checkCancellation(generation)
         try validateControl(control, account: account)
-        try validateMetadata(record)
-        guard record.epoch == control.epoch, record.keyID == control.keyID else {
-            throw ClipboardSyncServiceError.corruptData
+        guard !records.isEmpty else { return control }
+
+        var seenRecordIDs: Set<String> = []
+        var seenOperationIDs: Set<UUID> = []
+        var totalChunks = 0
+        for record in records {
+            try validateMetadata(record)
+            guard record.epoch == control.epoch, record.keyID == control.keyID,
+                  seenRecordIDs.insert(record.recordID).inserted,
+                  seenOperationIDs.insert(record.operationID).inserted else {
+                throw ClipboardSyncServiceError.corruptData
+            }
+            let (nextTotal, overflow) = totalChunks.addingReportingOverflow(record.chunkCount)
+            guard !overflow else { throw ClipboardSyncServiceError.corruptData }
+            totalChunks = nextTotal
         }
+
+        let zone = zoneID(account)
+        var chunkTargets: [(record: ClipboardSyncRemoteRecord, index: Int, id: CKRecord.ID)] = []
+        chunkTargets.reserveCapacity(totalChunks)
+        for record in records {
+            for index in 0..<record.chunkCount {
+                chunkTargets.append((
+                    record: record,
+                    index: index,
+                    id: chunkID(record, index: index, account: account)
+                ))
+            }
+        }
+
         var current = control
         do {
-            for start in stride(from: 0, to: record.chunkCount, by: Self.maxContentBatchRecords) {
+            // Phase 1: fetch and delete every present chunk across the wave
+            // before touching any manifest record.
+            var pendingChunkDeletions: [CKRecord.ID] = []
+            pendingChunkDeletions.reserveCapacity(min(totalChunks, Self.maxContentBatchRecords))
+            for start in stride(from: 0, to: chunkTargets.count, by: Self.maxContentBatchRecords) {
                 try checkCancellation(generation)
-                let end = start + min(Self.maxContentBatchRecords, record.chunkCount - start)
-                let ids = (start..<end).map { chunkID(record, index: $0, account: account) }
+                let end = min(start + Self.maxContentBatchRecords, chunkTargets.count)
+                let slice = chunkTargets[start..<end]
+                let ids = slice.map { $0.id }
                 let fetched = try await fetchRecordsAdaptive(
                     ids,
                     desiredKeys: Self.chunkMetadataKeys,
@@ -819,20 +859,22 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
                     generation: generation
                 )
                 try checkCancellation(generation)
-                var present: [CKRecord.ID] = []
-                for (offset, id) in ids.enumerated() {
-                    guard let result = fetched[id] else { throw ClipboardSyncServiceError.corruptData }
+                var slicePresent: [CKRecord.ID] = []
+                slicePresent.reserveCapacity(ids.count)
+                for target in slice {
+                    guard let result = fetched[target.id] else { throw ClipboardSyncServiceError.corruptData }
                     switch result {
                     case .success(let chunk):
-                        try Self.validateChunk(chunk, remote: record, index: start + offset)
-                        present.append(id)
+                        try Self.validateChunk(chunk, remote: target.record, index: target.index)
+                        slicePresent.append(target.id)
                     case .failure(let error):
                         guard Self.hasCode(error, .unknownItem) else { throw error }
                     }
                 }
-                if !present.isEmpty {
+                if !pendingChunkDeletions.isEmpty &&
+                    pendingChunkDeletions.count + slicePresent.count > Self.maxContentBatchRecords {
                     current = try await deleteBatchAdaptive(
-                        present,
+                        pendingChunkDeletions,
                         control: current,
                         account: account,
                         database: database,
@@ -840,18 +882,80 @@ actor ClipboardSyncCloudKit: ClipboardSyncTransport {
                         requireActivePhase: true
                     )
                     try checkCancellation(generation)
+                    pendingChunkDeletions.removeAll(keepingCapacity: true)
                 }
+                pendingChunkDeletions.append(contentsOf: slicePresent)
             }
-            let id = CKRecord.ID(recordName: record.recordID, zoneID: zoneID(account))
-            let manifest = try await fetchOptionalRecord(id, desiredKeys: ["metadata"], database: database)
-            try checkCancellation(generation)
-            if let manifest {
-                guard try decodeMetadata(manifest) == record else { throw ClipboardSyncServiceError.corruptData }
-                let fence = try controlRecord(current, account: account)
-                let saved = try await saveAtomically([fence], deleting: [id], database: database)
+            if !pendingChunkDeletions.isEmpty {
+                current = try await deleteBatchAdaptive(
+                    pendingChunkDeletions,
+                    control: current,
+                    account: account,
+                    database: database,
+                    generation: generation,
+                    requireActivePhase: true
+                )
                 try checkCancellation(generation)
-                guard let authoritative = saved[fence.recordID] else { throw ClipboardSyncServiceError.corruptData }
-                current = try decodeControl(authoritative, account: account)
+            }
+
+            // Phase 2: only after all chunks in the wave are gone, fetch and
+            // delete present manifest records with active control CAS.
+            let manifestTargets: [(record: ClipboardSyncRemoteRecord, id: CKRecord.ID)] = records.map { record in
+                (record: record, id: CKRecord.ID(recordName: record.recordID, zoneID: zone))
+            }
+            var pendingManifestDeletions: [CKRecord.ID] = []
+            pendingManifestDeletions.reserveCapacity(min(manifestTargets.count, Self.maxContentBatchRecords))
+            for start in stride(from: 0, to: manifestTargets.count, by: Self.maxContentBatchRecords) {
+                try checkCancellation(generation)
+                let end = min(start + Self.maxContentBatchRecords, manifestTargets.count)
+                let slice = manifestTargets[start..<end]
+                let ids = slice.map { $0.id }
+                let fetched = try await fetchRecordsAdaptive(
+                    ids,
+                    desiredKeys: ["metadata"],
+                    database: database,
+                    generation: generation
+                )
+                try checkCancellation(generation)
+                var slicePresent: [CKRecord.ID] = []
+                slicePresent.reserveCapacity(ids.count)
+                for target in slice {
+                    guard let result = fetched[target.id] else { throw ClipboardSyncServiceError.corruptData }
+                    switch result {
+                    case .success(let manifest):
+                        guard try decodeMetadata(manifest) == target.record else {
+                            throw ClipboardSyncServiceError.corruptData
+                        }
+                        slicePresent.append(target.id)
+                    case .failure(let error):
+                        guard Self.hasCode(error, .unknownItem) else { throw error }
+                    }
+                }
+                if !pendingManifestDeletions.isEmpty &&
+                    pendingManifestDeletions.count + slicePresent.count > Self.maxContentBatchRecords {
+                    current = try await deleteBatchAdaptive(
+                        pendingManifestDeletions,
+                        control: current,
+                        account: account,
+                        database: database,
+                        generation: generation,
+                        requireActivePhase: true
+                    )
+                    try checkCancellation(generation)
+                    pendingManifestDeletions.removeAll(keepingCapacity: true)
+                }
+                pendingManifestDeletions.append(contentsOf: slicePresent)
+            }
+            if !pendingManifestDeletions.isEmpty {
+                current = try await deleteBatchAdaptive(
+                    pendingManifestDeletions,
+                    control: current,
+                    account: account,
+                    database: database,
+                    generation: generation,
+                    requireActivePhase: true
+                )
+                try checkCancellation(generation)
             }
             return current
         } catch {

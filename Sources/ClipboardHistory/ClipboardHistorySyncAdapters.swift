@@ -97,6 +97,7 @@ enum ClipboardSyncServiceError: Error, Equatable, Sendable {
 
 protocol ClipboardSyncTransport: Sendable {
     var supportsBatchedCommits: Bool { get }
+    var supportsBatchedPurges: Bool { get }
     func account() async throws -> ClipboardSyncAccount
     func cachedAccount() async throws -> ClipboardSyncAccount
     func control(for account: ClipboardSyncAccount) async throws -> ClipboardSyncControl?
@@ -143,6 +144,13 @@ protocol ClipboardSyncTransport: Sendable {
     /// CAS on every bounded batch. Only authenticated domain receipts qualify.
     func purge(_ record: ClipboardSyncRemoteRecord, for account: ClipboardSyncAccount,
                control: ClipboardSyncControl) async throws -> ClipboardSyncControl
+    /// Removes a bounded wave of retired content operations in two phases
+    /// (all chunks before any manifest), with active control CAS on every batch.
+    func purgeMany(
+        _ records: [ClipboardSyncRemoteRecord],
+        for account: ClipboardSyncAccount,
+        control: ClipboardSyncControl
+    ) async throws -> ClipboardSyncControl
     func cancel() async
     /// Conditional phase transition on the permanent authority record.
     func transition(_ control: ClipboardSyncControl, to phase: String, epoch: UUID,
@@ -155,6 +163,7 @@ protocol ClipboardSyncTransport: Sendable {
 
 extension ClipboardSyncTransport {
     var supportsBatchedCommits: Bool { false }
+    var supportsBatchedPurges: Bool { false }
 
     func cachedAccount() async throws -> ClipboardSyncAccount {
         try await account()
@@ -203,6 +212,18 @@ extension ClipboardSyncTransport {
     func purge(_ record: ClipboardSyncRemoteRecord, for account: ClipboardSyncAccount,
                control: ClipboardSyncControl) async throws -> ClipboardSyncControl {
         throw ClipboardSyncServiceError.capabilityUnavailable
+    }
+
+    func purgeMany(
+        _ records: [ClipboardSyncRemoteRecord],
+        for account: ClipboardSyncAccount,
+        control: ClipboardSyncControl
+    ) async throws -> ClipboardSyncControl {
+        var current = control
+        for record in records {
+            current = try await purge(record, for: account, control: current)
+        }
+        return current
     }
 
     func transition(_ control: ClipboardSyncControl, to phase: String, epoch: UUID,

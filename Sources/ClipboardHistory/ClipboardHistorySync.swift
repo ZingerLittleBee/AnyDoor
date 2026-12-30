@@ -349,6 +349,51 @@ extension ClipboardHistoryModule {
         await runSync(allowAccountBinding: false, explicitRetry: explicitRetry)
     }
 
+    static let maxReceiveWaveRecords = 25
+    static let maxReceiveWaveChunks = 100
+    static let maxReceiveWaveBytes: Int64 = 16 * 1_024 * 1_024
+
+    static func syncDownloadWaves(
+        for records: [ClipboardSyncRemoteRecord],
+        maxRecords: Int = maxReceiveWaveRecords,
+        maxChunks: Int = maxReceiveWaveChunks,
+        maxBytes: Int64 = maxReceiveWaveBytes
+    ) -> [[ClipboardSyncRemoteRecord]] {
+        guard !records.isEmpty else { return [] }
+        let recordLimit = max(1, maxRecords)
+        let chunkLimit = max(1, maxChunks)
+        let byteLimit = max(Int64(1), maxBytes)
+        var waves: [[ClipboardSyncRemoteRecord]] = []
+        var current: [ClipboardSyncRemoteRecord] = []
+        var currentChunks = 0
+        var currentBytes: Int64 = 0
+        for record in records {
+            let chunks = max(1, record.chunkCount)
+            let bytes = max(Int64(0), record.encryptedByteCount)
+            let (nextChunks, chunkOverflow) = currentChunks.addingReportingOverflow(chunks)
+            let (nextBytes, byteOverflow) = currentBytes.addingReportingOverflow(bytes)
+            if !current.isEmpty && (
+                current.count >= recordLimit ||
+                chunkOverflow || nextChunks > chunkLimit ||
+                byteOverflow || nextBytes > byteLimit
+            ) {
+                waves.append(current)
+                current = []
+                currentChunks = 0
+                currentBytes = 0
+            }
+            current.append(record)
+            let updatedChunks = currentChunks.addingReportingOverflow(chunks)
+            currentChunks = updatedChunks.overflow ? Int.max : updatedChunks.partialValue
+            let updatedBytes = currentBytes.addingReportingOverflow(bytes)
+            currentBytes = updatedBytes.overflow ? Int64.max : updatedBytes.partialValue
+        }
+        if !current.isEmpty {
+            waves.append(current)
+        }
+        return waves
+    }
+
     func receiveSyncChanges(account: ClipboardSyncAccount, control: ClipboardSyncControl, key: Data,
                                     state initial: ClipboardSyncAccountState, services: ClipboardSyncServices,
                                     generation: UInt64) async throws -> ClipboardSyncAccountState {
@@ -378,95 +423,105 @@ extension ClipboardHistoryModule {
                 toDownload.append(record)
             }
             if !toDownload.isEmpty {
-                let downloaded = try await services.transport.downloadMany(toDownload, for: account)
-                try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
-                var outcomes: [ClipboardSyncOpenedRecord] = []
-                outcomes.reserveCapacity(toDownload.count)
-                var toOpen: [(order: Int, record: ClipboardSyncRemoteRecord, chunks: [Data])] = []
-                toOpen.reserveCapacity(toDownload.count)
-                for (order, record) in toDownload.enumerated() {
-                    switch downloaded[record.recordID] {
-                    case .success(let chunks):
-                        toOpen.append((order, record, chunks))
-                    case .failure(ClipboardSyncServiceError.recordUnavailable), nil:
-                        outcomes.append(.recordUnavailable(order, record))
-                    case .failure(ClipboardSyncServiceError.corruptData):
-                        outcomes.append(.corruptData(order, record))
-                    case .failure(let error):
-                        throw error
+                // Partition downloads into bounded waves so each wave durably
+                // commits its content and clipboard_sync_inbox receipts before
+                // the next wave starts, while state.cursor waits for the full page.
+                let waves = Self.syncDownloadWaves(for: toDownload)
+                for (waveIndex, wave) in waves.enumerated() {
+                    try admitSync(generation)
+                    let downloaded = try await services.transport.downloadMany(wave, for: account)
+                    try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
+                    var outcomes: [ClipboardSyncOpenedRecord] = []
+                    outcomes.reserveCapacity(wave.count)
+                    var toOpen: [(order: Int, record: ClipboardSyncRemoteRecord, chunks: [Data])] = []
+                    toOpen.reserveCapacity(wave.count)
+                    for (order, record) in wave.enumerated() {
+                        switch downloaded[record.recordID] {
+                        case .success(let chunks):
+                            toOpen.append((order, record, chunks))
+                        case .failure(ClipboardSyncServiceError.recordUnavailable), nil:
+                            outcomes.append(.recordUnavailable(order, record))
+                        case .failure(ClipboardSyncServiceError.corruptData):
+                            outcomes.append(.corruptData(order, record))
+                        case .failure(let error):
+                            throw error
+                        }
                     }
-                }
-                if !toOpen.isEmpty {
-                    let maxConcurrency = min(6, toOpen.count)
-                    let openedRecords = try await withThrowingTaskGroup(of: ClipboardSyncOpenedRecord.self) { group in
-                        var nextIndex = 0
-                        func enqueue(
-                            _ item: (order: Int, record: ClipboardSyncRemoteRecord, chunks: [Data]),
-                            into group: inout ThrowingTaskGroup<ClipboardSyncOpenedRecord, Error>
-                        ) {
-                            group.addTask {
-                                let decryption = Task.detached(priority: .utility) {
-                                    try Task.checkCancellation()
-                                    return try ClipboardSyncCodec.open(item.record, chunks: item.chunks,
-                                        account: account, control: control, key: key)
-                                }
-                                do {
-                                    let content = try await withTaskCancellationHandler {
-                                        try await decryption.value
-                                    } onCancel: {
-                                        decryption.cancel()
+                    if !toOpen.isEmpty {
+                        let maxConcurrency = min(6, toOpen.count)
+                        let openedRecords = try await withThrowingTaskGroup(of: ClipboardSyncOpenedRecord.self) { group in
+                            var nextIndex = 0
+                            func enqueue(
+                                _ item: (order: Int, record: ClipboardSyncRemoteRecord, chunks: [Data]),
+                                into group: inout ThrowingTaskGroup<ClipboardSyncOpenedRecord, Error>
+                            ) {
+                                group.addTask {
+                                    let decryption = Task.detached(priority: .utility) {
+                                        try Task.checkCancellation()
+                                        return try ClipboardSyncCodec.open(item.record, chunks: item.chunks,
+                                            account: account, control: control, key: key)
                                     }
-                                    return .opened(item.order, item.record, content)
-                                } catch ClipboardSyncServiceError.recordUnavailable {
-                                    return .recordUnavailable(item.order, item.record)
-                                } catch ClipboardSyncServiceError.corruptData {
-                                    return .corruptData(item.order, item.record)
+                                    do {
+                                        let content = try await withTaskCancellationHandler {
+                                            try await decryption.value
+                                        } onCancel: {
+                                            decryption.cancel()
+                                        }
+                                        return .opened(item.order, item.record, content)
+                                    } catch ClipboardSyncServiceError.recordUnavailable {
+                                        return .recordUnavailable(item.order, item.record)
+                                    } catch ClipboardSyncServiceError.corruptData {
+                                        return .corruptData(item.order, item.record)
+                                    }
                                 }
                             }
-                        }
-                        while nextIndex < maxConcurrency {
-                            enqueue(toOpen[nextIndex], into: &group)
-                            nextIndex += 1
-                        }
-                        var results: [ClipboardSyncOpenedRecord] = []
-                        results.reserveCapacity(toOpen.count)
-                        for try await outcome in group {
-                            results.append(outcome)
-                            if nextIndex < toOpen.count {
+                            while nextIndex < maxConcurrency {
                                 enqueue(toOpen[nextIndex], into: &group)
                                 nextIndex += 1
                             }
+                            var results: [ClipboardSyncOpenedRecord] = []
+                            results.reserveCapacity(toOpen.count)
+                            for try await outcome in group {
+                                results.append(outcome)
+                                if nextIndex < toOpen.count {
+                                    enqueue(toOpen[nextIndex], into: &group)
+                                    nextIndex += 1
+                                }
+                            }
+                            return results
                         }
-                        return results
+                        outcomes.append(contentsOf: openedRecords)
                     }
-                    outcomes.append(contentsOf: openedRecords)
-                }
-                outcomes.sort { $0.order < $1.order }
-                for outcome in outcomes {
-                    switch outcome {
-                    case .recordUnavailable:
-                        unavailableContent = true
-                    case .corruptData(_, let record):
-                        try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
-                        try deferSyncFileWork(.content(record.operationID), error: ClipboardSyncServiceError.corruptData,
-                            account: account, control: control, generation: generation)
-                        corruptContent = true
-                    case .opened(_, let record, let content):
-                        do {
-                            try await waitForWriteTurn()
-                            try admitSync(generation)
-                            try importSyncContent(content, record: record, account: account)
-                        } catch ClipboardSyncServiceError.recordUnavailable {
+                    outcomes.sort { $0.order < $1.order }
+                    for outcome in outcomes {
+                        switch outcome {
+                        case .recordUnavailable:
                             unavailableContent = true
-                            continue
-                        } catch ClipboardSyncServiceError.corruptData {
+                        case .corruptData(_, let record):
                             try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
                             try deferSyncFileWork(.content(record.operationID), error: ClipboardSyncServiceError.corruptData,
                                 account: account, control: control, generation: generation)
                             corruptContent = true
-                            continue
+                        case .opened(_, let record, let content):
+                            do {
+                                try await waitForWriteTurn()
+                                try admitSync(generation)
+                                try importSyncContent(content, record: record, account: account)
+                            } catch ClipboardSyncServiceError.recordUnavailable {
+                                unavailableContent = true
+                                continue
+                            } catch ClipboardSyncServiceError.corruptData {
+                                try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
+                                try deferSyncFileWork(.content(record.operationID), error: ClipboardSyncServiceError.corruptData,
+                                    account: account, control: control, generation: generation)
+                                corruptContent = true
+                                continue
+                            }
+                            if case .deletion = content { try await resumeSyncFilePreservations() }
                         }
-                        if case .deletion = content { try await resumeSyncFilePreservations() }
+                    }
+                    if waveIndex + 1 < waves.count {
+                        publishSyncStatus()
                     }
                 }
             }
@@ -671,6 +726,7 @@ extension ClipboardHistoryModule {
             var hasMoreBackfill = false
             var unavailableRestorations: Set<ClipboardSyncFileRestorationIdentity> = []
             let maxUploadItems = services.transport.supportsBatchedCommits ? 40 : 1
+            let maxPurgeItems = services.transport.supportsBatchedPurges ? Self.maxPurgeBatchRecords : 1
             while true {
                 if !prioritizedSyncFileDownloads.isEmpty {
                     let requested = prioritizedSyncFileDownloads
@@ -850,10 +906,14 @@ extension ClipboardHistoryModule {
                         try recordSyncFileUploadFailure(error, record: upload.record, generation: generation)
                         throw error
                     }
-                } else if let retired = try nextDeletedSyncContent(account: account, control: control) {
+                } else if let retiredBatch = try nextDeletedSyncContentBatch(
+                    account: account,
+                    control: control,
+                    maxRecords: maxPurgeItems
+                ) {
                     do {
                         try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
-                        let cleaned = try await services.transport.purge(retired, for: account, control: control)
+                        let cleaned = try await services.transport.purgeMany(retiredBatch, for: account, control: control)
                         try await admitSync(generation, account: account, services: services, allowCachedAccount: true)
                         guard cleaned.epoch == control.epoch, cleaned.keyID == control.keyID, cleaned.phase == "active" else {
                             throw ClipboardSyncServiceError.missingRemoteState
@@ -863,8 +923,12 @@ extension ClipboardHistoryModule {
                         _ = try await writableDatabase()
                         try admitSync(generation)
                         try syncWrite { database in
-                            try database.execute(sql: "UPDATE clipboard_sync_subject_records SET purged = 1 WHERE account_id = ? AND epoch = ? AND record_id = ?",
-                                arguments: [account.identifier, control.epoch.uuidString, retired.recordID])
+                            let ids = retiredBatch.map(\.recordID)
+                            let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+                            try database.execute(
+                                sql: "UPDATE clipboard_sync_subject_records SET purged = 1 WHERE account_id = ? AND epoch = ? AND record_id IN (\(placeholders))",
+                                arguments: StatementArguments([account.identifier, control.epoch.uuidString] + ids)
+                            )
                             try saveSyncAccount(state, in: database)
                         }
                         conflicts = 0
