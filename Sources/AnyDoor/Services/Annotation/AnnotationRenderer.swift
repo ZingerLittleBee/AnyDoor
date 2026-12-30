@@ -28,6 +28,19 @@ enum AnnotationRenderer {
     /// frame while stable elements stay warm.
     private static var processCache: [ProcessKey: CGImage] = [:]
     private static var touchedProcessKeys: Set<ProcessKey> = []
+    private static var activeDragProcessEntry: (key: ProcessKey, image: CGImage)?
+
+    /// Releases all cached CoreImage blur/pixelate outputs (called when the
+    /// annotation editor closes so large processed CGImages are not retained).
+    static func clearProcessCache() {
+        processCache.removeAll(keepingCapacity: false)
+        touchedProcessKeys.removeAll(keepingCapacity: false)
+        activeDragProcessEntry = nil
+        ciContext.clearCaches()
+    }
+
+    /// Number of committed blur/pixelate entries currently cached (exposed for tests).
+    static var processCacheCount: Int { processCache.count }
 
     /// Renders the document to a `CGImage`. When `applyCrop` is true (the default,
     /// used for export) the crop is applied; the canvas passes false so it can show
@@ -61,7 +74,7 @@ enum AnnotationRenderer {
 
         touchedProcessKeys.removeAll(keepingCapacity: true)
         for element in doc.elements {
-            draw(element, baseImage: doc.baseImage, imageHeight: h)
+            draw(element, baseImage: doc.baseImage, imageHeight: h, cacheInProcessCache: true)
         }
         // Drop cache entries not used this render so the cache can't grow without
         // bound across drag frames (each frame's transient blur region is a new key).
@@ -74,6 +87,78 @@ enum AnnotationRenderer {
         return full
     }
 
+    /// Renders `baseImage` plus all committed elements (excluding an optionally
+    /// dragged element) into a viewport-sized backing `CGImage` for `shownRect`.
+    /// Cached by `CanvasNSView` across crop-handle and active-element drags so
+    /// interactive frames never reallocate a full-resolution bitmap context.
+    static func renderViewportBacking(
+        baseImage: CGImage,
+        elements: [AnnotationElement],
+        excludingElementID: UUID? = nil,
+        shownRect: CGRect,
+        outputPixelSize: CGSize
+    ) -> CGImage? {
+        let srcW = baseImage.width
+        let srcH = baseImage.height
+        let dstW = Int(outputPixelSize.width.rounded())
+        let dstH = Int(outputPixelSize.height.rounded())
+        guard srcW > 0, srcH > 0, dstW > 0, dstH > 0,
+              shownRect.width > 0, shownRect.height > 0,
+              let ctx = CGContext(
+                data: nil, width: dstW, height: dstH, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else { return nil }
+
+        ctx.translateBy(x: 0, y: CGFloat(dstH))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.scaleBy(x: CGFloat(dstW) / shownRect.width, y: CGFloat(dstH) / shownRect.height)
+        ctx.translateBy(x: -shownRect.minX, y: -shownRect.minY)
+
+        let ns = NSGraphicsContext(cgContext: ctx, flipped: true)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ns
+        defer { NSGraphicsContext.restoreGraphicsState() }
+
+        let imageRect = CGRect(x: 0, y: 0, width: srcW, height: srcH)
+        NSImage(cgImage: baseImage, size: imageRect.size).draw(in: imageRect)
+
+        touchedProcessKeys.removeAll(keepingCapacity: true)
+        for element in elements where element.id != excludingElementID {
+            draw(element, baseImage: baseImage, imageHeight: srcH, cacheInProcessCache: true)
+        }
+        processCache = processCache.filter { touchedProcessKeys.contains($0.key) }
+
+        return ctx.makeImage()
+    }
+
+    /// Draws a single active element directly into a flipped AppKit view graphics
+    /// context, mapping full-image pixel space onto `fitted` for `shownRect`.
+    static func drawElement(
+        _ element: AnnotationElement,
+        baseImage: CGImage,
+        in ctx: CGContext,
+        fitted: CGRect,
+        shownRect: CGRect
+    ) {
+        guard fitted.width > 0, fitted.height > 0,
+              shownRect.width > 0, shownRect.height > 0
+        else { return }
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+
+        ctx.clip(to: fitted)
+        ctx.translateBy(x: fitted.minX, y: fitted.minY)
+        ctx.scaleBy(x: fitted.width / shownRect.width, y: fitted.height / shownRect.height)
+        ctx.translateBy(x: -shownRect.minX, y: -shownRect.minY)
+
+        draw(element, baseImage: baseImage, imageHeight: baseImage.height, cacheInProcessCache: false)
+    }
+
     /// Convenience: the rendered document as an `NSImage` sized to its pixels.
     static func renderImage(_ doc: AnnotationDocument) -> NSImage? {
         guard let cg = render(doc) else { return nil }
@@ -82,7 +167,12 @@ enum AnnotationRenderer {
 
     // MARK: - Element drawing (flipped, top-left coordinates)
 
-    private static func draw(_ element: AnnotationElement, baseImage: CGImage, imageHeight h: Int) {
+    private static func draw(
+        _ element: AnnotationElement,
+        baseImage: CGImage,
+        imageHeight h: Int,
+        cacheInProcessCache: Bool
+    ) {
         let style = element.style
         let stroke = style.strokeColor.nsColor
 
@@ -142,10 +232,10 @@ enum AnnotationRenderer {
             NSBezierPath(rect: rect).fill()
 
         case let .blur(rect):
-            drawProcessed(.blur, base: baseImage, region: rect, imageHeight: h)
+            drawProcessed(.blur, base: baseImage, region: rect, imageHeight: h, cacheInProcessCache: cacheInProcessCache)
 
         case let .pixelate(rect):
-            drawProcessed(.pixelate, base: baseImage, region: rect, imageHeight: h)
+            drawProcessed(.pixelate, base: baseImage, region: rect, imageHeight: h, cacheInProcessCache: cacheInProcessCache)
 
         case let .counter(number, center):
             drawCounter(number, center: center, style: style)
@@ -190,7 +280,13 @@ enum AnnotationRenderer {
         let x: Int, y: Int, w: Int, h: Int
     }
 
-    private static func drawProcessed(_ kind: ProcessKind, base: CGImage, region: CGRect, imageHeight h: Int) {
+    private static func drawProcessed(
+        _ kind: ProcessKind,
+        base: CGImage,
+        region: CGRect,
+        imageHeight h: Int,
+        cacheInProcessCache: Bool
+    ) {
         guard region.width >= 1, region.height >= 1 else { return }
         let key = ProcessKey(
             kind: kind,
@@ -199,16 +295,32 @@ enum AnnotationRenderer {
             x: Int(region.minX.rounded()), y: Int(region.minY.rounded()),
             w: Int(region.width.rounded()), h: Int(region.height.rounded())
         )
-        touchedProcessKeys.insert(key)
 
         let processed: CGImage
-        if let cached = processCache[key] {
-            processed = cached
-        } else if let made = makeProcessed(kind, base: base, region: region, imageHeight: h) {
-            processCache[key] = made
-            processed = made
+        if cacheInProcessCache {
+            touchedProcessKeys.insert(key)
+            if let cached = processCache[key] {
+                processed = cached
+            } else if let active = activeDragProcessEntry, active.key == key {
+                processCache[key] = active.image
+                processed = active.image
+            } else if let made = makeProcessed(kind, base: base, region: region, imageHeight: h) {
+                processCache[key] = made
+                processed = made
+            } else {
+                return
+            }
         } else {
-            return
+            if let cached = processCache[key] {
+                processed = cached
+            } else if let active = activeDragProcessEntry, active.key == key {
+                processed = active.image
+            } else if let made = makeProcessed(kind, base: base, region: region, imageHeight: h) {
+                activeDragProcessEntry = (key, made)
+                processed = made
+            } else {
+                return
+            }
         }
         NSImage(cgImage: processed, size: region.size).draw(in: region)
     }

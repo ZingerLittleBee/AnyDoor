@@ -8,28 +8,48 @@ import CoreGraphics
 /// Pixel space (top-left rows), display scale agnostic.
 @MainActor
 final class ScrollStitchAccumulator {
+    enum IngestPlacement: Equatable, Sendable {
+        case seed
+        case appendBottom
+        case prependTop
+    }
+
+    struct AcceptedSlice {
+        let image: CGImage
+        let height: Int
+        let placement: IngestPlacement
+    }
+
     private let policy: ScrollCapturePolicy
     private var slices: [(image: CGImage, height: Int)] = []
     private var prevSig: [ScrollStitch.RowSig] = []
     private var viewportPx = 0
     private var minOverlap = 0
     private var lastDelta: Int?
+    private(set) var totalHeight: Int = 0
 
     init(policy: ScrollCapturePolicy = ScrollCapturePolicy()) { self.policy = policy }
 
     var sliceCount: Int { slices.count }
-    var totalHeight: Int { slices.reduce(0) { $0 + $1.height } }
 
     /// Ingest a freshly grabbed viewport frame. Returns true when rows were appended.
     @discardableResult
     func ingest(_ frame: CGImage) -> Bool {
-        guard let sig = ScrollCaptureEngine.rowSignatures(of: frame) else { return false }
+        ingestReturningSlice(frame) != nil
+    }
+
+    /// Ingest a freshly grabbed viewport frame, returning the detached newly accepted
+    /// strip (and whether it was seeded, appended, or prepended) so live previews can
+    /// downscale only the new strip without full-resolution recompositing.
+    func ingestReturningSlice(_ frame: CGImage) -> AcceptedSlice? {
+        guard let sig = ScrollCaptureEngine.rowSignatures(of: frame) else { return nil }
         if slices.isEmpty {
             slices = [(frame, frame.height)]
+            totalHeight = frame.height
             prevSig = sig
             viewportPx = frame.height
             minOverlap = min(policy.minOverlapRows(viewportHeight: viewportPx), viewportPx)
-            return true
+            return AcceptedSlice(image: frame, height: frame.height, placement: .seed)
         }
         // The viewport is fixed but the user may scroll either way, so detect both
         // directions. `detectOverlap(prev:cur:)` reports how far `cur` scrolled *up*
@@ -53,28 +73,32 @@ final class ScrollStitchAccumulator {
         case let (.some(d), .some(u)): appendBottom = d.matchRatio >= u.matchRatio
         case (.some, .none): appendBottom = true
         case (.none, .some): appendBottom = false
-        case (.none, .none): return false
+        case (.none, .none): return nil
         }
 
         if appendBottom, let d = downHit {
-            // New content revealed at the bottom of `frame` → append below.
-            let rect = CGRect(x: 0, y: frame.height - d.delta, width: frame.width, height: d.delta)
-            guard let slice = frame.cropping(to: rect) else { return false }
+            // New content revealed at the bottom of `frame` → copy tight strip and append.
+            guard let slice = ScrollCaptureEngine.detachedSlice(
+                from: frame, topRow: frame.height - d.delta, height: d.delta
+            ) else { return nil }
             slices.append((slice, d.delta))
+            totalHeight += d.delta
             prevSig = sig
             lastDelta = d.delta
-            return true
+            return AcceptedSlice(image: slice, height: d.delta, placement: .appendBottom)
         }
         if let u = upHit {
-            // New content revealed at the top of `frame` → prepend above.
-            let rect = CGRect(x: 0, y: 0, width: frame.width, height: u.delta)
-            guard let slice = frame.cropping(to: rect) else { return false }
+            // New content revealed at the top of `frame` → copy tight strip and prepend.
+            guard let slice = ScrollCaptureEngine.detachedSlice(
+                from: frame, topRow: 0, height: u.delta
+            ) else { return nil }
             slices.insert((slice, u.delta), at: 0)
+            totalHeight += u.delta
             prevSig = sig
             lastDelta = u.delta
-            return true
+            return AcceptedSlice(image: slice, height: u.delta, placement: .prependTop)
         }
-        return false
+        return nil
     }
 
     /// The stitched image so far (nil before the first frame).
