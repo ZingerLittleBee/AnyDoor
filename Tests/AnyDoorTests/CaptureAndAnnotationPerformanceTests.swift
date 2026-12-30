@@ -309,7 +309,7 @@ final class CaptureAndAnnotationPerformanceTests: XCTestCase {
         let window = ScrollCaptureSessionWindow()
         weak var weakSliceImage: NSImage?
         var callbackTarget: NSObject? = NSObject()
-        weak var weakCallbackTarget = callbackTarget
+        weak let weakCallbackTarget = callbackTarget
 
         autoreleasepool {
             let cg = makeFastSolidImage(width: 600, height: 300)
