@@ -1508,6 +1508,8 @@ final class ClipboardHistoryModuleTests: XCTestCase {
             testingStoreRoot: fixture.url,
             keyStore: keyStore
         ))
+        let originalStatus = await original.status()
+        XCTAssertEqual(originalStatus.availability, .ready)
         try await original.closeStoreForTesting()
         let databaseURL = fixture.url.appendingPathComponent("history.sqlite")
         let resourceBefore = try databaseURL.resourceValues(

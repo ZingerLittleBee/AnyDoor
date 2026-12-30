@@ -1,9 +1,16 @@
 import AppIdentity
+import Darwin
 import Foundation
 import GRDB
 import SQLCipher
 
 public actor ClipboardHistoryModule {
+    private enum StoreOpenState {
+        case unopened
+        case opened
+        case closed
+    }
+
     /// The encrypted store's own folder, beside `legacyPayloadDirectory`.
     /// A store still found in the legacy folder is moved here on launch.
     public static var defaultStoreRoot: URL {
@@ -39,7 +46,21 @@ public actor ClipboardHistoryModule {
         return applicationSupport.appendingPathComponent(AppIdentity.current.bundleIdentifier)
     }
 
-    var database: DatabasePool?
+    private var storeOpenState: StoreOpenState
+    private var initialDatabasePreparation: (@Sendable (Database) throws -> Void)?
+    private var _database: DatabasePool?
+    var database: DatabasePool? {
+        get {
+            ensureOpened()
+            return _database
+        }
+        set {
+            _database = newValue
+            if newValue != nil {
+                storeOpenState = .opened
+            }
+        }
+    }
     var monitoringEnabled = false
     var monitoringRequested = false
     var monitoringConfiguration = ClipboardHistoryMonitoringConfiguration()
@@ -83,14 +104,33 @@ public actor ClipboardHistoryModule {
     var legacyDigestReadCount = 0
     var legacyMaximumDigestReadSize = 0
     let visionRecognizer: any ClipboardHistoryVisionRecognizing
-    var automaticImageTextIndexingEnabled = false
+    private var _automaticImageTextIndexingEnabled = false
+    var automaticImageTextIndexingEnabled: Bool {
+        get {
+            ensureOpened()
+            return _automaticImageTextIndexingEnabled
+        }
+        set {
+            _automaticImageTextIndexingEnabled = newValue
+        }
+    }
     var derivedJobSchedulerTask: Task<Void, Never>?
     var derivedJobSchedulerToken: UUID?
     var activeDerivedJob: ClipboardHistoryDerivedJobKey?
     nonisolated let derivedJobBootstrap =
         ClipboardHistoryDerivedJobBootstrap()
-    var searchIndexRebuildTask: Task<SearchIndexRebuildOutcome, Never>?
+    private var _searchIndexRebuildTask: Task<SearchIndexRebuildOutcome, Never>?
+    var searchIndexRebuildTask: Task<SearchIndexRebuildOutcome, Never>? {
+        get {
+            ensureOpened()
+            return _searchIndexRebuildTask
+        }
+        set {
+            _searchIndexRebuildTask = newValue
+        }
+    }
     var legacyTagImportTask: Task<ClipboardHistoryLegacyTagImportResult, Error>?
+    var workingOutputRecoveryTask: Task<Void, Never>?
     var legacyTagImportStoreTransitions = 0
     private var nextWriteTurn = 0
     private var currentWriteTurn = 0
@@ -99,9 +139,36 @@ public actor ClipboardHistoryModule {
     nonisolated let maintenanceBootstrap =
         ClipboardHistoryMaintenanceBootstrap()
     var isClosingStore = false
-    var derivedKeys: ClipboardHistoryDerivedKeys?
-    var availability: ClipboardHistoryStatus.Availability
-    var availabilityReason: ClipboardHistoryStatus.AvailabilityReason?
+    private var _derivedKeys: ClipboardHistoryDerivedKeys?
+    var derivedKeys: ClipboardHistoryDerivedKeys? {
+        get {
+            ensureOpened()
+            return _derivedKeys
+        }
+        set {
+            _derivedKeys = newValue
+        }
+    }
+    private var _availability: ClipboardHistoryStatus.Availability
+    var availability: ClipboardHistoryStatus.Availability {
+        get {
+            ensureOpened()
+            return _availability
+        }
+        set {
+            _availability = newValue
+        }
+    }
+    private var _availabilityReason: ClipboardHistoryStatus.AvailabilityReason?
+    var availabilityReason: ClipboardHistoryStatus.AvailabilityReason? {
+        get {
+            ensureOpened()
+            return _availabilityReason
+        }
+        set {
+            _availabilityReason = newValue
+        }
+    }
     var syncServices: ClipboardSyncServices?
     var syncPhase: ClipboardHistorySyncPhase = .disabled
     var deferredSyncFileFailure: ClipboardHistorySyncPhase?
@@ -173,12 +240,6 @@ public actor ClipboardHistoryModule {
             storeRoot: root,
             faultInjector: faultInjector
         )
-        let resolution = Self.relocateAndResolveStore(
-            relocation: relocation,
-            at: root,
-            keyStore: keyStore,
-            maintenanceDate: Date()
-        )
         storeRoot = root
         syncWorkingRoot = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Documents/AnyDoor/Clipboard", isDirectory: true)
@@ -192,28 +253,14 @@ public actor ClipboardHistoryModule {
         fingerprintDigest = CanonicalIdentity.sha256
         duplicateReuseEnabled = true
         visionRecognizer = ClipboardHistoryVisionRecognizer()
-        database = resolution.database
-        searchIndexRebuildTask = Self.makeSearchIndexRebuildTask(
-            for: resolution.database,
-            faultInjector: faultInjector,
-            appBuild: appBuild
-        )
-        derivedKeys = resolution.keys
-        availability = resolution.availability
-        availabilityReason = resolution.reason
-        automaticImageTextIndexingEnabled = Self
-            .storedAutomaticImageTextIndexingSetting(in: resolution.database)
-        maintenanceBootstrap.install(
-            Task { [weak self] in
-                try? await self?.recoverWorkingOutputs()
-                await self?.startMaintenanceTaskIfNeeded()
-            }
-        )
-        derivedJobBootstrap.install(
-            Task { [weak self] in
-                await self?.startDerivedJobSchedulerIfNeeded()
-            }
-        )
+        storeOpenState = .unopened
+        initialDatabasePreparation = nil
+        _database = nil
+        _searchIndexRebuildTask = nil
+        _derivedKeys = nil
+        _availability = .unavailable
+        _availabilityReason = nil
+        _automaticImageTextIndexingEnabled = false
     }
 
     init(
@@ -247,28 +294,31 @@ public actor ClipboardHistoryModule {
         fingerprintDigest = CanonicalIdentity.sha256
         duplicateReuseEnabled = true
         self.visionRecognizer = visionRecognizer
+        storeOpenState = .opened
+        initialDatabasePreparation = nil
         try Self.prepareStoreDirectories(at: storeRoot)
-        database = try Self.openDatabase(
+        let openedDatabase = try Self.openDatabase(
             at: testingDatabaseURL,
             databaseKey: databaseKey
         )
-        searchIndexRebuildTask = Self.makeSearchIndexRebuildTask(
-            for: database,
+        _database = openedDatabase
+        _searchIndexRebuildTask = Self.makeSearchIndexRebuildTask(
+            for: openedDatabase,
             faultInjector: faultInjector,
             appBuild: appBuild
         )
         let payloadKey =
             ClipboardHistoryKeyDerivation
             .deriveV1(from: databaseKey).payloadKey
-        derivedKeys = ClipboardHistoryDerivedKeys(
+        _derivedKeys = ClipboardHistoryDerivedKeys(
             version: 1,
             databaseKey: databaseKey,
             payloadKey: payloadKey
         )
-        availability = .ready
-        availabilityReason = nil
-        automaticImageTextIndexingEnabled = Self
-            .storedAutomaticImageTextIndexingSetting(in: database)
+        _availability = .ready
+        _availabilityReason = nil
+        _automaticImageTextIndexingEnabled = Self
+            .storedAutomaticImageTextIndexingSetting(in: openedDatabase)
         derivedJobBootstrap.install(
             Task { [weak self] in
                 await self?.startDerivedJobSchedulerIfNeeded()
@@ -317,13 +367,6 @@ public actor ClipboardHistoryModule {
                 faultInjector: faultInjector
             )
         }
-        let resolution = Self.relocateAndResolveStore(
-            relocation: relocation,
-            at: testingStoreRoot,
-            keyStore: keyStore,
-            maintenanceDate: now(),
-            databasePreparation: testingDatabasePreparation
-        )
         storeRoot = testingStoreRoot
         syncWorkingRoot = testingSyncWorkingRoot
             ?? testingStoreRoot.appendingPathComponent("Linked Working Copies", isDirectory: true)
@@ -338,28 +381,69 @@ public actor ClipboardHistoryModule {
         self.fingerprintDigest = fingerprintDigest
         self.duplicateReuseEnabled = duplicateReuseEnabled
         self.visionRecognizer = visionRecognizer
-        database = resolution.database
-        searchIndexRebuildTask = Self.makeSearchIndexRebuildTask(
+        storeOpenState = .unopened
+        initialDatabasePreparation = testingDatabasePreparation
+        _database = nil
+        _searchIndexRebuildTask = nil
+        _derivedKeys = nil
+        _availability = .unavailable
+        _availabilityReason = nil
+        _automaticImageTextIndexingEnabled = false
+    }
+
+    /// Performs store relocation, Keychain read, SQLCipher open, and integrity
+    /// validation lazily on this actor's executor rather than synchronously on
+    /// the caller's thread during `init` (which runs on `@MainActor` inside
+    /// `AppDelegate.init`). Serialized by actor isolation so concurrent
+    /// callers trigger at most one open.
+    private func ensureOpened() {
+        guard storeOpenState == .unopened else { return }
+        storeOpenState = .opened
+        guard let keyStore else { return }
+        let databasePreparation = initialDatabasePreparation
+        initialDatabasePreparation = nil
+        let resolution = Self.relocateAndResolveStore(
+            relocation: relocation,
+            at: storeRoot,
+            keyStore: keyStore,
+            maintenanceDate: now(),
+            databasePreparation: databasePreparation
+        )
+        _database = resolution.database
+        _searchIndexRebuildTask = Self.makeSearchIndexRebuildTask(
             for: resolution.database,
             faultInjector: faultInjector,
             appBuild: appBuild
         )
-        derivedKeys = resolution.keys
-        availability = resolution.availability
-        availabilityReason = resolution.reason
-        automaticImageTextIndexingEnabled = Self
+        _derivedKeys = resolution.keys
+        _availability = resolution.availability
+        _availabilityReason = resolution.reason
+        _automaticImageTextIndexingEnabled = Self
             .storedAutomaticImageTextIndexingSetting(in: resolution.database)
-        maintenanceBootstrap.install(
-            Task { [weak self] in
+        if resolution.availability == .ready {
+            let recoveryTask = Task { [weak self] in
+                guard !Task.isCancelled else { return }
                 try? await self?.recoverWorkingOutputs()
-                await self?.startMaintenanceTaskIfNeeded()
             }
-        )
-        derivedJobBootstrap.install(
-            Task { [weak self] in
-                await self?.startDerivedJobSchedulerIfNeeded()
-            }
-        )
+            workingOutputRecoveryTask = recoveryTask
+            maintenanceBootstrap.install(
+                Task { [weak self] in
+                    await withTaskCancellationHandler {
+                        await recoveryTask.value
+                    } onCancel: {
+                        recoveryTask.cancel()
+                    }
+                    guard !Task.isCancelled else { return }
+                    await self?.startMaintenanceTaskIfNeeded()
+                }
+            )
+            derivedJobBootstrap.install(
+                Task { [weak self] in
+                    guard !Task.isCancelled else { return }
+                    await self?.startDerivedJobSchedulerIfNeeded()
+                }
+            )
+        }
     }
 
     public func setMonitoring(
@@ -369,6 +453,18 @@ public actor ClipboardHistoryModule {
         if let configuration {
             monitoringConfiguration = configuration
         }
+        if command == .stop, storeOpenState != .opened {
+            monitoringRequested = false
+            monitoringEnabled = false
+            await captureMonitor?.setEnabled(false)
+            return ClipboardHistoryStatus(
+                availability: _availability,
+                reason: _availabilityReason,
+                isMonitoring: false,
+                searchIndex: nil
+            )
+        }
+        ensureOpened()
         let monitor: ClipboardHistoryCaptureMonitor
         if let captureMonitor {
             monitor = captureMonitor
@@ -389,7 +485,7 @@ public actor ClipboardHistoryModule {
         switch command {
         case .start:
             monitoringRequested = true
-            monitoringEnabled = availability == .ready
+            monitoringEnabled = _availability == .ready
             await monitor.setEnabled(
                 monitoringEnabled,
                 configuration: monitoringConfiguration
@@ -402,7 +498,7 @@ public actor ClipboardHistoryModule {
             monitoringEnabled = false
             await monitor.handleLifecycle(.migrationStarted)
         case .migrationCompleted:
-            monitoringEnabled = monitoringRequested && availability == .ready
+            monitoringEnabled = monitoringRequested && _availability == .ready
             await monitor.handleLifecycle(.migrationCompleted)
             await monitor.setEnabled(
                 monitoringEnabled,
@@ -416,41 +512,50 @@ public actor ClipboardHistoryModule {
         guard let keyStore else { return }
         legacyTagImportStoreTransitions += 1
         defer { legacyTagImportStoreTransitions -= 1 }
+        if storeOpenState == .unopened {
+            storeOpenState = .closed
+        }
         await stopLegacyTagImport()
         await suspendSync()
         await stopMaintenanceTask()
+        if let recoveryTask = workingOutputRecoveryTask {
+            workingOutputRecoveryTask = nil
+            recoveryTask.cancel()
+            await recoveryTask.value
+        }
         await stopDerivedJobScheduler()
-        _ = await searchIndexRebuildTask?.value
-        searchIndexRebuildTask = nil
-        if let database {
+        _ = await _searchIndexRebuildTask?.value
+        _searchIndexRebuildTask = nil
+        if let database = _database {
             try? database.close()
         }
-        database = nil
+        _database = nil
         storeEpoch += 1
-        derivedKeys = nil
+        _derivedKeys = nil
         let resolution = Self.relocateAndResolveStore(
             relocation: relocation,
             at: storeRoot,
             keyStore: keyStore,
             maintenanceDate: now()
         )
-        database = resolution.database
-        searchIndexRebuildTask = Self.makeSearchIndexRebuildTask(
+        storeOpenState = .opened
+        _database = resolution.database
+        _searchIndexRebuildTask = Self.makeSearchIndexRebuildTask(
             for: resolution.database,
             faultInjector: faultInjector,
             appBuild: appBuild
         )
-        derivedKeys = resolution.keys
-        availability = resolution.availability
-        availabilityReason = resolution.reason
-        automaticImageTextIndexingEnabled = Self
+        _derivedKeys = resolution.keys
+        _availability = resolution.availability
+        _availabilityReason = resolution.reason
+        _automaticImageTextIndexingEnabled = Self
             .storedAutomaticImageTextIndexingSetting(in: resolution.database)
-        if availability != .ready {
+        if _availability != .ready {
             monitoringEnabled = false
             await captureMonitor?.setEnabled(false)
         } else {
             try? await recoverWorkingOutputs()
-            if availability == .ready, monitoringRequested {
+            if _availability == .ready, monitoringRequested {
                 monitoringEnabled = true
                 await captureMonitor?.setEnabled(true)
             }
@@ -460,9 +565,10 @@ public actor ClipboardHistoryModule {
     }
 
     public func status() -> ClipboardHistoryStatus {
-        ClipboardHistoryStatus(
-            availability: availability,
-            reason: availabilityReason,
+        ensureOpened()
+        return ClipboardHistoryStatus(
+            availability: _availability,
+            reason: _availabilityReason,
             isMonitoring: monitoringEnabled,
             searchIndex: currentSearchIndexStatus()
         )
@@ -481,7 +587,7 @@ public actor ClipboardHistoryModule {
         guard case .failed = status else {
             return status
         }
-        searchIndexRebuildTask = try Self.retrySearchIndexes(
+        _searchIndexRebuildTask = try Self.retrySearchIndexes(
             in: database,
             faultInjector: faultInjector,
             appBuild: appBuild
@@ -492,7 +598,7 @@ public actor ClipboardHistoryModule {
     private func currentSearchIndexStatus()
         -> ClipboardHistorySearchIndexStatus?
     {
-        guard availability == .ready, let database else {
+        guard _availability == .ready, let database = _database else {
             return nil
         }
         do {
@@ -529,7 +635,8 @@ extension ClipboardHistoryModule {
     /// through `writableDatabase()` instead, or it parks the actor behind a
     /// search index rebuild.
     func requiredDatabase() throws -> DatabasePool {
-        guard availability == .ready, let database else {
+        ensureOpened()
+        guard _availability == .ready, let database = _database else {
             throw ClipboardHistoryModuleError.storeUnavailable
         }
         return database
@@ -543,13 +650,17 @@ extension ClipboardHistoryModule {
     /// read before this call must be read again. A reset meanwhile fails the
     /// call instead.
     func writableDatabase() async throws -> DatabasePool {
+        ensureOpened()
         try await waitForWriteTurn()
         return try requiredDatabase()
     }
 
     /// Whether `waitForWriteTurn()` would suspend right now.
     var mustWaitForWriteTurn: Bool {
-        searchIndexRebuildTask != nil || legacyTagImportTask != nil || nextWriteTurn != currentWriteTurn
+        workingOutputRecoveryTask != nil
+            || _searchIndexRebuildTask != nil
+            || legacyTagImportTask != nil
+            || nextWriteTurn != currentWriteTurn
     }
 
     /// Suspends until no owned legacy import or search index rebuild is in
@@ -571,19 +682,25 @@ extension ClipboardHistoryModule {
     /// caller waited: what it was about to write belongs to the history the
     /// reset discarded, so it must not land in the store that replaced it.
     func waitForWriteTurn() async throws {
+        ensureOpened()
         guard mustWaitForWriteTurn else { return }
         let epoch = storeEpoch
         let turn = nextWriteTurn
         nextWriteTurn += 1
         while true {
-            if let importing = legacyTagImportTask {
+            if let recovery = workingOutputRecoveryTask {
+                await recovery.value
+                if workingOutputRecoveryTask == recovery {
+                    workingOutputRecoveryTask = nil
+                }
+            } else if let importing = legacyTagImportTask {
                 _ = try? await importing.value
                 if legacyTagImportTask == importing { legacyTagImportTask = nil }
-            } else if let rebuild = searchIndexRebuildTask {
+            } else if let rebuild = _searchIndexRebuildTask {
                 _ = await rebuild.value
                 // A retry or reset may have started another one meanwhile.
-                if searchIndexRebuildTask == rebuild {
-                    searchIndexRebuildTask = nil
+                if _searchIndexRebuildTask == rebuild {
+                    _searchIndexRebuildTask = nil
                 }
             } else if currentWriteTurn != turn {
                 await withCheckedContinuation { waiter in
@@ -606,7 +723,8 @@ extension ClipboardHistoryModule {
 
     /// Test-only teardown: releases an installed capture monitor, stops
     /// background work, waits for a search index rebuild and closes the pool.
-    /// A call after a completed close is a no-op, so a test that closes
+    /// A call before first open marks the module closed without opening the
+    /// store. A call after a completed close is a no-op, so a test that closes
     /// mid-test can leave the final close to its teardown. A call while
     /// another close is still running throws `operationUnavailable`.
     func closeStoreForTesting() async throws {
@@ -616,6 +734,9 @@ extension ClipboardHistoryModule {
         isClosingStore = true
         legacyTagImportStoreTransitions += 1
         defer { legacyTagImportStoreTransitions -= 1 }
+        if storeOpenState == .unopened {
+            storeOpenState = .closed
+        }
         await stopLegacyTagImport()
         await suspendSync()
         // The monitor holds this module strongly. Drop it before the first
@@ -630,15 +751,22 @@ extension ClipboardHistoryModule {
             await monitor.setEnabled(false)
         }
         await stopMaintenanceTask()
+        if let recoveryTask = workingOutputRecoveryTask {
+            workingOutputRecoveryTask = nil
+            recoveryTask.cancel()
+            await recoveryTask.value
+        }
         await stopDerivedJobScheduler()
-        let rebuildTask = searchIndexRebuildTask
+        let rebuildTask = _searchIndexRebuildTask
         if let rebuildTask {
             _ = await rebuildTask.value
         }
-        searchIndexRebuildTask = nil
+        _searchIndexRebuildTask = nil
         do {
-            try database?.close()
-            database = nil
+            try _database?.close()
+            _database = nil
+            _derivedKeys = nil
+            storeOpenState = .closed
             isClosingStore = false
         } catch {
             isClosingStore = false
@@ -647,7 +775,8 @@ extension ClipboardHistoryModule {
     }
 
     func awaitSearchIndexRebuildForTesting() async {
-        _ = await searchIndexRebuildTask?.value
+        ensureOpened()
+        _ = await _searchIndexRebuildTask?.value
     }
 
     static func createFoundationStoreForTesting(
@@ -718,20 +847,19 @@ extension ClipboardHistoryModule {
         maintenanceDate: Date,
         databasePreparation: (@Sendable (Database) throws -> Void)? = nil
     ) -> StoreResolution {
-        let databaseURL = databaseURL(in: root)
-        let databaseExists = FileManager.default.fileExists(
-            atPath: databaseURL.path
-        )
-        let storeArtifactsExist = hasStoreArtifacts(at: root)
-
         let masterKeyResult = keyStore.load()
         let masterKey: Data
         switch masterKeyResult {
         case .key(let key):
             masterKey = key
-        case .missing where databaseExists || storeArtifactsExist:
-            return unavailable(.missingKey)
         case .missing:
+            let databaseURL = databaseURL(in: root)
+            let databaseExists = FileManager.default.fileExists(
+                atPath: databaseURL.path
+            )
+            if databaseExists || hasStoreArtifacts(at: root) {
+                return unavailable(.missingKey)
+            }
             switch keyStore.create() {
             case .key(let key):
                 masterKey = key
@@ -894,8 +1022,7 @@ extension ClipboardHistoryModule {
             // Re-validate only when this open actually wrote schema. An
             // already-current store was validated above, and integrity_check
             // reads every page of the (trigram-index-heavy) database — running
-            // it twice is the dominant cost of opening a large history, and
-            // this runs synchronously during AppDelegate.init.
+            // it twice is the dominant cost of opening a large history.
             if requiresMigration {
                 try validateIntegrity(of: database)
             }
@@ -949,26 +1076,55 @@ extension ClipboardHistoryModule {
         guard
             let children = try? FileManager.default.contentsOfDirectory(
                 at: root,
-                includingPropertiesForKeys: [.isRegularFileKey],
+                includingPropertiesForKeys: nil,
                 options: []
             )
         else {
             return true
         }
+        var subdirectoriesToInspect: [URL] = []
         for child in children {
-            if child.lastPathComponent == "history.sqlite"
-                || child.lastPathComponent == "history.sqlite-wal"
-                || child.lastPathComponent == "history.sqlite-shm"
+            let name = child.lastPathComponent
+            if name == "history.sqlite"
+                || name == "history.sqlite-wal"
+                || name == "history.sqlite-shm"
             {
                 return true
             }
-            if ["payloads", "staging"].contains(child.lastPathComponent),
-                let contents = try? FileManager.default.contentsOfDirectory(
-                    at: child,
-                    includingPropertiesForKeys: nil
-                ),
-                !contents.isEmpty
-            {
+            if name == "payloads" || name == "staging" {
+                subdirectoriesToInspect.append(child)
+            }
+        }
+        for directory in subdirectoriesToInspect {
+            if directoryContainsAnyEntry(at: directory) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func directoryContainsAnyEntry(at directory: URL) -> Bool {
+        guard let stream = opendir(directory.path) else {
+            return false
+        }
+        defer { closedir(stream) }
+        while let entry = readdir(stream) {
+            let length = Int(entry.pointee.d_namlen)
+            if length == 0 {
+                continue
+            }
+            let isDot = withUnsafePointer(to: &entry.pointee.d_name) { pointer in
+                pointer.withMemoryRebound(
+                    to: CChar.self,
+                    capacity: length + 1
+                ) { name in
+                    (length == 1 && name[0] == CChar(UInt8(ascii: ".")))
+                        || (length == 2
+                            && name[0] == CChar(UInt8(ascii: "."))
+                            && name[1] == CChar(UInt8(ascii: ".")))
+                }
+            }
+            if !isDot {
                 return true
             }
         }
