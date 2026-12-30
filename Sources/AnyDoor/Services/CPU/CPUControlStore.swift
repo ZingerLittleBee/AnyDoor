@@ -38,7 +38,8 @@ final class CPUControlStore {
     }
 
     var activeThrottledGroupCount: Int {
-        Set(trackedThrottles.values.map(\.groupID)).count
+        _ = trackedThrottles.count
+        return trackedIdentitiesByGroupID.count
     }
 
     var autoYieldThrottledGroupCount: Int {
@@ -73,6 +74,10 @@ final class CPUControlStore {
     private let throttleService: CPUThrottleService
     private let interactionProbe: CPUInteractionProbe
     private let defaults: UserDefaults
+    private let throttleProcessAction: @Sendable (CPUProcessIdentity) async throws -> Bool
+    private let isProcessKernelBGCheck: @Sendable (CPUProcessIdentity) -> Bool
+    private let currentUIDProvider: @Sendable () -> uid_t
+    private let nowProvider: @Sendable () -> Date
 
     private var uiPollingTask: Task<Void, Never>?
     private var guardianTask: Task<Void, Never>?
@@ -84,6 +89,7 @@ final class CPUControlStore {
     private var consecutiveLagHits: Int = 0
     private var lastFullScanDate: Date? = nil
     private var hasRecoveredOrphans: Bool = false
+    @ObservationIgnored private var trackedIdentitiesByGroupID: [String: Set<CPUProcessIdentity>] = [:]
     @ObservationIgnored private var latestSnapshot: CPUSystemSnapshot?
     @ObservationIgnored private var latestProcessGroups: [CPUProcessGroup] = []
     @ObservationIgnored private var isWarmForProbe: Bool = false
@@ -123,12 +129,24 @@ final class CPUControlStore {
         monitor: CPUTopologyMonitor = CPUTopologyMonitor(),
         throttleService: CPUThrottleService = CPUThrottleService(),
         interactionProbe: CPUInteractionProbe = CPUInteractionProbe(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        throttleProcessAction: (@Sendable (CPUProcessIdentity) async throws -> Bool)? = nil,
+        isProcessKernelBGCheck: @escaping @Sendable (CPUProcessIdentity) -> Bool = {
+            CPUThrottleService.isProcessKernelBG(identity: $0)
+        },
+        currentUIDProvider: @escaping @Sendable () -> uid_t = { getuid() },
+        nowProvider: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.monitor = monitor
         self.throttleService = throttleService
         self.interactionProbe = interactionProbe
         self.defaults = defaults
+        self.throttleProcessAction = throttleProcessAction ?? { identity in
+            try await throttleService.throttleProcess(identity: identity)
+        }
+        self.isProcessKernelBGCheck = isProcessKernelBGCheck
+        self.currentUIDProvider = currentUIDProvider
+        self.nowProvider = nowProvider
         defaults.removeObject(forKey: Self.legacyGlobalCoreCapKey)
 
         let detectedTopology = CPUTopologyMonitor.readHardwareTopology()
@@ -146,13 +164,17 @@ final class CPUControlStore {
         if let data = defaults.data(forKey: Self.trackedThrottlesKey),
            let decoded = try? JSONDecoder().decode([CPUTrackedThrottle].self, from: data) {
             var map: [CPUProcessIdentity: CPUTrackedThrottle] = [:]
+            var groupIndex: [String: Set<CPUProcessIdentity>] = [:]
             map.reserveCapacity(decoded.count)
             for record in decoded {
                 map[record.identity] = record
+                groupIndex[record.groupID, default: []].insert(record.identity)
             }
             self.trackedThrottles = map
+            self.trackedIdentitiesByGroupID = groupIndex
         } else {
             self.trackedThrottles = [:]
+            self.trackedIdentitiesByGroupID = [:]
         }
 
         installWorkspaceObserver()
@@ -208,13 +230,13 @@ final class CPUControlStore {
         let restored = toRestore.isEmpty ? [] : CPUThrottleService.restoreIdentitiesSync(toRestore)
 
         for identity in deadIdentities {
-            trackedThrottles.removeValue(forKey: identity)
+            _ = removeTrackedThrottle(for: identity)
         }
         for identity in toRestore {
-            trackedThrottles.removeValue(forKey: identity)
+            _ = removeTrackedThrottle(for: identity)
         }
         for identity in restored {
-            trackedThrottles.removeValue(forKey: identity)
+            _ = removeTrackedThrottle(for: identity)
         }
 
         autoYieldGroupStates.removeAll()
@@ -256,7 +278,7 @@ final class CPUControlStore {
         if !sessionIdentities.isEmpty {
             _ = CPUThrottleService.restoreIdentitiesSync(sessionIdentities)
             for identity in sessionIdentities {
-                trackedThrottles.removeValue(forKey: identity)
+                _ = removeTrackedThrottle(for: identity)
             }
         }
 
@@ -322,7 +344,19 @@ final class CPUControlStore {
     }
 
     func isGroupThrottled(_ group: CPUProcessGroup) -> Bool {
-        trackedRecords(for: group).contains { !systemOverriddenIdentities.contains($0.identity) }
+        for identity in group.memberIdentities {
+            if trackedThrottles[identity] != nil && !systemOverriddenIdentities.contains(identity) {
+                return true
+            }
+        }
+        if let groupIdentities = trackedIdentitiesByGroupID[group.id] {
+            for identity in groupIdentities {
+                if trackedThrottles[identity] != nil && !systemOverriddenIdentities.contains(identity) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     func throttleSource(for group: CPUProcessGroup) -> CPUThrottleSource? {
@@ -1251,13 +1285,14 @@ final class CPUControlStore {
             interactionJitterP95Ms: jitter
         )
         async let nextScan = monitor.scanProcessSnapshot(
+            currentUID: currentUIDProvider(),
             warmUpIfEmpty: true,
             trackedIdentities: trackedBeforeScan
         )
 
         let resolvedSnapshot = await nextSnapshot
         let resolvedScan = await nextScan
-        lastFullScanDate = Date()
+        lastFullScanDate = nowProvider()
 
         processScanResults(resolvedScan, trackedBeforeScan: trackedBeforeScan)
 
@@ -1281,8 +1316,40 @@ final class CPUControlStore {
         syncProcessGroupFlags(publishToUI: true)
     }
 
+    func runBackgroundGuardianTickForTesting() async {
+        await performBackgroundGuardianTick()
+    }
+
+    func runFullBackgroundGuardianTickForTesting() async {
+        let hasAlwaysRules = hasEnabledAlwaysThrottleRules
+        let trackedBeforeScan = Set(trackedThrottles.keys)
+        let scan = await monitor.scanProcessSnapshot(
+            currentUID: currentUIDProvider(),
+            warmUpIfEmpty: false,
+            trackedIdentities: trackedBeforeScan
+        )
+        lastFullScanDate = nowProvider()
+        processScanResults(scan, trackedBeforeScan: trackedBeforeScan)
+
+        if hasAlwaysRules {
+            await enforceActiveAlwaysThrottleRules(using: scan)
+        }
+        syncProcessGroupFlags(publishToUI: false)
+    }
+
     private func performBackgroundGuardianTick() async {
         let hasAlwaysRules = hasEnabledAlwaysThrottleRules
+
+        // Lightweight delta-PID path when UI monitoring and Auto-Yield are both off.
+        // Avoids proc_pid_rusage, full group rebuilding, sorting, and untouched PID inspection.
+        if !autoYieldEnabled && hasAlwaysRules {
+            await performBackgroundAlwaysRuleDeltaTick()
+            return
+        }
+
+        guard autoYieldEnabled || hasAlwaysRules else {
+            return
+        }
 
         if autoYieldEnabled {
             await evaluateUserIdleIfNeeded(syncFlagsOnRelease: false)
@@ -1338,10 +1405,11 @@ final class CPUControlStore {
 
         let trackedBeforeScan = Set(trackedThrottles.keys)
         let scan = await monitor.scanProcessSnapshot(
+            currentUID: currentUIDProvider(),
             warmUpIfEmpty: false,
             trackedIdentities: trackedBeforeScan
         )
-        lastFullScanDate = Date()
+        lastFullScanDate = nowProvider()
         processScanResults(scan, trackedBeforeScan: trackedBeforeScan)
 
         if hasAlwaysRules {
@@ -1359,18 +1427,351 @@ final class CPUControlStore {
         syncProcessGroupFlags(publishToUI: false)
     }
 
+    private struct DeltaRuleAnchor {
+        let source: CPUThrottleSource
+        let ruleTarget: String
+        let displayName: String
+        let rootPath: String?
+        let groupID: String
+    }
+
+    private func performBackgroundAlwaysRuleDeltaTick() async {
+        let trackedBeforeScan = Set(trackedThrottles.keys)
+        let watchedIdentities = manuallyRestoredIdentities.union(systemOverriddenIdentities)
+
+        let delta = await monitor.scanProcessDelta(
+            currentUID: currentUIDProvider(),
+            trackedIdentities: trackedBeforeScan,
+            watchedIdentities: watchedIdentities
+        )
+
+        let stateMutated = processDeltaState(delta, trackedBeforeScan: trackedBeforeScan)
+        let rulesMutated = await enforceAlwaysThrottleRulesOnDelta(delta)
+
+        if stateMutated || rulesMutated {
+            persistTrackedThrottles()
+        }
+    }
+
+    private func processDeltaState(
+        _ delta: CPUProcessDeltaResult,
+        trackedBeforeScan: Set<CPUProcessIdentity>
+    ) -> Bool {
+        var trackedMutated = false
+
+        if !delta.deadWatchedIdentities.isEmpty {
+            for identity in delta.deadWatchedIdentities {
+                if removeTrackedThrottle(for: identity) != nil {
+                    trackedMutated = true
+                }
+                manuallyRestoredIdentities.remove(identity)
+                systemOverriddenIdentities.remove(identity)
+            }
+            systemOverriddenPIDs = Set(systemOverriddenIdentities.map(\.pid))
+        }
+
+        if !autoYieldGroupStates.isEmpty {
+            let liveAutoYieldGroupIDs = Set(
+                trackedThrottles.values
+                    .filter { $0.source == .autoYield }
+                    .map(\.groupID)
+            )
+            for groupID in Array(autoYieldGroupStates.keys) where !liveAutoYieldGroupIDs.contains(groupID) {
+                autoYieldGroupStates.removeValue(forKey: groupID)
+            }
+        }
+
+        let now = nowProvider()
+        var newlyOverriddenByGroup: [String: (name: String, path: String?, identities: [CPUProcessIdentity])] = [:]
+
+        for state in delta.liveTrackedStates {
+            guard trackedBeforeScan.contains(state.identity),
+                  let record = trackedThrottles[state.identity],
+                  !state.isKernelBG else {
+                continue
+            }
+            guard now.timeIntervalSince(record.throttledAt) >= Self.systemOverrideGraceSec else {
+                continue
+            }
+            guard !isProcessKernelBGCheck(state.identity) else {
+                continue
+            }
+
+            systemOverriddenIdentities.insert(state.identity)
+            systemOverriddenPIDs.insert(state.identity.pid)
+            _ = removeTrackedThrottle(for: state.identity)
+            trackedMutated = true
+
+            var entry = newlyOverriddenByGroup[record.groupID] ?? (
+                name: record.displayName,
+                path: record.rootPath,
+                identities: []
+            )
+            entry.identities.append(state.identity)
+            newlyOverriddenByGroup[record.groupID] = entry
+        }
+
+        for (groupID, info) in newlyOverriddenByGroup {
+            let remainingInGroup = !(trackedIdentitiesByGroupID[groupID]?.isEmpty ?? true)
+            if !remainingInGroup {
+                autoYieldGroupStates.removeValue(forKey: groupID)
+            }
+            appendActivityEvent(
+                CPUThrottleEvent(
+                    kind: .systemOverride,
+                    source: nil,
+                    targetName: info.name,
+                    targetPath: info.path,
+                    affectedIdentities: info.identities,
+                    processCount: info.identities.count,
+                    reason: L(.cpuStoreReasonSystemOverride),
+                    canRestore: false
+                )
+            )
+        }
+
+        return trackedMutated
+    }
+
+    private func enforceAlwaysThrottleRulesOnDelta(_ delta: CPUProcessDeltaResult) async -> Bool {
+        guard !delta.newProcesses.isEmpty else { return false }
+
+        let activeAlwaysRules = rules.compactMap { rule -> (target: String, matchPath: String?)? in
+            guard rule.isEnabled,
+                  case .alwaysThrottle(let target, let matchPath) = rule.kind else {
+                return nil
+            }
+            return (target, matchPath)
+        }
+        guard !activeAlwaysRules.isEmpty else { return false }
+
+        var trackedByPID: [pid_t: CPUTrackedThrottle] = [:]
+        trackedByPID.reserveCapacity(trackedThrottles.count)
+        var trackedManualRuleByBundle: [String: CPUTrackedThrottle] = [:]
+        for record in trackedThrottles.values where !systemOverriddenIdentities.contains(record.identity) {
+            trackedByPID[record.identity.pid] = record
+            if record.source == .manualRule, record.groupID.hasPrefix("bundle:") {
+                let bundlePath = String(record.groupID.dropFirst("bundle:".count))
+                if trackedManualRuleByBundle[bundlePath] == nil {
+                    trackedManualRuleByBundle[bundlePath] = record
+                }
+            }
+        }
+
+        var newByPID: [pid_t: CPUProcessDeltaProcess] = [:]
+        newByPID.reserveCapacity(delta.newProcesses.count)
+        for proc in delta.newProcesses {
+            newByPID[proc.identity.pid] = proc
+        }
+
+        var directMatchByPID: [pid_t: DeltaRuleAnchor] = [:]
+        var newlyMatchedBundleAnchors: [String: DeltaRuleAnchor] = [:]
+
+        for proc in delta.newProcesses {
+            for ruleTarget in activeAlwaysRules {
+                if CPUExclusions.process(
+                    name: proc.name,
+                    executablePath: proc.executablePath,
+                    bundlePath: proc.bundlePath,
+                    bundleDisplayName: proc.bundleDisplayName,
+                    matchesTarget: ruleTarget.target,
+                    matchPath: ruleTarget.matchPath
+                ) {
+                    let displayName = proc.bundleDisplayName ?? proc.name
+                    let rootPath = proc.bundlePath ?? proc.executablePath
+                    let groupID = proc.bundlePath.map { "bundle:\($0)" } ?? "proc:\(proc.identity.id)"
+                    let anchor = DeltaRuleAnchor(
+                        source: .manualRule,
+                        ruleTarget: ruleTarget.target,
+                        displayName: displayName,
+                        rootPath: rootPath,
+                        groupID: groupID
+                    )
+                    directMatchByPID[proc.identity.pid] = anchor
+                    if let bundlePath = proc.bundlePath, newlyMatchedBundleAnchors[bundlePath] == nil {
+                        newlyMatchedBundleAnchors[bundlePath] = anchor
+                    }
+                    break
+                }
+            }
+        }
+
+        enum AnchorResolution {
+            case matched(DeltaRuleAnchor)
+            case adoptIfKernelBG(CPUTrackedThrottle)
+            case unmatched
+        }
+
+        var memo: [pid_t: AnchorResolution] = [:]
+        memo.reserveCapacity(delta.newProcesses.count)
+
+        func resolveAnchor(for pid: pid_t, visiting: inout Set<pid_t>) -> AnchorResolution {
+            if let cached = memo[pid] {
+                return cached
+            }
+            guard let proc = newByPID[pid] else {
+                return .unmatched
+            }
+            if let direct = directMatchByPID[pid] {
+                let res = AnchorResolution.matched(direct)
+                memo[pid] = res
+                return res
+            }
+            if let bundlePath = proc.bundlePath {
+                if let trackedBundle = trackedManualRuleByBundle[bundlePath] {
+                    let res = AnchorResolution.matched(
+                        DeltaRuleAnchor(
+                            source: .manualRule,
+                            ruleTarget: trackedBundle.displayName,
+                            displayName: trackedBundle.displayName,
+                            rootPath: trackedBundle.rootPath,
+                            groupID: trackedBundle.groupID
+                        )
+                    )
+                    memo[pid] = res
+                    return res
+                }
+                if let newBundle = newlyMatchedBundleAnchors[bundlePath] {
+                    let res = AnchorResolution.matched(newBundle)
+                    memo[pid] = res
+                    return res
+                }
+            }
+
+            let ppid = proc.ppid
+            if ppid > 1 && ppid != pid {
+                if let trackedParent = trackedByPID[ppid] {
+                    let res: AnchorResolution
+                    if trackedParent.source == .manualRule {
+                        res = .matched(
+                            DeltaRuleAnchor(
+                                source: .manualRule,
+                                ruleTarget: trackedParent.displayName,
+                                displayName: trackedParent.displayName,
+                                rootPath: trackedParent.rootPath,
+                                groupID: trackedParent.groupID
+                            )
+                        )
+                    } else {
+                        res = .adoptIfKernelBG(trackedParent)
+                    }
+                    memo[pid] = res
+                    return res
+                }
+                if newByPID[ppid] != nil && visiting.insert(pid).inserted {
+                    let parentRes = resolveAnchor(for: ppid, visiting: &visiting)
+                    visiting.remove(pid)
+                    memo[pid] = parentRes
+                    return parentRes
+                }
+            }
+
+            memo[pid] = .unmatched
+            return .unmatched
+        }
+
+        let now = nowProvider()
+        var anyChanged = false
+        var toThrottleByGroup: [String: (anchor: DeltaRuleAnchor, processes: [CPUProcessDeltaProcess])] = [:]
+
+        for proc in delta.newProcesses {
+            guard !manuallyRestoredIdentities.contains(proc.identity),
+                  !systemOverriddenIdentities.contains(proc.identity) else {
+                continue
+            }
+            var visiting = Set<pid_t>()
+            let resolution = resolveAnchor(for: proc.identity.pid, visiting: &visiting)
+            switch resolution {
+            case .unmatched:
+                continue
+            case .adoptIfKernelBG(let parentRecord):
+                guard proc.isKernelBG, trackedThrottles[proc.identity] == nil else { continue }
+                insertTrackedThrottle(
+                    CPUTrackedThrottle(
+                        identity: proc.identity,
+                        source: parentRecord.source,
+                        displayName: parentRecord.displayName,
+                        rootPath: parentRecord.rootPath,
+                        groupID: parentRecord.groupID,
+                        throttledAt: now
+                    )
+                )
+                anyChanged = true
+            case .matched(let anchor):
+                if proc.isKernelBG {
+                    if trackedThrottles[proc.identity] == nil {
+                        insertTrackedThrottle(
+                            CPUTrackedThrottle(
+                                identity: proc.identity,
+                                source: anchor.source,
+                                displayName: anchor.displayName,
+                                rootPath: anchor.rootPath,
+                                groupID: anchor.groupID,
+                                throttledAt: now
+                            )
+                        )
+                        anyChanged = true
+                    }
+                } else {
+                    var bucket = toThrottleByGroup[anchor.groupID] ?? (anchor: anchor, processes: [])
+                    bucket.processes.append(proc)
+                    toThrottleByGroup[anchor.groupID] = bucket
+                }
+            }
+        }
+
+        for (_, bucket) in toThrottleByGroup {
+            let ordered = bucket.processes.sorted { $0.identity.pid < $1.identity.pid }
+            var affected: [CPUProcessIdentity] = []
+            affected.reserveCapacity(ordered.count)
+
+            for proc in ordered {
+                if (try? await throttleProcessAction(proc.identity)) == true {
+                    affected.append(proc.identity)
+                }
+            }
+
+            guard !affected.isEmpty else { continue }
+
+            registerTrackedThrottle(
+                identities: affected,
+                source: bucket.anchor.source,
+                displayName: bucket.anchor.displayName,
+                rootPath: bucket.anchor.rootPath,
+                groupID: bucket.anchor.groupID,
+                throttledAt: now
+            )
+            appendActivityEvent(
+                CPUThrottleEvent(
+                    kind: .throttled,
+                    source: bucket.anchor.source,
+                    targetName: bucket.anchor.displayName,
+                    targetPath: bucket.anchor.rootPath,
+                    affectedIdentities: affected,
+                    processCount: affected.count,
+                    reason: L(.cpuStoreReasonAlwaysRule, bucket.anchor.ruleTarget),
+                    canRestore: true
+                )
+            )
+            anyChanged = true
+        }
+
+        return anyChanged
+    }
+
     private func scanFreshProcessSnapshot(
         trackedIdentities: Set<CPUProcessIdentity> = []
     ) async -> CPUProcessScanResult {
         let needsWarmup: Bool
         if let lastScan = lastFullScanDate {
-            needsWarmup = Date().timeIntervalSince(lastScan) > Self.staleScanThresholdSec
+            needsWarmup = nowProvider().timeIntervalSince(lastScan) > Self.staleScanThresholdSec
         } else {
             needsWarmup = true
         }
 
         if needsWarmup {
             _ = await monitor.scanProcessSnapshot(
+                currentUID: currentUIDProvider(),
                 warmUpIfEmpty: false,
                 trackedIdentities: trackedIdentities
             )
@@ -1378,16 +1779,17 @@ final class CPUControlStore {
         }
 
         let result = await monitor.scanProcessSnapshot(
+            currentUID: currentUIDProvider(),
             warmUpIfEmpty: false,
             trackedIdentities: trackedIdentities
         )
-        lastFullScanDate = Date()
+        lastFullScanDate = nowProvider()
         return result
     }
 
     private func ensureRecentProcessScan() async -> CPUProcessScanResult {
         if let lastScan = lastFullScanDate,
-           Date().timeIntervalSince(lastScan) <= Self.staleScanThresholdSec,
+           nowProvider().timeIntervalSince(lastScan) <= Self.staleScanThresholdSec,
            !latestProcessGroups.isEmpty {
             let aliveIdentities = Set(allUserProcesses.map(\.identity))
             let alivePIDs = Set(allUserProcesses.map(\.pid))
@@ -1396,7 +1798,7 @@ final class CPUControlStore {
                 allUserProcesses: allUserProcesses,
                 aliveUserIdentities: aliveIdentities,
                 aliveUserPIDs: alivePIDs,
-                sampleDurationSec: Date().timeIntervalSince(lastScan)
+                sampleDurationSec: nowProvider().timeIntervalSince(lastScan)
             )
         }
         let trackedBeforeScan = Set(trackedThrottles.keys)
@@ -1414,19 +1816,18 @@ final class CPUControlStore {
 
         var trackedMutated = false
         let aliveIdentities = scan.aliveUserIdentities
-        let alivePIDs = scan.aliveUserPIDs
 
         let deadTracked = trackedThrottles.keys.filter { !aliveIdentities.contains($0) }
         if !deadTracked.isEmpty {
             for identity in deadTracked {
-                trackedThrottles.removeValue(forKey: identity)
+                _ = removeTrackedThrottle(for: identity)
             }
             trackedMutated = true
         }
 
         manuallyRestoredIdentities.formIntersection(aliveIdentities)
         systemOverriddenIdentities.formIntersection(aliveIdentities)
-        systemOverriddenPIDs.formIntersection(alivePIDs)
+        systemOverriddenPIDs = Set(systemOverriddenIdentities.map(\.pid))
 
         let liveAutoYieldGroupIDs = Set(
             trackedThrottles.values
@@ -1437,7 +1838,7 @@ final class CPUControlStore {
             autoYieldGroupStates.removeValue(forKey: groupID)
         }
 
-        let now = Date()
+        let now = nowProvider()
         var newlyOverriddenByGroup: [String: (name: String, path: String?, identities: [CPUProcessIdentity])] = [:]
 
         for sample in scan.allUserProcesses {
@@ -1449,13 +1850,13 @@ final class CPUControlStore {
             guard now.timeIntervalSince(record.throttledAt) >= Self.systemOverrideGraceSec else {
                 continue
             }
-            guard !CPUThrottleService.isProcessKernelBG(identity: sample.identity) else {
+            guard !isProcessKernelBGCheck(sample.identity) else {
                 continue
             }
 
             systemOverriddenIdentities.insert(sample.identity)
             systemOverriddenPIDs.insert(sample.identity.pid)
-            trackedThrottles.removeValue(forKey: sample.identity)
+            _ = removeTrackedThrottle(for: sample.identity)
             trackedMutated = true
 
             var entry = newlyOverriddenByGroup[record.groupID] ?? (
@@ -1468,7 +1869,7 @@ final class CPUControlStore {
         }
 
         for (groupID, info) in newlyOverriddenByGroup {
-            let remainingInGroup = trackedThrottles.values.contains { $0.groupID == groupID }
+            let remainingInGroup = !(trackedIdentitiesByGroupID[groupID]?.isEmpty ?? true)
             if !remainingInGroup {
                 autoYieldGroupStates.removeValue(forKey: groupID)
             }
@@ -1496,13 +1897,15 @@ final class CPUControlStore {
                           !systemOverriddenIdentities.contains(sample.identity) else {
                         continue
                     }
-                    trackedThrottles[sample.identity] = CPUTrackedThrottle(
-                        identity: sample.identity,
-                        source: anchor.source,
-                        displayName: anchor.displayName,
-                        rootPath: anchor.rootPath,
-                        groupID: anchor.groupID,
-                        throttledAt: now
+                    insertTrackedThrottle(
+                        CPUTrackedThrottle(
+                            identity: sample.identity,
+                            source: anchor.source,
+                            displayName: anchor.displayName,
+                            rootPath: anchor.rootPath,
+                            groupID: anchor.groupID,
+                            throttledAt: now
+                        )
                     )
                     trackedMutated = true
                 }
@@ -1683,8 +2086,12 @@ final class CPUControlStore {
         var groupsToRelease: [(groupID: String, displayName: String, path: String?, identities: [CPUProcessIdentity])] = []
 
         for (groupID, var state) in autoYieldGroupStates {
-            let trackedForGroup = trackedThrottles.values.filter {
-                $0.source == .autoYield && $0.groupID == groupID
+            let groupIdentities = trackedIdentitiesByGroupID[groupID] ?? []
+            let trackedForGroup = groupIdentities.compactMap { identity -> CPUTrackedThrottle? in
+                guard let record = trackedThrottles[identity], record.source == .autoYield else {
+                    return nil
+                }
+                return record
             }
             guard !trackedForGroup.isEmpty else {
                 autoYieldGroupStates.removeValue(forKey: groupID)
@@ -1740,10 +2147,10 @@ final class CPUControlStore {
                 allProcesses: scan.allUserProcesses
             )
             for identity in release.identities {
-                trackedThrottles.removeValue(forKey: identity)
+                _ = removeTrackedThrottle(for: identity)
             }
             for identity in result.affectedIdentities {
-                trackedThrottles.removeValue(forKey: identity)
+                _ = removeTrackedThrottle(for: identity)
             }
             appendActivityEvent(
                 CPUThrottleEvent(
@@ -1783,10 +2190,10 @@ final class CPUControlStore {
         )
 
         for identity in allIdentities {
-            trackedThrottles.removeValue(forKey: identity)
+            _ = removeTrackedThrottle(for: identity)
         }
         for identity in result.affectedIdentities {
-            trackedThrottles.removeValue(forKey: identity)
+            _ = removeTrackedThrottle(for: identity)
         }
         autoYieldGroupStates.removeAll()
         persistTrackedThrottles()
@@ -2081,13 +2488,13 @@ final class CPUControlStore {
         )
 
         for identity in targetList {
-            trackedThrottles.removeValue(forKey: identity)
+            _ = removeTrackedThrottle(for: identity)
             manuallyRestoredIdentities.insert(identity)
             systemOverriddenIdentities.remove(identity)
             systemOverriddenPIDs.remove(identity.pid)
         }
         for identity in result.affectedIdentities {
-            trackedThrottles.removeValue(forKey: identity)
+            _ = removeTrackedThrottle(for: identity)
             manuallyRestoredIdentities.insert(identity)
         }
         autoYieldGroupStates.removeValue(forKey: group.id)
@@ -2142,7 +2549,7 @@ final class CPUControlStore {
 
         var affectedGroupIDs = Set<String>()
         for identity in identities {
-            if let existing = trackedThrottles.removeValue(forKey: identity) {
+            if let existing = removeTrackedThrottle(for: identity) {
                 affectedGroupIDs.insert(existing.groupID)
             }
             if markManuallyRestored {
@@ -2152,7 +2559,7 @@ final class CPUControlStore {
             systemOverriddenPIDs.remove(identity.pid)
         }
         for identity in result.affectedIdentities {
-            if let existing = trackedThrottles.removeValue(forKey: identity) {
+            if let existing = removeTrackedThrottle(for: identity) {
                 affectedGroupIDs.insert(existing.groupID)
             }
             if markManuallyRestored {
@@ -2202,21 +2609,23 @@ final class CPUControlStore {
 
     private func reapplyTrackedRecords(_ records: [CPUTrackedThrottle]) async {
         guard !records.isEmpty else { return }
-        let now = Date()
+        let now = nowProvider()
         var reappliedAny = false
 
         for record in records {
             manuallyRestoredIdentities.remove(record.identity)
             systemOverriddenIdentities.remove(record.identity)
             systemOverriddenPIDs.remove(record.identity.pid)
-            if (try? await throttleService.throttleProcess(identity: record.identity)) == true {
-                trackedThrottles[record.identity] = CPUTrackedThrottle(
-                    identity: record.identity,
-                    source: record.source,
-                    displayName: record.displayName,
-                    rootPath: record.rootPath,
-                    groupID: record.groupID,
-                    throttledAt: now
+            if (try? await throttleProcessAction(record.identity)) == true {
+                insertTrackedThrottle(
+                    CPUTrackedThrottle(
+                        identity: record.identity,
+                        source: record.source,
+                        displayName: record.displayName,
+                        rootPath: record.rootPath,
+                        groupID: record.groupID,
+                        throttledAt: now
+                    )
                 )
                 reappliedAny = true
             }
@@ -2341,7 +2750,7 @@ final class CPUControlStore {
         }
         for identity in identitiesToRestore {
             if trackedThrottles[identity]?.source == .autoYield {
-                trackedThrottles.removeValue(forKey: identity)
+                _ = removeTrackedThrottle(for: identity)
             }
         }
         persistTrackedThrottles()
@@ -2359,7 +2768,7 @@ final class CPUControlStore {
             )
             for identity in result.affectedIdentities {
                 if self.trackedThrottles[identity]?.source == .autoYield {
-                    self.trackedThrottles.removeValue(forKey: identity)
+                    _ = self.removeTrackedThrottle(for: identity)
                 }
             }
             self.persistTrackedThrottles()
@@ -2382,6 +2791,29 @@ final class CPUControlStore {
         }
     }
 
+    private func insertTrackedThrottle(_ record: CPUTrackedThrottle) {
+        if let previous = trackedThrottles[record.identity], previous.groupID != record.groupID {
+            trackedIdentitiesByGroupID[previous.groupID]?.remove(record.identity)
+            if trackedIdentitiesByGroupID[previous.groupID]?.isEmpty == true {
+                trackedIdentitiesByGroupID.removeValue(forKey: previous.groupID)
+            }
+        }
+        trackedThrottles[record.identity] = record
+        trackedIdentitiesByGroupID[record.groupID, default: []].insert(record.identity)
+    }
+
+    @discardableResult
+    private func removeTrackedThrottle(for identity: CPUProcessIdentity) -> CPUTrackedThrottle? {
+        guard let removed = trackedThrottles.removeValue(forKey: identity) else {
+            return nil
+        }
+        trackedIdentitiesByGroupID[removed.groupID]?.remove(identity)
+        if trackedIdentitiesByGroupID[removed.groupID]?.isEmpty == true {
+            trackedIdentitiesByGroupID.removeValue(forKey: removed.groupID)
+        }
+        return removed
+    }
+
     private func registerTrackedThrottle(
         identities: [CPUProcessIdentity],
         source: CPUThrottleSource,
@@ -2391,13 +2823,15 @@ final class CPUControlStore {
         throttledAt: Date
     ) {
         for identity in identities {
-            trackedThrottles[identity] = CPUTrackedThrottle(
-                identity: identity,
-                source: source,
-                displayName: displayName,
-                rootPath: rootPath,
-                groupID: groupID,
-                throttledAt: throttledAt
+            insertTrackedThrottle(
+                CPUTrackedThrottle(
+                    identity: identity,
+                    source: source,
+                    displayName: displayName,
+                    rootPath: rootPath,
+                    groupID: groupID,
+                    throttledAt: throttledAt
+                )
             )
             manuallyRestoredIdentities.remove(identity)
             systemOverriddenIdentities.remove(identity)
@@ -2423,9 +2857,11 @@ final class CPUControlStore {
                 matched.append(record)
             }
         }
-        for record in trackedThrottles.values where record.groupID == group.id {
-            if seen.insert(record.identity).inserted {
-                matched.append(record)
+        if let groupIdentities = trackedIdentitiesByGroupID[group.id] {
+            for identity in groupIdentities {
+                if let record = trackedThrottles[identity], seen.insert(identity).inserted {
+                    matched.append(record)
+                }
             }
         }
         return matched
