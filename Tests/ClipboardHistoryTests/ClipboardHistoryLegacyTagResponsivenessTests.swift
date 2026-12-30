@@ -28,6 +28,7 @@ extension ClipboardHistoryLinkedFileTests {
                 if point == .searchRebuildBeforePublish { barrier.pause() }
                 return false
             })
+            _ = await reopened.status()
             let deadline = Date().addingTimeInterval(5)
             while !barrier.isWaiting, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertTrue(barrier.isWaiting)

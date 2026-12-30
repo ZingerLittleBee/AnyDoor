@@ -1214,6 +1214,7 @@ final class ClipboardHistoryStoreRelocationTests: XCTestCase {
         let keyStore = CountingKeyStore(key: masterKey)
         try await makeDisplacedStoreLayout(in: sandbox, keyStore: keyStore)
         let module = sandbox.module(in: self, keyStore: keyStore)
+        _ = await module.status()
         XCTAssertEqual(childNames(sandbox.displacedRoot).count, 1)
 
         try await module.reset(confirmation: .confirmed)

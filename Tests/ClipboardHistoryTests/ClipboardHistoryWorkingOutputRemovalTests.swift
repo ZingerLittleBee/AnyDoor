@@ -19,6 +19,7 @@ extension ClipboardHistoryLinkedFileTests {
         guard exit.status == 76 else { return }
         try assertFirstWorkingOutputMemberRemoved(fixture.pending)
         let reopened = makeLinkedModule(root: fixture.root.appendingPathComponent("Receiver"), services: fixture.services, key: 0x52)
+        _ = await reopened.status()
         try await eventually { !FileManager.default.fileExists(atPath: fixture.pending.path) }
         try await assertRecoveredWorkingOutputDownload(reopened, root: fixture.root)
     }
@@ -44,6 +45,7 @@ extension ClipboardHistoryLinkedFileTests {
             try assertFirstWorkingOutputMemberRemoved(fixture.pending)
             try await module.closeStoreForTesting()
             let reopened = makeLinkedModule(root: root, services: fixture.services, key: 0x52)
+            _ = await reopened.status()
             try await eventually { !FileManager.default.fileExists(atPath: fixture.pending.path) }
             try await assertRecoveredWorkingOutputDownload(reopened, root: fixture.root)
         }

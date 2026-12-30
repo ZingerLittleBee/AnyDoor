@@ -130,6 +130,7 @@ public actor ClipboardHistoryModule {
         }
     }
     var legacyTagImportTask: Task<ClipboardHistoryLegacyTagImportResult, Error>?
+    var workingOutputRecoveryTask: Task<Void, Never>?
     var legacyTagImportStoreTransitions = 0
     private var nextWriteTurn = 0
     private var currentWriteTurn = 0
@@ -420,10 +421,19 @@ public actor ClipboardHistoryModule {
         _automaticImageTextIndexingEnabled = Self
             .storedAutomaticImageTextIndexingSetting(in: resolution.database)
         if resolution.availability == .ready {
+            let recoveryTask = Task { [weak self] in
+                guard !Task.isCancelled else { return }
+                try? await self?.recoverWorkingOutputs()
+            }
+            workingOutputRecoveryTask = recoveryTask
             maintenanceBootstrap.install(
                 Task { [weak self] in
+                    await withTaskCancellationHandler {
+                        await recoveryTask.value
+                    } onCancel: {
+                        recoveryTask.cancel()
+                    }
                     guard !Task.isCancelled else { return }
-                    try? await self?.recoverWorkingOutputs()
                     await self?.startMaintenanceTaskIfNeeded()
                 }
             )
@@ -508,6 +518,11 @@ public actor ClipboardHistoryModule {
         await stopLegacyTagImport()
         await suspendSync()
         await stopMaintenanceTask()
+        if let recoveryTask = workingOutputRecoveryTask {
+            workingOutputRecoveryTask = nil
+            recoveryTask.cancel()
+            await recoveryTask.value
+        }
         await stopDerivedJobScheduler()
         _ = await _searchIndexRebuildTask?.value
         _searchIndexRebuildTask = nil
@@ -642,7 +657,10 @@ extension ClipboardHistoryModule {
 
     /// Whether `waitForWriteTurn()` would suspend right now.
     var mustWaitForWriteTurn: Bool {
-        _searchIndexRebuildTask != nil || legacyTagImportTask != nil || nextWriteTurn != currentWriteTurn
+        workingOutputRecoveryTask != nil
+            || _searchIndexRebuildTask != nil
+            || legacyTagImportTask != nil
+            || nextWriteTurn != currentWriteTurn
     }
 
     /// Suspends until no owned legacy import or search index rebuild is in
@@ -670,7 +688,12 @@ extension ClipboardHistoryModule {
         let turn = nextWriteTurn
         nextWriteTurn += 1
         while true {
-            if let importing = legacyTagImportTask {
+            if let recovery = workingOutputRecoveryTask {
+                await recovery.value
+                if workingOutputRecoveryTask == recovery {
+                    workingOutputRecoveryTask = nil
+                }
+            } else if let importing = legacyTagImportTask {
                 _ = try? await importing.value
                 if legacyTagImportTask == importing { legacyTagImportTask = nil }
             } else if let rebuild = _searchIndexRebuildTask {
@@ -728,6 +751,11 @@ extension ClipboardHistoryModule {
             await monitor.setEnabled(false)
         }
         await stopMaintenanceTask()
+        if let recoveryTask = workingOutputRecoveryTask {
+            workingOutputRecoveryTask = nil
+            recoveryTask.cancel()
+            await recoveryTask.value
+        }
         await stopDerivedJobScheduler()
         let rebuildTask = _searchIndexRebuildTask
         if let rebuildTask {

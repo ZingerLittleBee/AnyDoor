@@ -2753,6 +2753,7 @@ final class ClipboardHistorySyncTests: XCTestCase {
     @MainActor
     func testWorkingRootSymlinkCannotRedirectFilePublication() async throws {
         let fixture = try await fileFixture(names: ["Safe.txt"], contents: [Data("must stay confined".utf8)])
+        _ = await fixture.receiver.status()
         let outside = fixture.root.appendingPathComponent("Unrelated")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: fixture.receiverRoot.appendingPathComponent("Linked Working Copies"), withDestinationURL: outside)
