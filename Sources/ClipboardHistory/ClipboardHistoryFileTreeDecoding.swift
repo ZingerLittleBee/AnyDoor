@@ -22,7 +22,12 @@ enum ClipboardFileTreeDecoding {
         let scratchKey = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
         configuration.prepareDatabase { db in
             try db.usePassphrase(scratchKey)
-            try db.execute(sql: "PRAGMA temp_store = MEMORY; PRAGMA cache_size = -512")
+            // Purely ephemeral scratch inventory deleted in defer; keep SQLCipher
+            // encryption intact while eliminating per-commit fsyncs and disk journals.
+            try db.execute(sql: "PRAGMA synchronous = OFF")
+            try db.execute(sql: "PRAGMA journal_mode = MEMORY")
+            try db.execute(sql: "PRAGMA temp_store = MEMORY")
+            try db.execute(sql: "PRAGMA cache_size = -512")
         }
         let database = try DatabaseQueue(path: scratch.appendingPathComponent("entries.sqlite").path, configuration: configuration)
         defer { try? database.close() }
@@ -30,6 +35,32 @@ enum ClipboardFileTreeDecoding {
         let outputTree = try destination.map { url in
             guard let destinationParent else { throw ClipboardSyncServiceError.localStorage }
             return try ClipboardFileTreeOutput(destination: url, parentDescriptor: destinationParent, rootCreated: rootCreated, ownership: ownership)
+        }
+        struct PendingEntry {
+            let path: String
+            let kind: String
+            let header: Data
+            let created: Data?
+        }
+        let scratchBatchSize = 256
+        var pendingEntries: [PendingEntry] = []
+        pendingEntries.reserveCapacity(scratchBatchSize)
+        var pendingKinds: [String: String] = [:]
+        pendingKinds.reserveCapacity(scratchBatchSize)
+        let decoder = JSONDecoder()
+        let snapshotEncoder = JSONEncoder()
+        func flushPending() throws {
+            guard !pendingEntries.isEmpty else { return }
+            try database.write { db in
+                let statement = try db.cachedStatement(
+                    sql: "INSERT INTO entries(path, kind, header, created) VALUES (?, ?, ?, ?)"
+                )
+                for entry in pendingEntries {
+                    try statement.execute(arguments: [entry.path, entry.kind, entry.header, entry.created])
+                }
+            }
+            pendingEntries.removeAll(keepingCapacity: true)
+            pendingKinds.removeAll(keepingCapacity: true)
         }
         var chunk = 0
         var stream = Reader {
@@ -45,7 +76,7 @@ enum ClipboardFileTreeDecoding {
             let length = try stream.read(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
             guard length > 0, length <= 16 * 1_024 else { throw ClipboardSyncServiceError.corruptData }
             let bytes = try stream.read(Int(length))
-            let header = try JSONDecoder().decode(ClipboardFileTree.Header.self, from: bytes)
+            let header = try decoder.decode(ClipboardFileTree.Header.self, from: bytes)
             guard header.size >= 0, header.mode <= 0o777,
                   header.forkSize >= 0,
                   header.attributeCount >= 0, header.attributes == nil,
@@ -59,7 +90,15 @@ enum ClipboardFileTreeDecoding {
                     throw ClipboardSyncServiceError.corruptData
                 }
                 let parent = components.dropLast().joined(separator: "/")
-                guard try database.read({ try String.fetchOne($0, sql: "SELECT kind FROM entries WHERE path = ?", arguments: [parent]) }) == "directory" else {
+                let parentKind: String?
+                if let pending = pendingKinds[parent] {
+                    parentKind = pending
+                } else {
+                    parentKind = try database.read {
+                        try String.fetchOne($0, sql: "SELECT kind FROM entries WHERE path = ?", arguments: [parent])
+                    }
+                }
+                guard parentKind == "directory" else {
                     throw ClipboardSyncServiceError.corruptData
                 }
             } else {
@@ -68,16 +107,22 @@ enum ClipboardFileTreeDecoding {
             if header.kind == "link" {
                 guard let link = header.link, !link.isEmpty, !link.contains("\0"), link.utf8.count < Int(MAXPATHLEN) else { throw ClipboardSyncServiceError.corruptData }
             } else if header.link != nil { throw ClipboardSyncServiceError.corruptData }
-            try database.write { try $0.execute(sql: "INSERT INTO entries(path, kind, header) VALUES (?, ?, ?)", arguments: [header.path, header.kind, bytes]) }
             previous = header.path
             try replay?.begin(header)
             let output = try outputTree?.create(header)
             defer { if let output, output >= 0 { close(output) } }
+            let createdData: Data?
             if let output {
                 var created = stat()
                 guard fstat(output, &created) == 0 else { throw ClipboardHistoryStorageError.fileOperationFailed(errno) }
-                try database.write { try $0.execute(sql: "UPDATE entries SET created = ? WHERE path = ?",
-                    arguments: [try JSONEncoder().encode(ClipboardSyncFileSnapshot(created)), header.path]) }
+                createdData = try snapshotEncoder.encode(ClipboardSyncFileSnapshot(created))
+            } else {
+                createdData = nil
+            }
+            pendingEntries.append(PendingEntry(path: header.path, kind: header.kind, header: bytes, created: createdData))
+            pendingKinds[header.path] = header.kind
+            if pendingEntries.count >= scratchBatchSize {
+                try flushPending()
             }
             var remaining = header.size
             var nextProgress = ClipboardWorkingOutputOwner.progressByteCount
@@ -125,7 +170,7 @@ enum ClipboardFileTreeDecoding {
             for _ in 0..<header.attributeCount {
                 let attributeLength = try stream.read(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
                 guard attributeLength > 0, attributeLength <= 1_024 else { throw ClipboardSyncServiceError.corruptData }
-                let attribute = try JSONDecoder().decode(ClipboardFileMetadata.Attribute.self, from: stream.read(Int(attributeLength)))
+                let attribute = try decoder.decode(ClipboardFileMetadata.Attribute.self, from: stream.read(Int(attributeLength)))
                 guard !attribute.name.isEmpty, !attribute.name.contains("\0"), attribute.name.utf8.count <= 127,
                       ClipboardFileMetadata.portable(attribute.name), attribute.size >= 0,
                       attribute.size <= ClipboardFileMetadata.maximumAttributeBytes,
@@ -158,12 +203,13 @@ enum ClipboardFileTreeDecoding {
         guard previous != nil, stream.consumed == encodedSize, original == descriptor.originalByteCount,
               Data(stream.hash.finalize()) == descriptor.contentDigest else { throw ClipboardSyncServiceError.corruptData }
         if let outputTree {
+            try flushPending()
             try faults.check(.syncFileTreeBeforeMetadata)
             try database.read { db in
                 let cursor = try Row.fetchCursor(db, sql: "SELECT header, created FROM entries ORDER BY path DESC")
                 while let row = try cursor.next() {
-                    try outputTree.applyMetadata(JSONDecoder().decode(ClipboardFileTree.Header.self, from: row["header"]),
-                        expected: JSONDecoder().decode(ClipboardSyncFileSnapshot.self, from: row["created"]))
+                    try outputTree.applyMetadata(decoder.decode(ClipboardFileTree.Header.self, from: row["header"]),
+                        expected: decoder.decode(ClipboardSyncFileSnapshot.self, from: row["created"]))
                 }
             }
         }
@@ -190,7 +236,17 @@ enum ClipboardFileTreeDecoding {
         var hash = SHA256()
 
         mutating func read(_ count: Int) throws -> Data {
+            if count == 0 { return Data() }
+            try Task.checkCancellation()
+            if buffer.count - offset >= count {
+                let output = Data(buffer[offset..<(offset + count)])
+                offset += count
+                consumed = try ClipboardFileTree.add(consumed, Int64(count))
+                hash.update(data: output)
+                return output
+            }
             var output = Data()
+            output.reserveCapacity(count)
             while output.count < count {
                 try Task.checkCancellation()
                 if offset == buffer.count {
