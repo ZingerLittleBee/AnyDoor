@@ -1,5 +1,7 @@
+import AppKit
 import ClipboardHistory
 import Foundation
+import ImageIO
 import Observation
 
 struct ClipboardHistoryPresentationOperations: Sendable {
@@ -434,47 +436,77 @@ final class ClipboardHistoryPresentationModel {
     /// resident set without limit.
     private static let materializationCacheLimit = 16
 
+    /// Cost limit for decoded thumbnail `NSImage` instances (bytes of decoded
+    /// RGBA pixels). Keeps scrolling & selection redraws O(1) without letting
+    /// resident bitmap memory grow unbounded across long histories.
+    private nonisolated static let decodedPreviewCacheCostLimit = 32 * 1024 * 1024
+
+    /// Carries a freshly decoded `NSImage` from a detached ImageIO task back
+    /// to `@MainActor`. Sound because the image is never mutated after decode.
+    private struct SendablePreviewImage: @unchecked Sendable {
+        let image: NSImage
+        let cost: Int
+    }
+
     private let operations: ClipboardHistoryPresentationOperations
-    private var nextCursor: ClipboardHistoryCursor?
-    private var revision = 0
-    private var isLoadingMore = false
-    private var isRefreshingForStoreChange = false
+    @ObservationIgnored private var nextCursor: ClipboardHistoryCursor?
+    @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var isLoadingMore = false
+    @ObservationIgnored private var isRefreshingForStoreChange = false
     /// A store change arrived while a refresh was already running, or while
     /// paging held the prefix; the refresh runs (again) once that settles.
-    private var storeChangePending = false
-    private var firstPageTask: Task<FirstPageResult, any Error>?
-    private var pagingTask: Task<ClipboardHistoryPage, any Error>?
-    private var materializationCache:
+    @ObservationIgnored private var storeChangePending = false
+    @ObservationIgnored private var firstPageTask: Task<FirstPageResult, any Error>?
+    @ObservationIgnored private var pagingTask: Task<ClipboardHistoryPage, any Error>?
+    @ObservationIgnored private var materializationCache:
         [MaterializationKey: ClipboardHistoryMaterialization] = [:]
     /// Least-recently-used first. Kept in step with `materializationCache` by
     /// `cacheMaterialization` / `pruneMaterializations`.
-    private var materializationOrder: [MaterializationKey] = []
+    @ObservationIgnored private var materializationOrder: [MaterializationKey] = []
     private(set) var materializationGeneration: UInt64 = 0
-    private var entryMaterializationGenerations: [ClipboardHistoryEntryID: UInt64] = [:]
-    private var unlistedMaterializationGeneration: UInt64 = 0
-    /// Whether an entry's host-action materialization had exact text on every
-    /// item, which is what the ⌥↵ hint offers. Kept apart from the bounded
-    /// cache, which the wall's mounted cards churn, and recorded whatever
-    /// the request's revision, because the cards keep that value too. It is
-    /// cleared with the cache on an edit, a delete, a restore and a page
-    /// pruning; a favorite or a tag leaves the payload alone and keeps it.
-    private var plainTextEligibility: [ClipboardHistoryEntryID: Bool] = [:]
+    /// Bumped only when a currently listed entry's materialization is
+    /// invalidated in place, so pruning stale or unlisted generation keys
+    /// never triggers SwiftUI redraws.
+    private var entryInvalidationTick: UInt64 = 0
+    @ObservationIgnored private var entryMaterializationGenerations: [ClipboardHistoryEntryID: UInt64] = [:]
+    @ObservationIgnored private var inFlightMaterializationCounts: [ClipboardHistoryEntryID: Int] = [:]
+    @ObservationIgnored private var unlistedMaterializationGeneration: UInt64 = 0
+    /// Whether an entry's materialization had exact text on every item, which
+    /// is what the ⌥↵ hint offers. Kept `@ObservationIgnored` apart from the
+    /// bounded cache so loading any non-selected card never invalidates the
+    /// wall; `selectedSupportsPlainTextPaste` exposes only the selected
+    /// entry's status to SwiftUI. Cleared with the cache on an edit, a delete,
+    /// a restore and a page pruning; a favorite or a tag leaves the payload
+    /// alone and keeps it.
+    @ObservationIgnored private var plainTextEligibility: [ClipboardHistoryEntryID: Bool] = [:]
+    /// O(1) index map mirroring `entries`. Always kept in sync by `setEntries`,
+    /// `appendPage`, and `apply(.delete)`.
+    @ObservationIgnored private var entryIndexByID: [ClipboardHistoryEntryID: Int] = [:]
+    @ObservationIgnored private let decodedPreviewCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = ClipboardHistoryPresentationModel.decodedPreviewCacheCostLimit
+        return cache
+    }()
+    @ObservationIgnored private var decodedPreviewInflight: [String: Task<SendablePreviewImage?, Never>] = [:]
     private(set) var entries: [ClipboardHistoryEntry] = []
     private(set) var query = ClipboardHistoryQuery()
     private(set) var selectedID: ClipboardHistoryEntryID?
+    /// Targeted observable flag for the wall's ⌥↵ plain-text hint so card
+    /// loads never trigger full-wall redraws.
+    private(set) var selectedSupportsPlainTextPaste = false
     private(set) var contentState: ClipboardHistoryContentState = .loading
     private(set) var applicationUpdatePlan: ClipboardHistoryApplicationUpdatePlan?
     private(set) var applicationUpdateNotice: ClipboardApplicationUpdateNotice?
     private(set) var applicationUpdateSelection: ClipboardHistoryFileLocationSelection?
     private(set) var isPerformingApplicationUpdateAction = false
-    private var applicationUpdateGeneration = 0
+    @ObservationIgnored private var applicationUpdateGeneration = 0
     var hasFileActionSheet: Bool { applicationUpdateSelection != nil || fileConflictEntryID != nil }
     private(set) var fileConflictNotice: ClipboardFileConflictNotice?
     private(set) var fileConflictEntryID: ClipboardHistoryEntryID?
     private(set) var fileConflictPlan: ClipboardHistoryFileConflictPlan?
     private(set) var isPerformingFileConflictAction = false
-    private var fileConflictObjectID: UUID?
-    private var fileConflictGeneration = 0
+    @ObservationIgnored private var fileConflictObjectID: UUID?
+    @ObservationIgnored private var fileConflictGeneration = 0
     private(set) var actionFailure: ClipboardHistoryActionFailure?
     private(set) var tags: [ClipboardHistoryTagDefinition] = []
     private(set) var sources: [ClipboardHistoryPresentationSource] = []
@@ -486,9 +518,48 @@ final class ClipboardHistoryPresentationModel {
     /// True while `retrySearchIndex()` is starting a rebuild and reloading.
     private(set) var isRetryingSearchIndex = false
 
+    /// O(1) position of `selectedID` in `entries`. Reads `entries` so SwiftUI
+    /// observation tracks prepends/deletes that shift the selected card's
+    /// position even when `selectedID` itself stays unchanged.
+    var selectedIndex: Int? {
+        guard let selectedID else { return nil }
+        let currentEntries = entries
+        guard let index = entryIndexByID[selectedID],
+            currentEntries.indices.contains(index)
+        else {
+            return nil
+        }
+        return index
+    }
+
     var selectedEntry: ClipboardHistoryEntry? {
         guard let selectedID else { return nil }
-        return entries.first { $0.id == selectedID }
+        return entry(for: selectedID)
+    }
+
+    func entryIndex(for id: ClipboardHistoryEntryID) -> Int? {
+        let currentEntries = entries
+        guard let index = entryIndexByID[id],
+            currentEntries.indices.contains(index)
+        else {
+            return nil
+        }
+        return index
+    }
+
+    func entry(for id: ClipboardHistoryEntryID) -> ClipboardHistoryEntry? {
+        let currentEntries = entries
+        guard let index = entryIndexByID[id],
+            currentEntries.indices.contains(index)
+        else {
+            return nil
+        }
+        return currentEntries[index]
+    }
+
+    /// Exposed for performance/leak regression tests.
+    var trackedEntryGenerationCountForTesting: Int {
+        entryMaterializationGenerations.count
     }
 
     /// `loadsAggregates` is forwarded to
@@ -505,9 +576,67 @@ final class ClipboardHistoryPresentationModel {
     }
 
     func materializationIdentity(for entry: ClipboardHistoryEntry) -> String {
-        entry.filePresentationIdentity + ":" + String(entry.materializationRevision)
+        _ = entryInvalidationTick
+        return entry.filePresentationIdentity + ":" + String(entry.materializationRevision)
             + ":" + String(materializationGeneration)
             + ":" + String(entryMaterializationGenerations[entry.id, default: 0])
+    }
+
+    /// O(1) synchronous cache lookup for an already-decoded preview image.
+    /// Never decodes PNG bytes on the main thread.
+    func cachedPreviewImage(forIdentity identity: String) -> NSImage? {
+        decodedPreviewCache.object(forKey: identity as NSString)
+    }
+
+    /// Decodes a preview PNG off the main actor via ImageIO (forcing immediate
+    /// decompression off-main) and caches it by `identity` in `decodedPreviewCache`.
+    func decodedPreviewImage(
+        from data: Data,
+        forIdentity identity: String
+    ) async -> NSImage? {
+        if let cached = decodedPreviewCache.object(forKey: identity as NSString) {
+            return cached
+        }
+        let task: Task<SendablePreviewImage?, Never>
+        if let existing = decodedPreviewInflight[identity] {
+            task = existing
+        } else {
+            task = Task.detached(priority: .userInitiated) {
+                Self.decodePreviewImage(from: data)
+            }
+            decodedPreviewInflight[identity] = task
+        }
+        let decoded = await task.value
+        if decodedPreviewInflight[identity] == task {
+            decodedPreviewInflight.removeValue(forKey: identity)
+        }
+        if let decoded {
+            decodedPreviewCache.setObject(
+                decoded.image,
+                forKey: identity as NSString,
+                cost: decoded.cost
+            )
+        }
+        return decoded?.image
+    }
+
+    private nonisolated static func decodePreviewImage(
+        from data: Data
+    ) -> SendablePreviewImage? {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let cgImage = CGImageSourceCreateImageAtIndex(
+                source,
+                0,
+                [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+            )
+        {
+            return SendablePreviewImage(
+                image: NSImage(cgImage: cgImage, size: .zero),
+                cost: cgImage.height * cgImage.bytesPerRow
+            )
+        }
+        guard let fallback = NSImage(data: data) else { return nil }
+        return SendablePreviewImage(image: fallback, cost: data.count)
     }
 
     func reload() async {
@@ -580,7 +709,7 @@ final class ClipboardHistoryPresentationModel {
         // many off the loaded tail; a selection in the last page walks one
         // page further so it is never pushed off and replaced.
         let selectionIsInLastPage = selectedID.flatMap { id in
-            entries.firstIndex { $0.id == id }
+            entryIndexByID[id]
         }.map { $0 >= entries.count - head.entries.count } ?? false
         let pagingStateBefore = pagingState
         await rebase(
@@ -986,24 +1115,22 @@ final class ClipboardHistoryPresentationModel {
     }
 
     func select(_ id: ClipboardHistoryEntryID) {
-        guard entries.contains(where: { $0.id == id }) else { return }
-        selectedID = id
+        guard entryIndexByID[id] != nil else { return }
+        setSelectedID(id)
     }
 
     func moveSelection(by delta: Int) {
         guard !entries.isEmpty else {
-            selectedID = nil
+            setSelectedID(nil)
             return
         }
-        let current = selectedID.flatMap { selectedID in
-            entries.firstIndex { $0.id == selectedID }
-        } ?? 0
+        let current = selectedID.flatMap { entryIndexByID[$0] } ?? 0
         let next = min(max(current + delta, 0), entries.count - 1)
-        selectedID = entries[next].id
+        setSelectedID(entries[next].id)
     }
 
     func moveSelectionToStart() {
-        selectedID = entries.first?.id
+        setSelectedID(entries.first?.id)
     }
 
     /// Steps the selection toward the end of the history, one honest step per
@@ -1021,11 +1148,11 @@ final class ClipboardHistoryPresentationModel {
     /// retry; the selection stays where it is until a page actually lands.
     func moveTowardHistoryEnd() async {
         guard let tailID = entries.last?.id else {
-            selectedID = nil
+            setSelectedID(nil)
             return
         }
         guard selectedID == tailID else {
-            selectedID = tailID
+            setSelectedID(tailID)
             return
         }
         switch pagingState {
@@ -1051,7 +1178,7 @@ final class ClipboardHistoryPresentationModel {
             else {
                 return
             }
-            selectedID = deeperTailID
+            setSelectedID(deeperTailID)
         }
     }
 
@@ -1135,7 +1262,7 @@ final class ClipboardHistoryPresentationModel {
     /// only owns the "near the tail" policy; the fetch itself is
     /// `loadNextPage()`, so there is exactly one paging implementation.
     func prefetchIfNeeded(visibleID: ClipboardHistoryEntryID) async {
-        guard let index = entries.firstIndex(where: { $0.id == visibleID }),
+        guard let index = entryIndexByID[visibleID],
             index >= max(0, entries.count - Self.prefetchDistance)
         else {
             return
@@ -1144,10 +1271,24 @@ final class ClipboardHistoryPresentationModel {
     }
 
     private func appendPage(_ page: ClipboardHistoryPage) {
-        let existingIDs = Set(entries.map(\.id))
-        entries.append(
-            contentsOf: page.entries.filter { !existingIDs.contains($0.id) }
+        var appended: [ClipboardHistoryEntry] = []
+        appended.reserveCapacity(page.entries.count)
+        var seenInPage = Set<ClipboardHistoryEntryID>(
+            minimumCapacity: page.entries.count
         )
+        for entry in page.entries {
+            guard entryIndexByID[entry.id] == nil,
+                seenInPage.insert(entry.id).inserted
+            else { continue }
+            appended.append(entry)
+        }
+        if !appended.isEmpty {
+            let startIndex = entries.count
+            entries.append(contentsOf: appended)
+            for (offset, entry) in appended.enumerated() {
+                entryIndexByID[entry.id] = startIndex + offset
+            }
+        }
         nextCursor = page.nextCursor
         pagingState = page.nextCursor == nil ? .complete : .moreAvailable
         reconcileSelection(preferredID: selectedID)
@@ -1301,14 +1442,12 @@ final class ClipboardHistoryPresentationModel {
             return
         }
         invalidateChangedMaterializations(in: rebasedEntries)
-        entries = rebasedEntries
+        setEntries(rebasedEntries)
         nextCursor = cursor
         totalCount = refreshedCount
         pagingState = cursor == nil ? .complete : .moreAvailable
         contentState = entries.isEmpty ? .empty : .content
         reconcileSelection(preferredID: selectedID)
-        let currentIDs = Set(entries.map(\.id))
-        pruneMaterializations { currentIDs.contains($0) }
     }
 
     /// How many continuation fetches a rebase may spend: roughly one walk of
@@ -1378,8 +1517,8 @@ final class ClipboardHistoryPresentationModel {
             switch outcome {
             case .updated(let entry):
                 var payloadChanged = mutation.changesPayload
-                if let index = entries.firstIndex(where: { $0.id == entry.id }) {
-                    payloadChanged = payloadChanged || materializationIdentity(for: entries[index]) != materializationIdentity(for: entry)
+                if let index = entryIndexByID[entry.id] {
+                    payloadChanged = payloadChanged || !Self.payloadIdentityMatches(entries[index], entry)
                     entries[index] = entry
                 }
                 invalidateMaterializations(
@@ -1391,11 +1530,17 @@ final class ClipboardHistoryPresentationModel {
                 }
             case .deleted:
                 let entryID = mutation.entryID
-                let deletedIndex = entries.firstIndex { $0.id == entryID }
+                let deletedIndex = entryIndexByID[entryID]
                 let deletedSourceID = deletedIndex.map {
                     entries[$0].source.sourceID
                 }
-                entries.removeAll { $0.id == entryID }
+                if let deletedIndex {
+                    entries.remove(at: deletedIndex)
+                    entryIndexByID.removeValue(forKey: entryID)
+                    for index in deletedIndex..<entries.count {
+                        entryIndexByID[entries[index].id] = index
+                    }
+                }
                 if let deletedSourceID {
                     decrementSource(deletedSourceID)
                 }
@@ -1411,9 +1556,11 @@ final class ClipboardHistoryPresentationModel {
                         deletedIndex ?? 0,
                         max(0, entries.count - 1)
                     )
-                    selectedID = entries.indices.contains(replacementIndex)
-                        ? entries[replacementIndex].id
-                        : nil
+                    setSelectedID(
+                        entries.indices.contains(replacementIndex)
+                            ? entries[replacementIndex].id
+                            : nil
+                    )
                 }
                 if entries.isEmpty {
                     contentState = .empty
@@ -1452,10 +1599,14 @@ final class ClipboardHistoryPresentationModel {
         let requestRevision = revision
         let requestMaterializationGeneration = materializationGeneration
         let requestEntryGeneration = entryMaterializationGenerations[entryID, default: 0]
-        let requestWasUnlisted = !entries.contains { $0.id == entryID }
+        let requestWasUnlisted = entryIndexByID[entryID] == nil
         let requestUnlistedGeneration = unlistedMaterializationGeneration
         if recordsFailure {
             actionFailure = nil
+        }
+        inFlightMaterializationCounts[entryID, default: 0] += 1
+        defer {
+            finishInFlightMaterialization(for: entryID)
         }
         do {
             let value = try await operations.materialize(
@@ -1472,11 +1623,18 @@ final class ClipboardHistoryPresentationModel {
             if usesCache, requestRevision == revision {
                 cacheMaterialization(value, for: key)
             }
-            if purpose == .hostAction {
-                let isEligible = Self.supportsPlainTextPaste(value)
-                if plainTextEligibility[entryID] != isEligible {
-                    plainTextEligibility[entryID] = isEligible
+            switch purpose {
+            case .hostAction, .plainTextPaste:
+                recordPlainTextEligibility(
+                    Self.supportsPlainTextPaste(value),
+                    for: entryID
+                )
+            case .preview:
+                if Self.supportsPlainTextPaste(value) {
+                    recordPlainTextEligibility(true, for: entryID)
                 }
+            case .normalPaste, .fullPreview:
+                break
             }
             return value
         } catch {
@@ -1490,6 +1648,58 @@ final class ClipboardHistoryPresentationModel {
         }
     }
 
+    /// Ensures `plainTextEligibility[entry.id]` is known without decrypting
+    /// full-resolution image bitmaps or resolving file references. Called only
+    /// for the currently selected entry so the ⌥↵ hint stays accurate without
+    /// mounting eager `.hostAction` materializations on every card.
+    func ensurePlainTextEligibility(for entry: ClipboardHistoryEntry) async {
+        let entryID = entry.id
+        if plainTextEligibility[entryID] != nil {
+            syncSelectedSupportsPlainTextPaste()
+            return
+        }
+        guard entry.facets.contains(.text) else {
+            recordPlainTextEligibility(false, for: entryID)
+            return
+        }
+        let requestMaterializationGeneration = materializationGeneration
+        let requestEntryGeneration = entryMaterializationGenerations[entryID, default: 0]
+        let requestWasUnlisted = entryIndexByID[entryID] == nil
+        let requestUnlistedGeneration = unlistedMaterializationGeneration
+        inFlightMaterializationCounts[entryID, default: 0] += 1
+        defer {
+            finishInFlightMaterialization(for: entryID)
+        }
+        do {
+            let value = try await operations.materialize(
+                ClipboardHistoryMaterializationRequest(
+                    entryID: entryID,
+                    purpose: .plainTextPaste
+                )
+            )
+            guard requestMaterializationGeneration == materializationGeneration
+                && requestEntryGeneration == entryMaterializationGenerations[entryID, default: 0]
+                && (!requestWasUnlisted || requestUnlistedGeneration == unlistedMaterializationGeneration)
+            else {
+                return
+            }
+            recordPlainTextEligibility(
+                Self.supportsPlainTextPaste(value),
+                for: entryID
+            )
+        } catch ClipboardHistoryModuleError.operationUnavailable {
+            guard requestMaterializationGeneration == materializationGeneration
+                && requestEntryGeneration == entryMaterializationGenerations[entryID, default: 0]
+                && (!requestWasUnlisted || requestUnlistedGeneration == unlistedMaterializationGeneration)
+            else {
+                return
+            }
+            recordPlainTextEligibility(false, for: entryID)
+        } catch {
+            return
+        }
+    }
+
     func cachedMaterialization(
         for entryID: ClipboardHistoryEntryID,
         purpose: ClipboardHistoryMaterializationPurpose
@@ -1499,8 +1709,8 @@ final class ClipboardHistoryPresentationModel {
         ]
     }
 
-    /// Whether the entry is known to paste as plain text: its host-action
-    /// materialization had exact text on every item. False until one loaded.
+    /// Whether the entry is known to paste as plain text: its materialization
+    /// had exact text on every item. False until known.
     func supportsPlainTextPaste(
         for entryID: ClipboardHistoryEntryID
     ) -> Bool {
@@ -1602,8 +1812,8 @@ final class ClipboardHistoryPresentationModel {
             let status = result.status
             guard status.availability == .ready else {
                 invalidateAllMaterializations()
-                entries = []
-                selectedID = nil
+                setEntries([])
+                setSelectedID(nil)
                 contentState = .unavailable(status.reason)
                 pagingState = .complete
                 totalCount = nil
@@ -1627,27 +1837,25 @@ final class ClipboardHistoryPresentationModel {
             switch loadedPage.state {
             case .ready:
                 invalidateChangedMaterializations(in: loadedPage.entries)
-                entries = loadedPage.entries
+                setEntries(loadedPage.entries)
                 nextCursor = loadedPage.nextCursor
                 pagingState = loadedPage.nextCursor == nil
                     ? .complete
                     : .moreAvailable
                 contentState = entries.isEmpty ? .empty : .content
                 reconcileSelection(preferredID: preferredSelection)
-                let currentIDs = Set(entries.map(\.id))
-                pruneMaterializations { currentIDs.contains($0) }
             case .indexing:
                 invalidateChangedMaterializations(in: [])
-                entries = []
-                selectedID = nil
+                setEntries([])
+                setSelectedID(nil)
                 nextCursor = nil
                 pagingState = .complete
                 totalCount = nil
                 contentState = .indexing
             case .failed(let failure):
                 invalidateChangedMaterializations(in: [])
-                entries = []
-                selectedID = nil
+                setEntries([])
+                setSelectedID(nil)
                 nextCursor = nil
                 pagingState = .complete
                 totalCount = nil
@@ -1660,8 +1868,8 @@ final class ClipboardHistoryPresentationModel {
             // settle this load.
             guard requestRevision == revision else { return }
             invalidateAllMaterializations()
-            entries = []
-            selectedID = nil
+            setEntries([])
+            setSelectedID(nil)
             nextCursor = nil
             pagingState = .complete
             totalCount = nil
@@ -1677,16 +1885,79 @@ final class ClipboardHistoryPresentationModel {
         try? await operations.count(query)
     }
 
+    private func setEntries(_ newEntries: [ClipboardHistoryEntry]) {
+        entries = newEntries
+        var indexByID = Dictionary<ClipboardHistoryEntryID, Int>(
+            minimumCapacity: newEntries.count
+        )
+        for (index, entry) in newEntries.enumerated() where indexByID[entry.id] == nil {
+            indexByID[entry.id] = index
+        }
+        entryIndexByID = indexByID
+    }
+
+    private func setSelectedID(_ newID: ClipboardHistoryEntryID?) {
+        guard selectedID != newID else { return }
+        selectedID = newID
+        syncSelectedSupportsPlainTextPaste()
+    }
+
+    private func recordPlainTextEligibility(
+        _ isEligible: Bool,
+        for entryID: ClipboardHistoryEntryID
+    ) {
+        if plainTextEligibility[entryID] != isEligible {
+            plainTextEligibility[entryID] = isEligible
+        }
+        if entryID == selectedID, selectedSupportsPlainTextPaste != isEligible {
+            selectedSupportsPlainTextPaste = isEligible
+        }
+    }
+
+    private func syncSelectedSupportsPlainTextPaste() {
+        let next = selectedID.flatMap { plainTextEligibility[$0] } ?? false
+        if selectedSupportsPlainTextPaste != next {
+            selectedSupportsPlainTextPaste = next
+        }
+    }
+
+    private func finishInFlightMaterialization(
+        for entryID: ClipboardHistoryEntryID
+    ) {
+        let remaining = (inFlightMaterializationCounts[entryID] ?? 1) - 1
+        if remaining <= 0 {
+            inFlightMaterializationCounts.removeValue(forKey: entryID)
+            if entryIndexByID[entryID] == nil {
+                entryMaterializationGenerations.removeValue(forKey: entryID)
+            }
+        } else {
+            inFlightMaterializationCounts[entryID] = remaining
+        }
+    }
+
     private func reconcileSelection(
         preferredID: ClipboardHistoryEntryID?
     ) {
-        if let preferredID,
-            entries.contains(where: { $0.id == preferredID })
-        {
-            selectedID = preferredID
+        if let preferredID, entryIndexByID[preferredID] != nil {
+            setSelectedID(preferredID)
         } else {
-            selectedID = entries.first?.id
+            setSelectedID(entries.first?.id)
         }
+    }
+
+    private static func payloadIdentityMatches(
+        _ lhs: ClipboardHistoryEntry,
+        _ rhs: ClipboardHistoryEntry
+    ) -> Bool {
+        guard lhs.materializationRevision == rhs.materializationRevision else {
+            return false
+        }
+        if lhs.syncFiles.isEmpty, rhs.syncFiles.isEmpty,
+            lhs.linkedFileLocations.isEmpty, rhs.linkedFileLocations.isEmpty
+        {
+            return true
+        }
+        return lhs.filePresentationIdentity == rhs.filePresentationIdentity
     }
 
     /// Drops what is cached for `entryID`. Its plain-text eligibility goes
@@ -1696,29 +1967,99 @@ final class ClipboardHistoryPresentationModel {
         payloadChanged: Bool = true
     ) {
         guard payloadChanged else { return }
-        entryMaterializationGenerations[entryID, default: 0] &+= 1
-        pruneMaterializations {
-            $0 != entryID
+        let isListed = entryIndexByID[entryID] != nil
+        if isListed || inFlightMaterializationCounts[entryID, default: 0] > 0 {
+            entryMaterializationGenerations[entryID, default: 0] &+= 1
+        } else {
+            entryMaterializationGenerations.removeValue(forKey: entryID)
         }
+        if isListed {
+            entryInvalidationTick &+= 1
+        }
+        if !materializationCache.isEmpty {
+            materializationCache = materializationCache.filter {
+                $0.key.entryID != entryID
+            }
+            materializationOrder.removeAll { $0.entryID == entryID }
+        }
+        plainTextEligibility.removeValue(forKey: entryID)
+        syncSelectedSupportsPlainTextPaste()
     }
 
     private func invalidateAllMaterializations() {
         materializationGeneration &+= 1
         entryMaterializationGenerations.removeAll()
-        pruneMaterializations { _ in false }
+        decodedPreviewCache.removeAllObjects()
+        materializationCache.removeAll()
+        materializationOrder.removeAll()
+        plainTextEligibility.removeAll()
+        syncSelectedSupportsPlainTextPaste()
     }
 
-    private func invalidateChangedMaterializations(in incoming: [ClipboardHistoryEntry]) {
-        invalidateUnlistedMaterializations()
-        let previous = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, materializationIdentity(for: $0)) })
-        let incomingIDs = Set(incoming.map(\.id))
-        for id in previous.keys where !incomingIDs.contains(id) {
-            invalidateMaterializations(for: id)
-        }
-        for entry in incoming {
-            if let identity = previous[entry.id], identity != materializationIdentity(for: entry) {
-                invalidateMaterializations(for: entry.id)
+    private func invalidateChangedMaterializations(
+        in incoming: [ClipboardHistoryEntry]
+    ) {
+        unlistedMaterializationGeneration &+= 1
+        if incoming.isEmpty {
+            for oldEntry in entries {
+                let id = oldEntry.id
+                if inFlightMaterializationCounts[id, default: 0] > 0 {
+                    entryMaterializationGenerations[id, default: 0] &+= 1
+                } else {
+                    entryMaterializationGenerations.removeValue(forKey: id)
+                }
             }
+            if !entryMaterializationGenerations.isEmpty {
+                entryMaterializationGenerations = entryMaterializationGenerations.filter {
+                    inFlightMaterializationCounts[$0.key, default: 0] > 0
+                }
+            }
+            materializationCache.removeAll()
+            materializationOrder.removeAll()
+            plainTextEligibility.removeAll()
+            syncSelectedSupportsPlainTextPaste()
+            return
+        }
+
+        var incomingIDs = Set<ClipboardHistoryEntryID>(
+            minimumCapacity: incoming.count
+        )
+        var changedIDs = Set<ClipboardHistoryEntryID>()
+        var invalidatedVisibleEntry = false
+
+        for entry in incoming {
+            incomingIDs.insert(entry.id)
+            if let oldIndex = entryIndexByID[entry.id],
+                !Self.payloadIdentityMatches(entries[oldIndex], entry)
+            {
+                changedIDs.insert(entry.id)
+                entryMaterializationGenerations[entry.id, default: 0] &+= 1
+                invalidatedVisibleEntry = true
+            }
+        }
+
+        for oldEntry in entries where !incomingIDs.contains(oldEntry.id) {
+            let id = oldEntry.id
+            if inFlightMaterializationCounts[id, default: 0] > 0 {
+                entryMaterializationGenerations[id, default: 0] &+= 1
+            } else {
+                entryMaterializationGenerations.removeValue(forKey: id)
+            }
+        }
+
+        if !entryMaterializationGenerations.isEmpty {
+            entryMaterializationGenerations = entryMaterializationGenerations.filter {
+                incomingIDs.contains($0.key)
+                    || inFlightMaterializationCounts[$0.key, default: 0] > 0
+            }
+        }
+
+        if invalidatedVisibleEntry {
+            entryInvalidationTick &+= 1
+        }
+
+        pruneMaterializations { id in
+            incomingIDs.contains(id) && !changedIDs.contains(id)
         }
     }
 
@@ -1726,8 +2067,7 @@ final class ClipboardHistoryPresentationModel {
     /// their conservative invalidation separate from visible card identity.
     private func invalidateUnlistedMaterializations() {
         unlistedMaterializationGeneration &+= 1
-        let listedIDs = Set(entries.map(\.id))
-        pruneMaterializations { listedIDs.contains($0) }
+        pruneMaterializations { entryIndexByID[$0] != nil }
     }
 
     private func cacheMaterialization(
@@ -1757,11 +2097,18 @@ final class ClipboardHistoryPresentationModel {
     private func pruneMaterializations(
         keeping isKept: (ClipboardHistoryEntryID) -> Bool
     ) {
-        materializationCache = materializationCache.filter {
-            isKept($0.key.entryID)
+        if !materializationCache.isEmpty {
+            materializationCache = materializationCache.filter {
+                isKept($0.key.entryID)
+            }
         }
-        materializationOrder.removeAll { !isKept($0.entryID) }
-        plainTextEligibility = plainTextEligibility.filter { isKept($0.key) }
+        if !materializationOrder.isEmpty {
+            materializationOrder.removeAll { !isKept($0.entryID) }
+        }
+        if !plainTextEligibility.isEmpty {
+            plainTextEligibility = plainTextEligibility.filter { isKept($0.key) }
+        }
+        syncSelectedSupportsPlainTextPaste()
     }
 
     private func upsertTagDefinition(
@@ -1777,12 +2124,10 @@ final class ClipboardHistoryPresentationModel {
     }
 
     private func replaceEntry(_ entry: ClipboardHistoryEntry) {
-        guard let index = entries.firstIndex(where: {
-            $0.id == entry.id
-        }) else {
+        guard let index = entryIndexByID[entry.id] else {
             return
         }
-        let payloadChanged = materializationIdentity(for: entries[index]) != materializationIdentity(for: entry)
+        let payloadChanged = !Self.payloadIdentityMatches(entries[index], entry)
         entries[index] = entry
         invalidateMaterializations(for: entry.id, payloadChanged: payloadChanged)
     }

@@ -33,7 +33,7 @@ struct ClipboardHistoryPopoverView: View {
                 content
             }
             if let previewID = selection.previewedID,
-                let entry = entries.first(where: { $0.id == previewID })
+                let entry = presentation.entry(for: previewID)
             {
                 PreviewOverlay(
                     entry: entry,
@@ -86,7 +86,7 @@ struct ClipboardHistoryPopoverView: View {
         .background(
             KeyboardMonitor(
                 selection: selection,
-                entries: entries,
+                presentation: presentation,
                 onCommit: { commit($0, plain: $1) },
                 onDismissPopover: onDismissPopover
             )
@@ -218,8 +218,12 @@ struct ClipboardHistoryPopoverView: View {
 
         @State private var materialization:
             ClipboardHistoryMaterialization?
+        @State private var previewImage: NSImage?
 
         var body: some View {
+            let materializationIdentity = presentation.materializationIdentity(
+                for: entry
+            )
             VStack(spacing: 0) {
                 HStack {
                     LocalizedText(.clipboardPreviewTitle).font(.headline)
@@ -234,7 +238,7 @@ struct ClipboardHistoryPopoverView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 Divider()
-                preview
+                preview(materializationIdentity: materializationIdentity)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(12)
             }
@@ -243,19 +247,34 @@ struct ClipboardHistoryPopoverView: View {
             .padding(8)
             .contentShape(Rectangle())
             .onTapGesture {}
-            .task(id: entry.id) {
-                materialization = await presentation.materialization(
+            .task(id: materializationIdentity) {
+                previewImage = presentation.cachedPreviewImage(
+                    forIdentity: materializationIdentity
+                )
+                let loaded = await presentation.materialization(
                     for: entry.id,
                     purpose: .preview,
                     recordsFailure: false
                 )
+                guard !Task.isCancelled else { return }
+                materialization = loaded
+                if previewImage == nil, let data = loaded?.firstBitmapData {
+                    let decoded = await presentation.decodedPreviewImage(
+                        from: data,
+                        forIdentity: materializationIdentity
+                    )
+                    guard !Task.isCancelled else { return }
+                    previewImage = decoded
+                }
             }
         }
 
         @ViewBuilder
-        private var preview: some View {
-            if let data = materialization?.firstBitmapData,
-                let image = NSImage(data: data)
+        private func preview(materializationIdentity: String) -> some View {
+            if let image = previewImage
+                ?? presentation.cachedPreviewImage(
+                    forIdentity: materializationIdentity
+                )
             {
                 Image(nsImage: image)
                     .resizable()
@@ -322,14 +341,14 @@ enum ClipboardHistoryPopoverKey: Equatable {
 
 private struct KeyboardMonitor: NSViewRepresentable {
     let selection: ClipboardHistorySelectionModel
-    let entries: [ClipboardHistoryEntry]
+    let presentation: ClipboardHistoryPresentationModel
     let onCommit: (ClipboardHistoryEntry, _ plain: Bool) -> Void
     let onDismissPopover: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             selection: selection,
-            entries: entries,
+            presentation: presentation,
             onCommit: onCommit,
             onDismissPopover: onDismissPopover
         )
@@ -351,7 +370,7 @@ private struct KeyboardMonitor: NSViewRepresentable {
         _ nsView: KeyHandlerView,
         context: Context
     ) {
-        context.coordinator.entries = entries
+        context.coordinator.presentation = presentation
         context.coordinator.onCommit = onCommit
         context.coordinator.onDismissPopover = onDismissPopover
         if let window = nsView.window, window.firstResponder !== nsView {
@@ -362,7 +381,7 @@ private struct KeyboardMonitor: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         let selection: ClipboardHistorySelectionModel
-        var entries: [ClipboardHistoryEntry]
+        var presentation: ClipboardHistoryPresentationModel
         /// Refreshed on every update. The menu bar remounts this view with a
         /// new presentation per history row while the coordinator lives on,
         /// so Return must not keep acting through the first mount's model.
@@ -371,12 +390,12 @@ private struct KeyboardMonitor: NSViewRepresentable {
 
         init(
             selection: ClipboardHistorySelectionModel,
-            entries: [ClipboardHistoryEntry],
+            presentation: ClipboardHistoryPresentationModel,
             onCommit: @escaping (ClipboardHistoryEntry, _ plain: Bool) -> Void,
             onDismissPopover: @escaping () -> Void
         ) {
             self.selection = selection
-            self.entries = entries
+            self.presentation = presentation
             self.onCommit = onCommit
             self.onDismissPopover = onDismissPopover
         }
@@ -413,7 +432,7 @@ private struct KeyboardMonitor: NSViewRepresentable {
 
         private var selectedEntry: ClipboardHistoryEntry? {
             guard let id = selection.selectedID else { return nil }
-            return entries.first { $0.id == id }
+            return presentation.entry(for: id)
         }
     }
 }

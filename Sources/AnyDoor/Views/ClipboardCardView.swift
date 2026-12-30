@@ -28,14 +28,14 @@ struct ClipboardCardView: View {
 
     @State private var previewMaterialization:
         ClipboardHistoryMaterialization?
-    @State private var hostMaterialization:
-        ClipboardHistoryMaterialization?
+    @State private var previewImage: NSImage?
 
     var body: some View {
+        let materializationIdentity = presentation.materializationIdentity(for: entry)
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            preview
+            preview(materializationIdentity: materializationIdentity)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             ClipboardSyncFileControls(entry: entry, presentation: presentation)
                 .padding(.horizontal, 8)
@@ -62,38 +62,103 @@ struct ClipboardCardView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(entry.presentationTitle)
-        .task(id: presentation.materializationIdentity(for: entry)) {
-            previewMaterialization = nil
-            hostMaterialization = nil
-            async let preview = presentation.materialization(
+        .task(id: materializationIdentity) {
+            let cachedImage = presentation.cachedPreviewImage(
+                forIdentity: materializationIdentity
+            )
+            previewImage = cachedImage
+            if presentation.cachedMaterialization(
+                for: entry.id,
+                purpose: .preview
+            ) == nil {
+                previewMaterialization = nil
+            }
+            let loadedPreview = await presentation.materialization(
                 for: entry.id,
                 purpose: .preview,
                 recordsFailure: false
             )
-            async let host = presentation.materialization(
-                for: entry.id,
-                purpose: .hostAction,
-                recordsFailure: false
-            )
-            let (loadedPreview, loadedHost) = await (preview, host)
             guard !Task.isCancelled else { return }
             previewMaterialization = loadedPreview
-            hostMaterialization = loadedHost
+            if (entry.presentationFacet == .image || entry.presentationFacet == .screenshot),
+                previewImage == nil,
+                let data = loadedPreview?.firstBitmapData
+            {
+                let decoded = await presentation.decodedPreviewImage(
+                    from: data,
+                    forIdentity: materializationIdentity
+                )
+                guard !Task.isCancelled else { return }
+                previewImage = decoded
+            }
         }
     }
 
-    private var pluginPayload: PluginClipboardPayload? {
-        guard let hostMaterialization else { return nil }
-        return ClipboardPluginPayloadMapper.payload(
-            from: hostMaterialization,
-            displayName: entry.presentationTitle
-        )
+    /// Lightweight payload used at right-click menu construction time so
+    /// plugin action discovery stays synchronous without decrypting full-res
+    /// `.hostAction` bitmaps on card mount.
+    private var probePluginPayload: PluginClipboardPayload? {
+        if let previewMaterialization,
+            let mapped = ClipboardPluginPayloadMapper.payload(
+                from: previewMaterialization,
+                displayName: entry.presentationTitle
+            )
+        {
+            return mapped
+        }
+        if entry.facets.contains(.image) || entry.facets.contains(.screenshot) {
+            return .bitmap(data: Data(), displayName: entry.presentationTitle)
+        }
+        return nil
+    }
+
+    private func invokePluginAction(
+        owner: NativePluginID,
+        action: PluginClipboardAction,
+        onPluginAction: @escaping (
+            NativePluginID,
+            PluginClipboardAction,
+            PluginClipboardPayload
+        ) -> Void
+    ) {
+        let entryID = entry.id
+        let displayName = entry.presentationTitle
+        let model = self.presentation
+        model.select(entryID)
+        Task { @MainActor in
+            guard let materialization = await model.materialization(
+                for: entryID,
+                purpose: .hostAction,
+                usesCache: false,
+                recordsFailure: true
+            ) else {
+                ClipboardHistoryActionFailurePresenter.present(
+                    model.actionFailure
+                )
+                return
+            }
+            guard let payload = ClipboardPluginPayloadMapper.payload(
+                from: materialization,
+                displayName: displayName
+            ) else {
+                ClipboardHistoryActionFailurePresenter.present(
+                    .operationUnavailable
+                )
+                return
+            }
+            onPluginAction(owner, action, payload)
+        }
     }
 
     private func makeContextMenu() -> NSMenu {
         if menuSuppressed() { return NSMenu() }
         let menu = NSMenu()
-        if hostMaterialization?.editableText != nil, let onEdit {
+        let canEdit = entry.hasTextConflict
+            || previewMaterialization?.editableText != nil
+            || (entry.facets.contains(.text)
+                && (entry.facets.contains(.image) || entry.facets.contains(.screenshot))
+                && presentation.supportsPlainTextPaste(for: entry.id))
+        if canEdit, let onEdit {
             menu.addItem(
                 ClosureMenuItem(
                     title: L(entry.hasTextConflict ? .clipboardTextConflict : .clipboardActionEdit),
@@ -111,16 +176,20 @@ struct ClipboardCardView: View {
                 )
             )
         }
-        if let onPluginAction, let pluginPayload {
+        if let onPluginAction, let probePayload = probePluginPayload {
             for (owner, action) in
-                PluginRegistry.shared.clipboardActions(for: pluginPayload)
+                PluginRegistry.shared.clipboardActions(for: probePayload)
             {
                 menu.addItem(
                     ClosureMenuItem(
                         title: L(raw: action.titleKey),
                         systemImage: action.symbol,
                         handler: {
-                            onPluginAction(owner, action, pluginPayload)
+                            invokePluginAction(
+                                owner: owner,
+                                action: action,
+                                onPluginAction: onPluginAction
+                            )
                         }
                     )
                 )
@@ -341,7 +410,7 @@ struct ClipboardCardView: View {
     }
 
     @ViewBuilder
-    private var preview: some View {
+    private func preview(materializationIdentity: String) -> some View {
         switch entry.presentationFacet {
         case .text, .link, .email, .qrCode, .ocr:
             Text(entry.previewText ?? "")
@@ -365,8 +434,10 @@ struct ClipboardCardView: View {
                         .padding(8)
                 }
         case .image, .screenshot:
-            if let data = previewMaterialization?.firstBitmapData,
-                let image = NSImage(data: data)
+            if let image = previewImage
+                ?? presentation.cachedPreviewImage(
+                    forIdentity: materializationIdentity
+                )
             {
                 imagePreview(image)
             } else {
@@ -376,11 +447,11 @@ struct ClipboardCardView: View {
             }
         case .video:
             VideoThumbnail(
-                urls: hostMaterialization?.fileURLs ?? [],
+                urls: previewMaterialization?.fileURLs ?? [],
                 title: entry.presentationTitle
             )
         case .file:
-            if let url = hostMaterialization?.fileURLs.first,
+            if let url = previewMaterialization?.fileURLs.first,
                 UTType(filenameExtension: url.pathExtension)?
                     .conforms(to: .image) == true
             {

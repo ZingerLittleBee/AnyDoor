@@ -8,10 +8,21 @@ struct ClipboardHistoryRow: View {
     let presentation: ClipboardHistoryPresentationModel
 
     @State private var preview: ClipboardHistoryMaterialization?
+    @State private var previewImage: NSImage?
+
+    private var needsPreviewMaterialization: Bool {
+        switch entry.presentationFacet {
+        case .color, .image, .screenshot:
+            true
+        case .text, .link, .email, .qrCode, .ocr, .video, .file:
+            false
+        }
+    }
 
     var body: some View {
+        let materializationIdentity = presentation.materializationIdentity(for: entry)
         HStack(spacing: 10) {
-            leading
+            leading(materializationIdentity: materializationIdentity)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.presentationTitle)
                     .lineLimit(1)
@@ -36,7 +47,21 @@ struct ClipboardHistoryRow: View {
             isSelected ? Color.accentColor.opacity(0.18) : .clear,
             in: .rect(cornerRadius: 6)
         )
-        .task(id: presentation.materializationIdentity(for: entry)) {
+        .task(id: materializationIdentity) {
+            guard needsPreviewMaterialization else {
+                preview = nil
+                previewImage = nil
+                return
+            }
+            let cachedImage = presentation.cachedPreviewImage(
+                forIdentity: materializationIdentity
+            )
+            previewImage = cachedImage
+            if entry.presentationFacet == .image || entry.presentationFacet == .screenshot,
+                cachedImage != nil
+            {
+                return
+            }
             let loaded = await presentation.materialization(
                 for: entry.id,
                 purpose: .preview,
@@ -44,11 +69,21 @@ struct ClipboardHistoryRow: View {
             )
             guard !Task.isCancelled else { return }
             preview = loaded
+            if (entry.presentationFacet == .image || entry.presentationFacet == .screenshot),
+                let data = loaded?.firstBitmapData
+            {
+                let decoded = await presentation.decodedPreviewImage(
+                    from: data,
+                    forIdentity: materializationIdentity
+                )
+                guard !Task.isCancelled else { return }
+                previewImage = decoded
+            }
         }
     }
 
     @ViewBuilder
-    private var leading: some View {
+    private func leading(materializationIdentity: String) -> some View {
         switch entry.presentationFacet {
         case .color:
             RoundedRectangle(cornerRadius: 4)
@@ -62,8 +97,10 @@ struct ClipboardHistoryRow: View {
                         )
                 )
         case .screenshot, .image:
-            if let data = preview?.firstBitmapData,
-                let image = NSImage(data: data)
+            if let image = previewImage
+                ?? presentation.cachedPreviewImage(
+                    forIdentity: materializationIdentity
+                )
             {
                 Image(nsImage: image)
                     .resizable()

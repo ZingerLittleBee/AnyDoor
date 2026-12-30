@@ -74,7 +74,7 @@ final class ClipboardWallState {
     var sourceFilterID: ClipboardHistorySourceID?
     var query = ""
     var isSearchFocused = false
-    private(set) var prefersInstantScroll = false
+    @ObservationIgnored private(set) var prefersInstantScroll = false
 
     enum TagDialog {
         case create(entryID: ClipboardHistoryEntryID)
@@ -104,7 +104,7 @@ final class ClipboardWallState {
     private let clock: any Clock<Duration>
     /// Shows the search-rebuild toasts. Injected so tests can read them.
     private let notify: @MainActor (ToastStyle) -> Void
-    private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
     /// Set while a rebuild the user started from the wall runs, so a
     /// rebuild that fails again can say so once it settles.
     @ObservationIgnored private var awaitsUserRebuild = false
@@ -147,12 +147,10 @@ final class ClipboardWallState {
     /// appending a page past the selection leaves this unchanged, so
     /// prefetching cannot yank the viewport back to the selected card.
     ///
-    /// This is an O(N) scan, so read it **once per body evaluation at the
-    /// container level**. Card highlighting compares `selectedID` instead;
-    /// reading this from every realized card is what made selection O(R×N).
+    /// Backed by `presentation.selectedIndex` (O(1) dictionary lookup) while
+    /// still observing `entries` and `selectedID`.
     var selectedIndex: Int? {
-        guard let selectedID = presentation.selectedID else { return nil }
-        return items.firstIndex { $0.id == selectedID }
+        presentation.selectedIndex
     }
 
     /// How many cards past the window anchor the wall materializes as real
@@ -219,7 +217,7 @@ final class ClipboardWallState {
     /// materialization updates — then grown in slices by
     /// `expandMountAfterOpening()` until the full sticky window takes over.
     private(set) var mountRadius: Int?
-    private var mountExpansionTask: Task<Void, Never>?
+    @ObservationIgnored private var mountExpansionTask: Task<Void, Never>?
 
     func beginConstrainedMount(radius: Int = ClipboardWallState.openingRadius) {
         mountExpansionTask?.cancel()

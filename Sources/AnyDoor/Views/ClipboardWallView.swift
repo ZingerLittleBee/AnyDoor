@@ -168,6 +168,13 @@ struct ClipboardWallView: View {
             guard state.isWaitingForSearchIndex else { return }
             await state.followSearchIndexRebuild()
         }
+        // Only the selected card needs the ⌥↵ plain-text hint; probing it
+        // here via `.plainTextPaste` avoids eager full-res `.hostAction`
+        // materializations across all mounted cards.
+        .task(id: selectedPlainTextTaskID) {
+            guard let selected = state.selectedItem else { return }
+            await state.presentation.ensurePlainTextEligibility(for: selected)
+        }
         .onChange(of: state.presentation.tags) { _, newTags in
             state.setCategories(ClipboardCategoryOrder.apply(
                 to: ClipboardWallState.order(tags: newTags)))
@@ -929,6 +936,12 @@ struct ClipboardWallView: View {
         Task { await state.presentation.loadNextPage() }
     }
 
+    private var selectedPlainTextTaskID: String? {
+        state.selectedItem.map {
+            state.presentation.materializationIdentity(for: $0)
+        }
+    }
+
     private var hints: some View {
         // The hint row stays centred, as it was before the count existed; the
         // count is an overlay pinned to the trailing edge so adding it never
@@ -941,11 +954,7 @@ struct ClipboardWallView: View {
             hint("⌘K", .clipboardHintFilterSource)
             hint("⌥", .clipboardHintEditCategories)
             hint("↵", copyOnly ? .clipboardHintCopy : .clipboardHintPaste)
-            if let selectedID = state.presentation.selectedID,
-                state.presentation.supportsPlainTextPaste(
-                    for: selectedID
-                )
-            {
+            if state.presentation.selectedSupportsPlainTextPaste {
                 hint(
                     "⌥↵",
                     copyOnly ? .clipboardHintCopyPlain : .clipboardHintPastePlain
@@ -1023,7 +1032,7 @@ struct ClipboardWallView: View {
                         LocalizedText(.clipboardTagChooseIdentity).font(.caption)
                         ForEach(ambiguousTagChoices, id: \.id) { tag in
                             Button(state.presentation.tagTitle(tag.id)) {
-                                if let entry = state.presentation.entries.first(where: { $0.id == entryID }),
+                                if let entry = state.presentation.entry(for: entryID),
                                    !entry.tagIDs.contains(tag.id) {
                                     onToggleTag(entry, tag.id)
                                 }
