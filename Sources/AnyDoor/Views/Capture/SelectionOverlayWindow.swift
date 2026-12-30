@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import QuartzCore
 import SwiftUI
 
 /// Presents a full-screen, non-activating selection overlay over a pre-captured
@@ -18,6 +19,21 @@ final class SelectionOverlayWindow {
 
     init(targetResolver: any SmartCaptureTargetResolving = AccessibilityCaptureTargetResolver()) {
         self.targetResolver = targetResolver
+    }
+
+    /// Even-odd cutout path for the GPU-composited dim `CAShapeLayer`: fills
+    /// `bounds` outside `cutout` so the static frozen `CALayer` shines through
+    /// at full brightness inside `cutout` without re-blitting the screenshot.
+    static func makeDimCutoutPath(bounds: CGRect, cutout: CGRect?) -> CGPath {
+        let path = CGMutablePath()
+        path.addRect(bounds)
+        if let cutout {
+            let clipped = cutout.intersection(bounds)
+            if !clipped.isNull, !clipped.isEmpty {
+                path.addRect(clipped)
+            }
+        }
+        return path
     }
 
     /// Presents a selection overlay on every supplied display (each backed by its
@@ -110,6 +126,7 @@ final class SelectionOverlayWindow {
     private func finish(_ result: SelectionResult) {
         for p in panels {
             (p.contentView as? SelectionOverlayView)?.stopResolving()
+            p.contentView = nil
             p.orderOut(nil)
         }
         panels.removeAll()
@@ -123,6 +140,25 @@ final class SelectionOverlayWindow {
 /// Esc / arrow-key events without activating the app.
 private final class SelectionPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+}
+
+/// Layer-backed subview that never intercepts pointer hit-testing.
+private final class PassThroughLayerView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// Lightweight transparent overlay drawing only selection chrome (border, handles,
+/// dimension label, smart hint, and active-drag crosshair/loupe) above the GPU-backed
+/// frozen screenshot and even-odd dim `CAShapeLayer`.
+private final class SelectionChromeView: NSView {
+    var onDraw: ((CGContext) -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        onDraw?(ctx)
+    }
 }
 
 private final class SelectionOverlayView: NSView {
@@ -189,6 +225,23 @@ private final class SelectionOverlayView: NSView {
     private static let loupeSize: CGFloat = 120
     private static let loupeSourcePoints: CGFloat = 24
 
+    private static let disabledLayerActions: [String: any CAAction] = [
+        "bounds": NSNull(),
+        "position": NSNull(),
+        "frame": NSNull(),
+        "path": NSNull(),
+        "contents": NSNull(),
+        "hidden": NSNull(),
+    ]
+
+    private let backdropView = PassThroughLayerView()
+    private let frozenLayer = CALayer()
+    private let dimLayer = CAShapeLayer()
+    private let chromeView = SelectionChromeView()
+    private var lastDimBounds: CGRect = .null
+    private var lastDimCutout: CGRect?
+    private var hasInitializedDimPath = false
+
     init(
         mode: CaptureMode,
         screenFrame: CGRect,
@@ -210,6 +263,38 @@ private final class SelectionOverlayView: NSView {
         self.currentRect = (mode == .region) ? initialRect : .zero
         self.mouseLocation = CGPoint(x: screenFrame.width / 2, y: screenFrame.height / 2)
         super.init(frame: NSRect(origin: .zero, size: screenFrame.size))
+        wantsLayer = true
+
+        // 1. Static GPU-backed frozen screenshot + even-odd dim cutout layer.
+        // The 4K/5K bitmap is uploaded once and never redrawn or double-blitted
+        // during selection drags or hover moves.
+        backdropView.frame = bounds
+        backdropView.wantsLayer = true
+
+        frozenLayer.contents = frozen
+        frozenLayer.contentsGravity = .resize
+        frozenLayer.contentsScale = backingScale
+        frozenLayer.isOpaque = true
+        frozenLayer.actions = Self.disabledLayerActions
+        frozenLayer.frame = bounds
+
+        dimLayer.fillRule = .evenOdd
+        dimLayer.fillColor = NSColor.black.withAlphaComponent(0.35).cgColor
+        dimLayer.actions = Self.disabledLayerActions
+        dimLayer.frame = bounds
+
+        backdropView.layer?.addSublayer(frozenLayer)
+        backdropView.layer?.addSublayer(dimLayer)
+        addSubview(backdropView)
+
+        // 2. Lightweight transparent chrome layer above the dim cutout.
+        chromeView.frame = bounds
+        chromeView.wantsLayer = true
+        chromeView.layer?.isOpaque = false
+        chromeView.layer?.backgroundColor = NSColor.clear.cgColor
+        chromeView.onDraw = { [weak self] ctx in self?.drawChrome(in: ctx) }
+        addSubview(chromeView)
+
         let area = NSTrackingArea(
             rect: bounds,
             options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
@@ -218,13 +303,17 @@ private final class SelectionOverlayView: NSView {
         addTrackingArea(area)
         hoverController.onResolution = { [weak self] resolution in
             guard let self, self.isSmartHover, self.smartSelection.pressOrigin == nil else { return }
+            let previousTarget = self.smartSelection.selectedTarget
+            let previousFallback = self.fallbackReason
             self.smartSelection.update(targets: resolution.targets)
             self.fallbackReason = resolution.fallbackReason
-            self.needsDisplay = true
+            if self.smartSelection.selectedTarget != previousTarget || self.fallbackReason != previousFallback {
+                self.refreshVisuals()
+            }
         }
         NSCursor.crosshair.set()
-        // Build the attached toolbar only for the unified region entry; the
-        // standalone window overlay has no toolbar.
+        // 3. Build the attached toolbar only for the unified region entry; the
+        // standalone window overlay has no toolbar. Added last so it stays above chrome.
         if mode == .region {
             let host = NSHostingView(rootView: CaptureSelectionToolbar(active: .region) { [weak self] picked in
                 self?.toolbarPicked(picked)
@@ -234,6 +323,7 @@ private final class SelectionOverlayView: NSView {
             toolbarHost = host
         }
         layoutToolbar()
+        refreshVisuals()
     }
     required init?(coder: NSCoder) { fatalError() }
     override var acceptsFirstResponder: Bool { true }
@@ -251,8 +341,41 @@ private final class SelectionOverlayView: NSView {
         lastHoverPoint = nil
     }
 
+    private var currentCutoutRect: CGRect? {
+        if isSmartHover {
+            guard let target = smartSelection.selectedTarget else { return nil }
+            let local = localRect(forCGWindow: target.globalFrame).intersection(bounds)
+            return (!local.isNull && !local.isEmpty) ? local : nil
+        }
+        if mode == .region, !currentRect.isEmpty {
+            return currentRect
+        }
+        return nil
+    }
+
+    private func updateDimLayerIfNeeded() {
+        let cutout = currentCutoutRect
+        if hasInitializedDimPath, lastDimBounds == bounds, lastDimCutout == cutout {
+            return
+        }
+        hasInitializedDimPath = true
+        lastDimBounds = bounds
+        lastDimCutout = cutout
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dimLayer.path = SelectionOverlayWindow.makeDimCutoutPath(bounds: bounds, cutout: cutout)
+        CATransaction.commit()
+    }
+
+    private func refreshVisuals() {
+        updateDimLayerIfNeeded()
+        chromeView.needsDisplay = true
+    }
+
     private func requestHover(at local: CGPoint) {
         guard isSmartHover, smartSelection.pressOrigin == nil else { return }
+        let previousTarget = smartSelection.selectedTarget
+        let previousFallback = fallbackReason
         if local != lastHoverPoint {
             // Never let a click capture the candidate from an older pointer
             // location while the next AX query is still in flight.
@@ -268,7 +391,9 @@ private final class SelectionOverlayView: NSView {
             smartSelection.update(targets: window.map {
                 [SmartCaptureTarget(kind: .window(id: $0.id), globalFrame: $0.frame)]
             } ?? [])
-            needsDisplay = true
+            if smartSelection.selectedTarget != previousTarget || fallbackReason != previousFallback {
+                refreshVisuals()
+            }
             return
         }
         hoverController.request(
@@ -276,7 +401,9 @@ private final class SelectionOverlayView: NSView {
             screenFrame: SelectionGeometry.cgGlobalRect(fromAppKit: screenFrame, flipHeight: totalHeightFlip()),
             windows: windows
         )
-        needsDisplay = true
+        if smartSelection.selectedTarget != previousTarget || fallbackReason != previousFallback {
+            refreshVisuals()
+        }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -288,8 +415,11 @@ private final class SelectionOverlayView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         guard smartSelection.pressOrigin == nil else { return }
+        let hadVisualHover = smartSelection.selectedTarget != nil || fallbackReason != nil
         stopResolving()
-        needsDisplay = true
+        if hadVisualHover {
+            refreshVisuals()
+        }
     }
 
     // Keep the crosshair cursor while the pointer is over the overlay; AppKit
@@ -337,24 +467,13 @@ private final class SelectionOverlayView: NSView {
 
     // MARK: - Drawing
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        // The frozen still is the whole display in pixels; `bounds` is the screen
-        // size in points. Drawing into `bounds` scales the pixel image down to
-        // points, which is correct.
-        ctx.draw(frozen, in: bounds)
-        // Dim everything.
-        ctx.setFillColor(NSColor.black.withAlphaComponent(0.35).cgColor)
-        ctx.fill(bounds)
-
+    private func drawChrome(in ctx: CGContext) {
         if isSmartHover {
             if let target = smartSelection.selectedTarget {
                 let local = localRect(forCGWindow: target.globalFrame).intersection(bounds)
-                ctx.saveGState()
-                ctx.clip(to: local)
-                ctx.draw(frozen, in: bounds)
-                ctx.restoreGState()
-                drawSelectionChrome(local, ctx: ctx)
+                if !local.isNull, !local.isEmpty {
+                    drawSelectionChrome(local, ctx: ctx)
+                }
             }
             drawSmartHint(ctx: ctx)
             return
@@ -363,12 +482,6 @@ private final class SelectionOverlayView: NSView {
         switch mode {
         case .region:
             if !currentRect.isEmpty {
-                // Punch the selection back to full brightness by re-drawing the
-                // bright frozen image clipped to the selection only.
-                ctx.saveGState()
-                ctx.clip(to: currentRect)
-                ctx.draw(frozen, in: bounds)
-                ctx.restoreGState()
                 drawSelectionChrome(currentRect, ctx: ctx)
                 drawHandles(currentRect, ctx: ctx)
             }
@@ -747,7 +860,7 @@ private final class SelectionOverlayView: NSView {
         case 48: // Tab / Shift-Tab cycle out to parents or back toward the hit.
             guard isSmartHover else { return }
             smartSelection.cycle(backwards: event.modifierFlags.contains(.shift))
-            needsDisplay = true
+            refreshVisuals()
         case 123, 124, 125, 126: // arrow keys nudge/resize an existing selection
             handleArrowKey(event)
         default:
@@ -774,7 +887,7 @@ private final class SelectionOverlayView: NSView {
         } else {
             currentRect = SelectionGeometry.moved(currentRect, dx: dx, dy: dy, in: bounds)
         }
-        needsDisplay = true
+        refreshVisuals()
         layoutToolbar()
     }
 
@@ -850,7 +963,7 @@ private final class SelectionOverlayView: NSView {
         layoutToolbar()     // hides the toolbar (mode != .region)
         NSCursor.crosshair.set()
         resolveInitialHover()
-        needsDisplay = true
+        refreshVisuals()
     }
 
     /// Esc from a toolbar-entered window sub-mode returns to region selection.
@@ -859,11 +972,19 @@ private final class SelectionOverlayView: NSView {
         mode = .region
         layoutToolbar()     // re-shows the toolbar
         resolveInitialHover()
-        needsDisplay = true
+        refreshVisuals()
     }
 
     override func layout() {
         super.layout()
+        backdropView.frame = bounds
+        chromeView.frame = bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        frozenLayer.frame = bounds
+        dimLayer.frame = bounds
+        CATransaction.commit()
+        updateDimLayerIfNeeded()
         layoutToolbar()
     }
 }

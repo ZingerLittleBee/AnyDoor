@@ -21,14 +21,11 @@ final class ScrollCaptureSession {
     private var keyMonitor: Any?
     private var trailingTimer: Timer?
     private var lastGrab = Date.distantPast
-    private var lastPreviewComposite = Date.distantPast
     private var onEnd: (() -> Void)?
     private var active = false
 
-    /// Min interval between live-preview recomposites. Rebuilding the full
-    /// stitched bitmap gets costly as the page grows, and the preview doesn't
-    /// need every ~0.06s grab; the final composite at finishSession is full.
-    private static let previewComposeInterval: TimeInterval = 0.15
+    /// Max pixel width for live-scroll preview strips (2x Retina for the ~292 pt preview column).
+    private static let previewMaxWidth = 600
 
     private init() {}
 
@@ -40,7 +37,6 @@ final class ScrollCaptureSession {
         self.viewport = viewport
         self.onEnd = onEnd
         self.accumulator = ScrollStitchAccumulator()
-        self.lastPreviewComposite = .distantPast
         self.primaryMaxY = NSScreen.screens.first?.frame.maxY ?? viewport.maxY
 
         // Preview first, then outline ordered above it, so the below-preview grab
@@ -77,15 +73,19 @@ final class ScrollCaptureSession {
         let cg = CGRect(x: viewport.minX, y: primaryMaxY - viewport.maxY,
                         width: viewport.width, height: viewport.height)
         guard let frame = LegacyScreenCapture.belowWindow(CGWindowID(previewWindow.windowNumber), bounds: cg) else { return }
-        guard acc.ingest(frame) else { return }
+        guard let accepted = acc.ingestReturningSlice(frame) else { return }
 
-        // Throttle the live-preview recomposite (the full-bitmap rebuild is the
-        // hot per-frame cost); the resting trailing grab is >0.15s after a scroll
-        // stops, so the settled preview is always current.
-        let now = Date()
-        if now.timeIntervalSince(lastPreviewComposite) >= Self.previewComposeInterval, let img = acc.composite() {
-            lastPreviewComposite = now
-            previewWindow.updatePreview(NSImage(cgImage: img, size: .zero), heightPx: acc.totalHeight)
+        // Downscale only the newly accepted slice once for the preview panel;
+        // full-resolution `acc.composite()` is reserved strictly for `finishSession(deliver: true)`.
+        if let thumb = ScrollCaptureEngine.downscaleForPreview(accepted.image, maxWidth: Self.previewMaxWidth) {
+            let previewImage = NSImage(cgImage: thumb, size: NSSize(width: thumb.width, height: thumb.height))
+            previewWindow.appendPreviewSlice(
+                previewImage,
+                placement: accepted.placement,
+                totalHeightPx: acc.totalHeight
+            )
+        } else {
+            previewWindow.updateHeight(acc.totalHeight)
         }
 
         // Stop accumulating once the runaway memory guards trip; deliver what we

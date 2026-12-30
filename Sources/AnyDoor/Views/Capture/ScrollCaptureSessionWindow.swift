@@ -8,14 +8,13 @@ import SwiftUI
 @MainActor
 final class ScrollCaptureSessionWindow {
     private var panel: NSPanel?
-    private let model = ScrollCaptureSessionModel()
+    let model = ScrollCaptureSessionModel()
 
     /// 0 until presented; the window number the session passes to the below-window grab.
     var windowNumber: Int { panel?.windowNumber ?? 0 }
 
     func present(viewport: CGRect, onDone: @escaping () -> Void, onCancel: @escaping () -> Void) {
-        model.image = nil
-        model.heightPx = 0
+        model.reset()
         model.onDone = onDone
         model.onCancel = onCancel
         guard panel == nil else { return }
@@ -40,24 +39,57 @@ final class ScrollCaptureSessionWindow {
         panel = p
     }
 
-    func updatePreview(_ image: NSImage, heightPx: Int) {
-        model.image = image
+    func appendPreviewSlice(
+        _ image: NSImage,
+        placement: ScrollStitchAccumulator.IngestPlacement,
+        totalHeightPx: Int
+    ) {
+        let slice = ScrollPreviewSlice(image: image)
+        switch placement {
+        case .seed:
+            model.previewSlices = [slice]
+        case .appendBottom:
+            model.previewSlices.append(slice)
+        case .prependTop:
+            model.previewSlices.insert(slice, at: 0)
+        }
+        model.lastPlacement = placement
+        model.heightPx = totalHeightPx
+    }
+
+    func updateHeight(_ heightPx: Int) {
         model.heightPx = heightPx
     }
 
     func dismiss() {
+        panel?.contentView = nil
         panel?.orderOut(nil)
         panel = nil
+        model.reset()
     }
+}
+
+struct ScrollPreviewSlice: Identifiable {
+    let id = UUID()
+    let image: NSImage
 }
 
 @MainActor
 @Observable
 final class ScrollCaptureSessionModel {
-    var image: NSImage?
+    var previewSlices: [ScrollPreviewSlice] = []
     var heightPx: Int = 0
+    var lastPlacement: ScrollStitchAccumulator.IngestPlacement = .appendBottom
     var onDone: (() -> Void)?
     var onCancel: (() -> Void)?
+
+    func reset() {
+        previewSlices.removeAll(keepingCapacity: false)
+        heightPx = 0
+        lastPlacement = .appendBottom
+        onDone = nil
+        onCancel = nil
+    }
 }
 
 private struct ScrollCaptureSessionView: View {
@@ -71,23 +103,24 @@ private struct ScrollCaptureSessionView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    Group {
-                        if let image = model.image {
-                            Image(nsImage: image)
+                    LazyVStack(spacing: 0) {
+                        Color.clear.frame(height: 1).id("top")
+                        ForEach(model.previewSlices) { slice in
+                            Image(nsImage: slice.image)
                                 .resizable()
                                 .scaledToFit()
                                 .frame(maxWidth: .infinity)
-                        } else {
-                            Color.clear.frame(height: 1)
                         }
+                        Color.clear.frame(height: 1).id("bottom")
                     }
-                    .id("bottom")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .controlBackgroundColor))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .onChange(of: model.heightPx) { _, _ in
-                    withAnimation(.linear(duration: 0.1)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    let target = model.lastPlacement == .prependTop ? "top" : "bottom"
+                    let anchor: UnitPoint = model.lastPlacement == .prependTop ? .top : .bottom
+                    withAnimation(.linear(duration: 0.1)) { proxy.scrollTo(target, anchor: anchor) }
                 }
             }
 

@@ -145,14 +145,20 @@ struct AnnotationCanvasView: NSViewRepresentable {
         // Re-read tool/style/revision-driven state and redraw.
         nsView.syncFromModel()
     }
+
+    static func dismantleNSView(_ nsView: CanvasNSView, coordinator: Void) {
+        nsView.teardown()
+    }
 }
 
 /// The interactive drawing surface. Flipped (top-left origin) so view points map
-/// cleanly onto image pixel space. Renders the document each draw and overlays the
-/// in-progress crop chrome.
+/// cleanly onto image pixel space. Caches a viewport-scaled backing of the base
+/// image + committed elements and draws only the active element and crop chrome
+/// per interactive frame; full-res rendering is reserved for `exportImage()`.
 final class CanvasNSView: NSView {
     private let model: AnnotationEditorModel
     private var dragOrigin: CGPoint?          // in image space
+    private var creatingElementID: UUID?      // newly created element being dragged
     private var draggingElementID: UUID?      // select-move target
     private var selectMoveLastPoint: CGPoint? // in image space
     private var selectDidMove = false
@@ -164,6 +170,20 @@ final class CanvasNSView: NSView {
     private var activeTextField: NSTextField?
     private var lastRevision = -1
     private var wasCropSessionActive = false
+
+    private struct BackingCacheKey: Equatable {
+        let baseImageID: UInt
+        let shownRect: CGRect
+        let pixelWidth: Int
+        let pixelHeight: Int
+    }
+
+    private var backingImage: NSImage?
+    private var backingKey: BackingCacheKey?
+    private var backingCommittedElements: [AnnotationElement] = []
+    private(set) var backingRebuildCountForTesting: Int = 0
+
+    private var activeDragElementID: UUID? { draggingElementID ?? creatingElementID }
 
     private enum CropDragState {
         case handle(CropHandle, initialRect: CGRect, presetAspectRatio: CGFloat?)
@@ -185,6 +205,24 @@ final class CanvasNSView: NSView {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            teardown()
+        }
+    }
+
+    func teardown() {
+        invalidateBackingCache()
+        AnnotationRenderer.clearProcessCache()
+    }
+
+    func invalidateBackingCache() {
+        backingImage = nil
+        backingKey = nil
+        backingCommittedElements.removeAll(keepingCapacity: false)
+    }
 
     func syncFromModel() {
         let isCropSessionActive = model.isCropSessionActive
@@ -227,15 +265,86 @@ final class CanvasNSView: NSView {
         AnnotationGeometry.viewToImage(p, fitted: fittedRect, shownRect: shownRect)
     }
 
+    private func viewportBackingImage(for fitted: CGRect) -> NSImage? {
+        let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let pixelW = max(1, Int((fitted.width * scale).rounded()))
+        let pixelH = max(1, Int((fitted.height * scale).rounded()))
+        let currentShown = shownRect
+        let excludedID = activeDragElementID
+        let key = BackingCacheKey(
+            baseImageID: UInt(bitPattern: Unmanaged.passUnretained(model.document.baseImage).toOpaque()),
+            shownRect: currentShown,
+            pixelWidth: pixelW,
+            pixelHeight: pixelH
+        )
+
+        if let cached = backingImage,
+           backingKey == key,
+           Self.committedElementsMatch(
+               documentElements: model.document.elements,
+               excluding: excludedID,
+               cached: backingCommittedElements
+           ) {
+            return cached
+        }
+
+        guard let cg = AnnotationRenderer.renderViewportBacking(
+            baseImage: model.document.baseImage,
+            elements: model.document.elements,
+            excludingElementID: excludedID,
+            shownRect: currentShown,
+            outputPixelSize: CGSize(width: pixelW, height: pixelH)
+        ) else {
+            return nil
+        }
+
+        let image = NSImage(cgImage: cg, size: fitted.size)
+        backingImage = image
+        backingKey = key
+        backingCommittedElements = excludedID == nil
+            ? model.document.elements
+            : model.document.elements.filter { $0.id != excludedID }
+        backingRebuildCountForTesting += 1
+        return image
+    }
+
+    private static func committedElementsMatch(
+        documentElements: [AnnotationElement],
+        excluding excludedID: UUID?,
+        cached: [AnnotationElement]
+    ) -> Bool {
+        var cachedIndex = 0
+        let cachedCount = cached.count
+        for element in documentElements {
+            if element.id == excludedID { continue }
+            guard cachedIndex < cachedCount, element == cached[cachedIndex] else {
+                return false
+            }
+            cachedIndex += 1
+        }
+        return cachedIndex == cachedCount
+    }
+
     // MARK: - Drawing
 
     override func draw(_ dirtyRect: NSRect) {
         let fitted = fittedRect
-        guard fitted.width > 0 else { return }
+        guard fitted.width > 0, fitted.height > 0 else { return }
         // During crop sessions the full image is shown so a previous crop can be
         // expanded non-destructively. Otherwise the committed crop stays zoomed in.
-        if let cg = AnnotationRenderer.render(model.document, applyCrop: !model.isCropSessionActive) {
-            NSImage(cgImage: cg, size: shownRect.size).draw(in: fitted)
+        if let backing = viewportBackingImage(for: fitted) {
+            backing.draw(in: fitted)
+        }
+        if let activeID = activeDragElementID,
+           let activeElement = model.document.elements.first(where: { $0.id == activeID }),
+           let ctx = NSGraphicsContext.current?.cgContext {
+            AnnotationRenderer.drawElement(
+                activeElement,
+                baseImage: model.document.baseImage,
+                in: ctx,
+                fitted: fitted,
+                shownRect: shownRect
+            )
         }
         if let session = model.cropSession, session.rect.width > 0, session.rect.height > 0 {
             drawCropChrome(session: session, fitted: fitted)
@@ -370,16 +479,16 @@ final class CanvasNSView: NSView {
             }
         case .arrow, .line:
             dragOrigin = p
-            model.document.add(AnnotationElement(kind: tool == .arrow ? .arrow(from: p, to: p) : .line(from: p, to: p), style: style))
+            creatingElementID = model.document.add(AnnotationElement(kind: tool == .arrow ? .arrow(from: p, to: p) : .line(from: p, to: p), style: style))
             model.noteMutation()
         case .freehand, .highlighter:
             pathPoints = [p]
             let kind: AnnotationElement.Kind = tool == .freehand ? .freehand(pathPoints) : .highlighter(pathPoints)
-            model.document.add(AnnotationElement(kind: kind, style: style))
+            creatingElementID = model.document.add(AnnotationElement(kind: kind, style: style))
             model.noteMutation()
         case .rectangle, .ellipse, .blur, .pixelate, .redaction:
             dragOrigin = p
-            model.document.add(AnnotationElement(kind: rectKind(tool, CGRect(origin: p, size: .zero)), style: style))
+            creatingElementID = model.document.add(AnnotationElement(kind: rectKind(tool, CGRect(origin: p, size: .zero)), style: style))
             model.noteMutation()
         case .crop:
             break
@@ -440,6 +549,7 @@ final class CanvasNSView: NSView {
             break
         }
         dragOrigin = nil
+        creatingElementID = nil
         draggingElementID = nil
         selectMoveLastPoint = nil
         pathPoints = []

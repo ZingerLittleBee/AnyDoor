@@ -50,6 +50,41 @@ enum ScrollCaptureEngine {
         return sigs
     }
 
+    /// Copies a horizontal strip (`topRow ..< topRow + height`, top-left pixel origin)
+    /// into a standalone compact `CGImage`, releasing the full-viewport source image's
+    /// `CGDataProvider` backing store.
+    nonisolated static func detachedSlice(from image: CGImage, topRow: Int, height: Int) -> CGImage? {
+        let w = image.width
+        guard w > 0, height > 0, topRow >= 0, topRow + height <= image.height else { return nil }
+        let cropRect = CGRect(x: 0, y: topRow, width: w, height: height)
+        guard let cropped = image.cropping(to: cropRect) else { return nil }
+        guard let ctx = CGContext(
+            data: nil, width: w, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: w, height: height))
+        return ctx.makeImage()
+    }
+
+    /// Downscales `image` so its width is at most `maxWidth` pixels (preserving aspect
+    /// ratio, minimum 1 px height) for lightweight live-scroll preview strips.
+    nonisolated static func downscaleForPreview(_ image: CGImage, maxWidth: Int = 600) -> CGImage? {
+        let srcW = image.width, srcH = image.height
+        guard srcW > 0, srcH > 0, maxWidth > 0 else { return nil }
+        if srcW <= maxWidth { return image }
+        let scale = Double(maxWidth) / Double(srcW)
+        let dstH = max(1, Int((Double(srcH) * scale).rounded()))
+        guard let ctx = CGContext(
+            data: nil, width: maxWidth, height: dstH, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: maxWidth, height: dstH))
+        return ctx.makeImage()
+    }
+
     /// Stacks pixel slices top-to-bottom into one tall image.
     nonisolated static func composite(slices: [(image: CGImage, height: Int)]) -> CGImage? {
         guard let width = slices.first?.image.width, width > 0 else { return nil }
