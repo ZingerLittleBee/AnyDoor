@@ -72,11 +72,46 @@ public final class ScriptPluginRuntime {
         packages[package.id] = package
     }
 
-    /// Unload a plugin and tear down its context. Its private key-value store on
-    /// disk is untouched, so a later reload of the same id finds the data.
+    /// Unload a plugin, tear down its context, and flush any coalesced store
+    /// writes synchronously so a subsequent reload finds the data immediately.
+    /// Its private key-value store on disk is untouched.
     public func unload(_ id: ScriptPluginID) {
         contexts.removeValue(forKey: id)?.teardown()
         packages.removeValue(forKey: id)
+    }
+
+    /// Unload a plugin, tear down its context, and flush any coalesced store
+    /// writes asynchronously off the main actor before returning.
+    public func unloadAndFlush(_ id: ScriptPluginID) async {
+        let context = contexts.removeValue(forKey: id)
+        packages.removeValue(forKey: id)
+        await context?.teardownAndFlush()
+    }
+
+    /// Flush all active plugins' coalesced key-value stores asynchronously.
+    public func flushAllStores() async {
+        let activeContexts = Array(contexts.values)
+        for context in activeContexts {
+            await context.flushStore()
+        }
+    }
+
+    /// Flush all active plugins' coalesced key-value stores synchronously
+    /// (for app termination).
+    public func flushAllStoresSync() {
+        for context in contexts.values {
+            context.flushStoreSync()
+        }
+    }
+
+    /// Number of lazily instantiated plugin execution contexts currently alive.
+    public var activeContextCount: Int {
+        contexts.count
+    }
+
+    /// Whether a plugin's `JSContext` container has been lazily instantiated.
+    public func hasActiveContext(for id: ScriptPluginID) -> Bool {
+        contexts[id] != nil
     }
 
     public func isLoaded(_ id: ScriptPluginID) -> Bool {
