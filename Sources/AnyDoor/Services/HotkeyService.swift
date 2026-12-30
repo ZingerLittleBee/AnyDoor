@@ -13,6 +13,9 @@ import PluginSupport
 final class HotkeyService {
     static let shared = HotkeyService()
 
+    static let watchdogInterval: TimeInterval = 30
+    static let watchdogTolerance: TimeInterval = 5
+
     fileprivate nonisolated(unsafe) var eventTap: CFMachPort?
     private nonisolated(unsafe) var runLoopSource: CFRunLoopSource?
 
@@ -21,6 +24,21 @@ final class HotkeyService {
 
     private var watchdogTimer: Timer?
     private var isSuspended = false
+
+    /// Optional observer notified immediately when tap start/restart changes tap health.
+    var onTapHealthChanged: (@MainActor () -> Void)?
+
+    var isWatchdogActive: Bool {
+        watchdogTimer?.isValid == true
+    }
+
+    var watchdogTimerInterval: TimeInterval? {
+        watchdogTimer?.isValid == true ? watchdogTimer?.timeInterval : nil
+    }
+
+    var watchdogTimerTolerance: TimeInterval? {
+        watchdogTimer?.isValid == true ? watchdogTimer?.tolerance : nil
+    }
 
     /// Dispatcher injected at bootstrap. The callback packs the matched action and the
     /// dispatcher decides what to do with it.
@@ -165,6 +183,7 @@ final class HotkeyService {
         ) else {
             print("AnyDoor: Failed to create event tap. AX granted: \(AXIsProcessTrusted())")
             consecutiveRestartFailures += 1
+            onTapHealthChanged?()
             return
         }
 
@@ -174,6 +193,7 @@ final class HotkeyService {
         CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         startWatchdog()
+        onTapHealthChanged?()
         print("AnyDoor: Event tap started")
     }
 
@@ -225,9 +245,21 @@ final class HotkeyService {
         start()
     }
 
+    fileprivate func handleInlineReenableFailure() {
+        guard !isSuspended else { return }
+        restart()
+    }
+
     private func startWatchdog() {
         watchdogTimer?.invalidate()
-        watchdogTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(
+            withTimeInterval: Self.watchdogInterval,
+            repeats: true
+        ) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
             // Run synchronously on the main thread via MainThreadIsolation rather
             // than MainActor.assumeIsolated. assumeIsolated performs a
             // swift_task_isCurrentExecutor identity check that can fault on the
@@ -235,13 +267,15 @@ final class HotkeyService {
             // ScreenCaptureKit capture leaves the thread's executor tracking
             // dangling). The helper skips that check, so it is safe here.
             MainThreadIsolation.run {
-                guard let self, let tap = self.eventTap else { return }
+                guard let tap = self.eventTap else { return }
                 if !self.isSuspended && !CGEvent.tapIsEnabled(tap: tap) {
                     print("AnyDoor: Watchdog detected disabled tap, restarting")
                     self.restart()
                 }
             }
         }
+        timer.tolerance = Self.watchdogTolerance
+        watchdogTimer = timer
     }
 
     static var hasAccessibilityPermission: Bool { AXIsProcessTrusted() }
@@ -407,6 +441,11 @@ private func hotkeyCallback(
         print("AnyDoor: Tap disabled by \(reason), inline re-enable")
         if let tap = service.eventTap {
             CGEvent.tapEnable(tap: tap, enable: true)
+            if !CGEvent.tapIsEnabled(tap: tap) {
+                Task { @MainActor [weak service] in
+                    service?.handleInlineReenableFailure()
+                }
+            }
         }
         return Unmanaged.passUnretained(event)
     }

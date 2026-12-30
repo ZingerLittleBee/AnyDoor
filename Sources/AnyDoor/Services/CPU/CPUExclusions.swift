@@ -195,19 +195,48 @@ enum CPUExclusions {
         matchesTarget target: String,
         matchPath: String?
     ) -> Bool {
+        process(
+            name: sample.name,
+            executablePath: sample.executablePath,
+            bundlePath: sample.bundlePath,
+            matchesTarget: target,
+            matchPath: matchPath
+        )
+    }
+
+    static func process(
+        name: String,
+        executablePath: String?,
+        bundlePath: String?,
+        bundleDisplayName: String? = nil,
+        matchesTarget target: String,
+        matchPath: String?
+    ) -> Bool {
         if let normalizedMatchPath = normalizedPath(matchPath) {
-            if pathMatches(candidate: sample.bundlePath, matchPath: normalizedMatchPath)
-                || pathMatches(candidate: sample.executablePath, matchPath: normalizedMatchPath) {
+            if pathMatches(candidate: bundlePath, matchPath: normalizedMatchPath)
+                || pathMatches(candidate: executablePath, matchPath: normalizedMatchPath) {
                 return true
             }
         }
-        return CPUTopologyMonitor.processName(sample.name, matchesRuleTarget: target)
+        if CPUTopologyMonitor.processName(name, matchesRuleTarget: target) {
+            return true
+        }
+        if let bundleDisplayName,
+           !bundleDisplayName.isEmpty,
+           CPUTopologyMonitor.processName(bundleDisplayName, matchesRuleTarget: target) {
+            return true
+        }
+        return false
     }
 
     static func appBundleHostPath(from executablePath: String?) -> String? {
         guard let executablePath, !executablePath.isEmpty else { return nil }
+        guard executablePath.range(of: ".app", options: .caseInsensitive) != nil else {
+            return nil
+        }
         let components = (executablePath as NSString).pathComponents
         var built: [String] = []
+        built.reserveCapacity(components.count)
         for component in components {
             built.append(component)
             if component.count > 4 && component.lowercased().hasSuffix(".app") {

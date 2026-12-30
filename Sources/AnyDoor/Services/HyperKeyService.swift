@@ -3,6 +3,7 @@ import AppKit
 import OSLog
 import Observation
 import Carbon
+import PluginSupport
 
 private let logger = Logger(subsystem: "dev.bybee.AnyDoor", category: "hyperKey.service")
 
@@ -11,10 +12,14 @@ private let logger = Logger(subsystem: "dev.bybee.AnyDoor", category: "hyperKey.
 final class HyperKeyService {
     static let shared = HyperKeyService()
 
+    static let watchdogInterval: TimeInterval = 30
+    static let watchdogTolerance: TimeInterval = 5
+
     private let defaults: UserDefaults
     private let controller: HyperKeyController
     private let remapAppShortcuts: @MainActor (Int, Int) throws -> Void
     private let reportShortcutError: @MainActor (String) -> Void
+    private let tapHealthProvider: @MainActor () -> HotkeyService.TapHealth
     private let triggerKey = "hyperKey.trigger"
     private let quickPressKey = "hyperKey.quickPress"
     private let includeShiftKey = "hyperKey.includeShift"
@@ -31,6 +36,18 @@ final class HyperKeyService {
 
     private var mutationToken: UInt64 = 0
     private var watchdogTimer: Timer?
+
+    var isWatchdogActive: Bool {
+        watchdogTimer?.isValid == true
+    }
+
+    var watchdogTimerInterval: TimeInterval? {
+        watchdogTimer?.isValid == true ? watchdogTimer?.timeInterval : nil
+    }
+
+    var watchdogTimerTolerance: TimeInterval? {
+        watchdogTimer?.isValid == true ? watchdogTimer?.tolerance : nil
+    }
 
     var hyperModifierFlags: Int {
         guard trigger != .none, isActive else { return 0 }
@@ -58,12 +75,16 @@ final class HyperKeyService {
         },
         reportShortcutError: @escaping @MainActor (String) -> Void = {
             ToastPresenter.shared.show(.failure($0))
+        },
+        tapHealthProvider: @escaping @MainActor () -> HotkeyService.TapHealth = {
+            HotkeyService.shared.tapHealth
         }
     ) {
         self.defaults = defaults
         self.controller = controller
         self.remapAppShortcuts = remapAppShortcuts
         self.reportShortcutError = reportShortcutError
+        self.tapHealthProvider = tapHealthProvider
         let raw = defaults.string(forKey: triggerKey) ?? HyperKeyTrigger.none.rawValue
         self.trigger = HyperKeyTrigger(rawValue: raw) ?? .none
         let qpRaw = defaults.string(forKey: quickPressKey) ?? HyperKeyQuickPress.doesNothing.rawValue
@@ -72,10 +93,15 @@ final class HyperKeyService {
     }
 
     /// Called once from AppDelegate after HotkeyService is up. Runs Phase 2
-    /// (gated apply) and starts the watchdog.
+    /// (gated apply) and starts the watchdog only when a trigger is configured.
     func bootstrapAfterTap() async {
         refreshSecureInputStatus()
-        startWatchdog()
+        if self === Self.shared {
+            HotkeyService.shared.onTapHealthChanged = { [weak self] in
+                self?.handleTapHealthChanged()
+            }
+        }
+        reconcileWatchdog()
         guard trigger != .none else { return }
         await applyCurrent()
     }
@@ -94,6 +120,7 @@ final class HyperKeyService {
         let myToken = mutationToken
         trigger = new
         defaults.set(new.rawValue, forKey: triggerKey)
+        reconcileWatchdog()
         await drive(token: myToken)
     }
 
@@ -139,7 +166,10 @@ final class HyperKeyService {
 
     private func drive(token: UInt64) async {
         isApplying = true
-        defer { isApplying = false }
+        defer {
+            isApplying = false
+            reconcileWatchdog()
+        }
 
         switch trigger {
         case .none:
@@ -161,7 +191,7 @@ final class HyperKeyService {
                 pushConfig()
             }
         default:
-            let health = HotkeyService.shared.tapHealth
+            let health = tapHealthProvider()
             if case .failed = health {
                 lastError = .tapNotRunning
                 isActive = false
@@ -207,20 +237,53 @@ final class HyperKeyService {
 
     // MARK: - Watchdog
 
-    private func startWatchdog() {
-        watchdogTimer?.invalidate()
-        watchdogTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.watchdogTick() }
+    private func reconcileWatchdog() {
+        if trigger == .none {
+            stopWatchdog()
+        } else if watchdogTimer?.isValid != true {
+            startWatchdog()
         }
     }
 
-    private func watchdogTick() {
+    private func startWatchdog() {
+        watchdogTimer?.invalidate()
+        let timer = Timer.scheduledTimer(
+            withTimeInterval: Self.watchdogInterval,
+            repeats: true
+        ) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            MainThreadIsolation.run {
+                self.watchdogTick()
+            }
+        }
+        timer.tolerance = Self.watchdogTolerance
+        watchdogTimer = timer
+    }
+
+    func stopWatchdog() {
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
+    }
+
+    private func handleTapHealthChanged() {
+        guard trigger != .none else { return }
+        watchdogTick()
+    }
+
+    func watchdogTick() {
+        guard trigger != .none else {
+            stopWatchdog()
+            return
+        }
         refreshSecureInputStatus()
-        let health = HotkeyService.shared.tapHealth
+        let health = tapHealthProvider()
 
         switch health {
         case .failed:
-            if trigger != .none && isActive {
+            if isActive {
                 logger.error("Tap health failed, emergency clearing hyper mapping")
                 mutationToken &+= 1
                 let myToken = mutationToken
@@ -233,7 +296,7 @@ final class HyperKeyService {
                 }
             }
         case .healthy:
-            if trigger != .none && !isActive && lastError == .tapNotRunning {
+            if !isActive && lastError == .tapNotRunning {
                 Task { await applyCurrent() }
             }
         case .suspendedByRecorder, .transientlyDown:

@@ -10,6 +10,96 @@ struct CPUProcessScanResult: Sendable {
     let sampleDurationSec: Double
 }
 
+struct CPUProcessBSDInfo: Sendable, Equatable {
+    let pid: pid_t
+    let ppid: pid_t
+    let uid: uid_t
+    let status: UInt32
+    let flags: UInt32
+    let startTimeSec: UInt64
+    let fallbackName: String
+}
+
+struct CPUProcessRusageSample: Sendable, Equatable {
+    let totalTicks: UInt64
+    let pTicks: UInt64
+    let memoryMB: Double
+}
+
+protocol CPUProcessInspector: Sendable {
+    func selfPID() -> pid_t
+    func listAllPIDs() -> [pid_t]
+    func readBSDInfo(pid: pid_t) -> CPUProcessBSDInfo?
+    func resolveExecutablePath(pid: pid_t) -> String?
+    func readRusage(pid: pid_t) -> CPUProcessRusageSample?
+}
+
+struct DarwinCPUProcessInspector: CPUProcessInspector {
+    func selfPID() -> pid_t {
+        getpid()
+    }
+
+    func listAllPIDs() -> [pid_t] {
+        CPUTopologyMonitor.listAllPIDs()
+    }
+
+    func readBSDInfo(pid: pid_t) -> CPUProcessBSDInfo? {
+        guard let info = CPUTopologyMonitor.readBSDInfo(pid: pid) else { return nil }
+        let name = CPUTopologyMonitor.cStringFromTuple(info.pbi_name)
+        let fallback = name.isEmpty ? CPUTopologyMonitor.cStringFromTuple(info.pbi_comm) : name
+        return CPUProcessBSDInfo(
+            pid: pid,
+            ppid: pid_t(info.pbi_ppid),
+            uid: info.pbi_uid,
+            status: info.pbi_status,
+            flags: info.pbi_flags,
+            startTimeSec: info.pbi_start_tvsec,
+            fallbackName: fallback
+        )
+    }
+
+    func resolveExecutablePath(pid: pid_t) -> String? {
+        CPUTopologyMonitor.resolveExecutablePath(for: pid)
+    }
+
+    func readRusage(pid: pid_t) -> CPUProcessRusageSample? {
+        guard let rusage = CPUTopologyMonitor.readProcessRusage(pid: pid) else { return nil }
+        let totalTicks = rusage.ri_user_time &+ rusage.ri_system_time
+        let pTicks = rusage.ri_user_ptime &+ rusage.ri_system_ptime
+        let memBytes = rusage.ri_phys_footprint > 0 ? rusage.ri_phys_footprint : rusage.ri_resident_size
+        let memoryMB = Double(memBytes) / (1024.0 * 1024.0)
+        return CPUProcessRusageSample(
+            totalTicks: totalTicks,
+            pTicks: pTicks,
+            memoryMB: memoryMB
+        )
+    }
+}
+
+struct CPUProcessDeltaProcess: Sendable, Equatable {
+    let identity: CPUProcessIdentity
+    let ppid: pid_t
+    let name: String
+    let executablePath: String?
+    let bundlePath: String?
+    let bundleDisplayName: String?
+    let isKernelBG: Bool
+}
+
+struct CPUProcessDeltaTrackedState: Sendable, Equatable {
+    let identity: CPUProcessIdentity
+    let isKernelBG: Bool
+}
+
+struct CPUProcessDeltaResult: Sendable {
+    let newProcesses: [CPUProcessDeltaProcess]
+    let deadWatchedIdentities: [CPUProcessIdentity]
+    let liveTrackedStates: [CPUProcessDeltaTrackedState]
+    let alivePIDs: Set<pid_t>
+    let inspectedPIDCount: Int
+    let rusageCallCount: Int
+}
+
 actor CPUTopologyMonitor {
     private struct CoreTicks: Sendable {
         let user: UInt32
@@ -30,6 +120,13 @@ actor CPUTopologyMonitor {
         let runnableTicks: UInt64
         let totalCPUTicks: UInt64
         let sampleMachTime: UInt64
+    }
+
+    private struct CachedProcessMetadata: Sendable {
+        let executablePath: String?
+        let bundlePath: String?
+        let displayName: String
+        let bundleDisplayName: String?
     }
 
     private struct RawProcessEntry {
@@ -85,14 +182,19 @@ actor CPUTopologyMonitor {
         "kernel_task"
     ]
 
+    private let inspector: any CPUProcessInspector
     private var previousTicks: [CoreTicks]?
     private var previousFrontmost: FrontmostRusageBaseline?
     private var previousRusageByIdentity: [CPUProcessIdentity: ProcessRusageBaseline] = [:]
-    private var cachedExecutablePaths: [CPUProcessIdentity: String] = [:]
+    private var cachedProcessMetadata: [CPUProcessIdentity: CachedProcessMetadata] = [:]
     private var cachedExcludedIdentities: Set<CPUProcessIdentity> = []
+    private var knownLivePIDs: Set<pid_t> = []
+    private var knownUserIdentityByPID: [pid_t: CPUProcessIdentity] = [:]
     private var lastScanMachTime: UInt64 = 0
 
-    init() {}
+    init(inspector: any CPUProcessInspector = DarwinCPUProcessInspector()) {
+        self.inspector = inspector
+    }
 
     nonisolated static func readHardwareTopology() -> CPUHardwareTopology {
         let rawBrand = sysctlString("machdep.cpu.brand_string")?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,8 +258,10 @@ actor CPUTopologyMonitor {
         previousTicks = nil
         previousFrontmost = nil
         previousRusageByIdentity.removeAll()
-        cachedExecutablePaths.removeAll()
+        cachedProcessMetadata.removeAll()
         cachedExcludedIdentities.removeAll()
+        knownLivePIDs.removeAll()
+        knownUserIdentityByPID.removeAll()
         lastScanMachTime = 0
     }
 
@@ -296,9 +400,6 @@ actor CPUTopologyMonitor {
                     pTicks: entry.pTicks,
                     sampleMachTime: entry.sampleMachTime
                 )
-                if let path = entry.executablePath {
-                    cachedExecutablePaths[entry.identity] = path
-                }
             }
             lastScanMachTime = mach_absolute_time()
             try? await Task.sleep(for: .milliseconds(160))
@@ -317,8 +418,6 @@ actor CPUTopologyMonitor {
 
         var nextBaselines: [CPUProcessIdentity: ProcessRusageBaseline] = [:]
         nextBaselines.reserveCapacity(rawEntries.count)
-        var nextPathCache: [CPUProcessIdentity: String] = [:]
-        nextPathCache.reserveCapacity(rawEntries.count)
 
         var aliveIdentities = Set<CPUProcessIdentity>()
         aliveIdentities.reserveCapacity(rawEntries.count)
@@ -331,10 +430,6 @@ actor CPUTopologyMonitor {
         for entry in rawEntries {
             aliveIdentities.insert(entry.identity)
             alivePIDs.insert(entry.identity.pid)
-
-            if let path = entry.executablePath {
-                nextPathCache[entry.identity] = path
-            }
 
             var totalCPUUsage = 0.0
             var pCoreUsage = 0.0
@@ -380,7 +475,6 @@ actor CPUTopologyMonitor {
         }
 
         previousRusageByIdentity = nextBaselines
-        cachedExecutablePaths = nextPathCache
 
         let groups = Self.buildProcessGroups(from: samples)
         let sortedSamples = samples.sorted { lhs, rhs in
@@ -402,6 +496,220 @@ actor CPUTopologyMonitor {
             aliveUserIdentities: aliveIdentities,
             aliveUserPIDs: alivePIDs,
             sampleDurationSec: scanDurationSec
+        )
+    }
+
+    /// Lightweight delta-PID scan for background Always-Throttle-only ticks when UI monitoring
+    /// and Auto-Yield are both inactive.
+    ///
+    /// Calls `listAllPIDs`, diffs against `knownLivePIDs`, and calls `readBSDInfo` ONLY for newly
+    /// spawned PIDs plus currently tracked/watched PIDs. Completely skips `proc_pid_rusage`, full
+    /// group construction, and sorting.
+    func scanProcessDelta(
+        currentUID: uid_t = getuid(),
+        trackedIdentities: Set<CPUProcessIdentity> = [],
+        watchedIdentities: Set<CPUProcessIdentity> = []
+    ) -> CPUProcessDeltaResult {
+        let selfPID = inspector.selfPID()
+        let rawPIDs = inspector.listAllPIDs()
+
+        var currentPIDSet = Set<pid_t>()
+        currentPIDSet.reserveCapacity(rawPIDs.count)
+        for pid in rawPIDs where pid > 1 && pid != selfPID {
+            currentPIDSet.insert(pid)
+        }
+
+        var watchedByPID: [pid_t: [CPUProcessIdentity]] = [:]
+        watchedByPID.reserveCapacity(trackedIdentities.count + watchedIdentities.count)
+        for identity in trackedIdentities {
+            watchedByPID[identity.pid, default: []].append(identity)
+        }
+        for identity in watchedIdentities where !trackedIdentities.contains(identity) {
+            watchedByPID[identity.pid, default: []].append(identity)
+        }
+
+        var deadWatchedIdentities: [CPUProcessIdentity] = []
+        var watchedPIDsToInspect: [pid_t] = []
+        watchedPIDsToInspect.reserveCapacity(watchedByPID.count)
+
+        for (pid, identities) in watchedByPID {
+            if currentPIDSet.contains(pid) {
+                watchedPIDsToInspect.append(pid)
+            } else {
+                deadWatchedIdentities.append(contentsOf: identities)
+            }
+        }
+
+        if !knownLivePIDs.isEmpty {
+            for oldPID in knownLivePIDs where !currentPIDSet.contains(oldPID) {
+                if let oldIdentity = knownUserIdentityByPID.removeValue(forKey: oldPID) {
+                    cachedProcessMetadata.removeValue(forKey: oldIdentity)
+                    cachedExcludedIdentities.remove(oldIdentity)
+                    previousRusageByIdentity.removeValue(forKey: oldIdentity)
+                }
+            }
+        }
+
+        var newPIDsToInspect: [pid_t] = []
+        for pid in currentPIDSet where !knownLivePIDs.contains(pid) && watchedByPID[pid] == nil {
+            newPIDsToInspect.append(pid)
+        }
+
+        var liveTrackedStates: [CPUProcessDeltaTrackedState] = []
+        liveTrackedStates.reserveCapacity(trackedIdentities.count)
+        var newProcesses: [CPUProcessDeltaProcess] = []
+        var inspectedPIDCount = 0
+
+        for pid in watchedPIDsToInspect {
+            let expectedIdentities = watchedByPID[pid] ?? []
+            inspectedPIDCount += 1
+            guard let bsdInfo = inspector.readBSDInfo(pid: pid),
+                  bsdInfo.status != 5,
+                  (bsdInfo.flags & UInt32(PROC_FLAG_INEXIT)) == 0 else {
+                deadWatchedIdentities.append(contentsOf: expectedIdentities)
+                if let oldIdentity = knownUserIdentityByPID.removeValue(forKey: pid) {
+                    cachedProcessMetadata.removeValue(forKey: oldIdentity)
+                    cachedExcludedIdentities.remove(oldIdentity)
+                    previousRusageByIdentity.removeValue(forKey: oldIdentity)
+                }
+                continue
+            }
+
+            let liveIdentity = CPUProcessIdentity(
+                pid: pid,
+                startTimeSec: bsdInfo.startTimeSec
+            )
+
+            var matchedExpected = false
+            for expected in expectedIdentities {
+                if expected == liveIdentity {
+                    matchedExpected = true
+                } else {
+                    deadWatchedIdentities.append(expected)
+                    cachedProcessMetadata.removeValue(forKey: expected)
+                    cachedExcludedIdentities.remove(expected)
+                    previousRusageByIdentity.removeValue(forKey: expected)
+                }
+            }
+
+            let isKernelBG = (bsdInfo.flags & Self.procFlagExtDarwinBG) != 0
+
+            if matchedExpected {
+                if trackedIdentities.contains(liveIdentity) {
+                    liveTrackedStates.append(
+                        CPUProcessDeltaTrackedState(
+                            identity: liveIdentity,
+                            isKernelBG: isKernelBG
+                        )
+                    )
+                }
+                if knownUserIdentityByPID[pid] == nil && bsdInfo.uid == currentUID {
+                    knownUserIdentityByPID[pid] = liveIdentity
+                }
+            } else {
+                // PID was reused by a new process since the last tick.
+                if let prevKnown = knownUserIdentityByPID[pid], prevKnown != liveIdentity {
+                    cachedProcessMetadata.removeValue(forKey: prevKnown)
+                    cachedExcludedIdentities.remove(prevKnown)
+                    previousRusageByIdentity.removeValue(forKey: prevKnown)
+                    knownUserIdentityByPID.removeValue(forKey: pid)
+                }
+                if let process = buildDeltaProcessIfEligible(
+                    identity: liveIdentity,
+                    bsdInfo: bsdInfo,
+                    currentUID: currentUID,
+                    isKernelBG: isKernelBG
+                ) {
+                    newProcesses.append(process)
+                }
+            }
+        }
+
+        for pid in newPIDsToInspect {
+            inspectedPIDCount += 1
+            guard let bsdInfo = inspector.readBSDInfo(pid: pid),
+                  bsdInfo.uid == currentUID,
+                  bsdInfo.status != 5,
+                  (bsdInfo.flags & UInt32(PROC_FLAG_INEXIT)) == 0 else {
+                continue
+            }
+
+            let identity = CPUProcessIdentity(
+                pid: pid,
+                startTimeSec: bsdInfo.startTimeSec
+            )
+            let isKernelBG = (bsdInfo.flags & Self.procFlagExtDarwinBG) != 0
+            if let process = buildDeltaProcessIfEligible(
+                identity: identity,
+                bsdInfo: bsdInfo,
+                currentUID: currentUID,
+                isKernelBG: isKernelBG
+            ) {
+                newProcesses.append(process)
+            }
+        }
+
+        knownLivePIDs = currentPIDSet
+
+        return CPUProcessDeltaResult(
+            newProcesses: newProcesses,
+            deadWatchedIdentities: deadWatchedIdentities,
+            liveTrackedStates: liveTrackedStates,
+            alivePIDs: currentPIDSet,
+            inspectedPIDCount: inspectedPIDCount,
+            rusageCallCount: 0
+        )
+    }
+
+    private func buildDeltaProcessIfEligible(
+        identity: CPUProcessIdentity,
+        bsdInfo: CPUProcessBSDInfo,
+        currentUID: uid_t,
+        isKernelBG: Bool
+    ) -> CPUProcessDeltaProcess? {
+        guard bsdInfo.uid == currentUID else { return nil }
+        if cachedExcludedIdentities.contains(identity) {
+            knownUserIdentityByPID[identity.pid] = identity
+            return nil
+        }
+
+        let metadata: CachedProcessMetadata
+        if let cached = cachedProcessMetadata[identity] {
+            metadata = cached
+        } else {
+            let executablePath = inspector.resolveExecutablePath(pid: identity.pid)
+            if Self.isExcludedSystemOrSimulatorPath(executablePath) {
+                cachedExcludedIdentities.insert(identity)
+                knownUserIdentityByPID[identity.pid] = identity
+                return nil
+            }
+            let displayName = Self.resolveProcessName(
+                fallbackName: bsdInfo.fallbackName,
+                executablePath: executablePath
+            )
+            guard !displayName.isEmpty, !Self.excludedProcessNames.contains(displayName) else {
+                return nil
+            }
+            let bundlePath = CPUExclusions.appBundleHostPath(from: executablePath)
+            let bundleDisplayName = Self.resolveBundleDisplayName(from: bundlePath)
+            metadata = CachedProcessMetadata(
+                executablePath: executablePath,
+                bundlePath: bundlePath,
+                displayName: displayName,
+                bundleDisplayName: bundleDisplayName
+            )
+            cachedProcessMetadata[identity] = metadata
+        }
+
+        knownUserIdentityByPID[identity.pid] = identity
+        return CPUProcessDeltaProcess(
+            identity: identity,
+            ppid: bsdInfo.ppid,
+            name: metadata.displayName,
+            executablePath: metadata.executablePath,
+            bundlePath: metadata.bundlePath,
+            bundleDisplayName: metadata.bundleDisplayName,
+            isKernelBG: isKernelBG
         )
     }
 
@@ -484,61 +792,80 @@ actor CPUTopologyMonitor {
         currentUID: uid_t,
         trackedIdentities: Set<CPUProcessIdentity>
     ) -> [RawProcessEntry] {
-        let selfPID = getpid()
-        let pids = Self.listAllPIDs()
+        let selfPID = inspector.selfPID()
+        let pids = inspector.listAllPIDs()
         var entries: [RawProcessEntry] = []
         entries.reserveCapacity(min(pids.count, 512))
+
+        var currentPIDSet = Set<pid_t>()
+        currentPIDSet.reserveCapacity(pids.count)
         var nextExcludedIdentities = Set<CPUProcessIdentity>()
         nextExcludedIdentities.reserveCapacity(cachedExcludedIdentities.count)
+        var nextMetadataCache: [CPUProcessIdentity: CachedProcessMetadata] = [:]
+        nextMetadataCache.reserveCapacity(min(pids.count, 512))
+        var nextKnownUserIdentityByPID: [pid_t: CPUProcessIdentity] = [:]
+        nextKnownUserIdentityByPID.reserveCapacity(min(pids.count, 512))
 
         for pid in pids {
             guard pid > 1 && pid != selfPID else { continue }
-            guard let bsdInfo = Self.readBSDInfo(pid: pid) else { continue }
-            guard bsdInfo.pbi_uid == currentUID else { continue }
-            guard bsdInfo.pbi_status != 5 else { continue }
-            guard (bsdInfo.pbi_flags & UInt32(PROC_FLAG_INEXIT)) == 0 else { continue }
+            currentPIDSet.insert(pid)
+            guard let bsdInfo = inspector.readBSDInfo(pid: pid) else { continue }
+            guard bsdInfo.uid == currentUID else { continue }
+            guard bsdInfo.status != 5 else { continue }
+            guard (bsdInfo.flags & UInt32(PROC_FLAG_INEXIT)) == 0 else { continue }
 
             let identity = CPUProcessIdentity(
                 pid: pid,
-                startTimeSec: bsdInfo.pbi_start_tvsec
+                startTimeSec: bsdInfo.startTimeSec
             )
             let isTracked = trackedIdentities.contains(identity)
 
             if !isTracked && cachedExcludedIdentities.contains(identity) {
                 nextExcludedIdentities.insert(identity)
+                nextKnownUserIdentityByPID[pid] = identity
                 continue
             }
 
-            let executablePath: String?
-            if let cached = cachedExecutablePaths[identity] {
-                executablePath = cached
+            let metadata: CachedProcessMetadata
+            if let cached = cachedProcessMetadata[identity] {
+                metadata = cached
             } else {
-                executablePath = Self.resolveExecutablePath(for: pid)
+                let executablePath = inspector.resolveExecutablePath(pid: pid)
+                if !isTracked && Self.isExcludedSystemOrSimulatorPath(executablePath) {
+                    nextExcludedIdentities.insert(identity)
+                    nextKnownUserIdentityByPID[pid] = identity
+                    continue
+                }
+                let displayName = Self.resolveProcessName(
+                    fallbackName: bsdInfo.fallbackName,
+                    executablePath: executablePath
+                )
+                guard !displayName.isEmpty, !Self.excludedProcessNames.contains(displayName) else {
+                    continue
+                }
+                let bundlePath = CPUExclusions.appBundleHostPath(from: executablePath)
+                let bundleDisplayName = Self.resolveBundleDisplayName(from: bundlePath)
+                metadata = CachedProcessMetadata(
+                    executablePath: executablePath,
+                    bundlePath: bundlePath,
+                    displayName: displayName,
+                    bundleDisplayName: bundleDisplayName
+                )
             }
 
-            if !isTracked && Self.isExcludedSystemOrSimulatorPath(executablePath) {
-                nextExcludedIdentities.insert(identity)
-                continue
-            }
+            nextMetadataCache[identity] = metadata
+            nextKnownUserIdentityByPID[pid] = identity
 
-            let displayName = Self.resolveProcessName(bsdInfo: bsdInfo, executablePath: executablePath)
-            guard !displayName.isEmpty, !Self.excludedProcessNames.contains(displayName) else {
-                continue
-            }
-
-            let bundlePath = CPUExclusions.appBundleHostPath(from: executablePath)
-            let isKernelBG = (bsdInfo.pbi_flags & Self.procFlagExtDarwinBG) != 0
-
+            let isKernelBG = (bsdInfo.flags & Self.procFlagExtDarwinBG) != 0
             let nowMach = mach_absolute_time()
             let totalTicks: UInt64
             let pTicks: UInt64
             let memoryMB: Double
 
-            if let rusage = Self.readProcessRusage(pid: pid) {
-                totalTicks = rusage.ri_user_time &+ rusage.ri_system_time
-                pTicks = rusage.ri_user_ptime &+ rusage.ri_system_ptime
-                let memBytes = rusage.ri_phys_footprint > 0 ? rusage.ri_phys_footprint : rusage.ri_resident_size
-                memoryMB = Double(memBytes) / (1024.0 * 1024.0)
+            if let rusage = inspector.readRusage(pid: pid) {
+                totalTicks = rusage.totalTicks
+                pTicks = rusage.pTicks
+                memoryMB = rusage.memoryMB
             } else {
                 totalTicks = 0
                 pTicks = 0
@@ -548,10 +875,10 @@ actor CPUTopologyMonitor {
             entries.append(
                 RawProcessEntry(
                     identity: identity,
-                    ppid: pid_t(bsdInfo.pbi_ppid),
-                    name: displayName,
-                    executablePath: executablePath,
-                    bundlePath: bundlePath,
+                    ppid: bsdInfo.ppid,
+                    name: metadata.displayName,
+                    executablePath: metadata.executablePath,
+                    bundlePath: metadata.bundlePath,
                     totalTicks: totalTicks,
                     pTicks: pTicks,
                     memoryMB: memoryMB,
@@ -561,7 +888,10 @@ actor CPUTopologyMonitor {
             )
         }
 
+        cachedProcessMetadata = nextMetadataCache
         cachedExcludedIdentities = nextExcludedIdentities
+        knownLivePIDs = currentPIDSet
+        knownUserIdentityByPID = nextKnownUserIdentityByPID
         return entries
     }
 
@@ -687,8 +1017,7 @@ actor CPUTopologyMonitor {
             let displayName: String
             if isBundleHost, let bundlePath = root.bundlePath {
                 groupID = "bundle:\(bundlePath)"
-                let baseName = ((bundlePath as NSString).lastPathComponent as NSString).deletingPathExtension
-                displayName = baseName.isEmpty ? root.name : baseName
+                displayName = Self.resolveBundleDisplayName(from: bundlePath) ?? root.name
             } else {
                 groupID = "proc:\(rootIdentity.id)"
                 displayName = root.name
@@ -866,7 +1195,7 @@ actor CPUTopologyMonitor {
         return nil
     }
 
-    private nonisolated static func listAllPIDs() -> [pid_t] {
+    fileprivate nonisolated static func listAllPIDs() -> [pid_t] {
         let estimatedCount = proc_listallpids(nil, 0)
         guard estimatedCount > 0 else { return [] }
         let capacity = Int(estimatedCount) + 64
@@ -878,7 +1207,7 @@ actor CPUTopologyMonitor {
         return Array(pids.prefix(count))
     }
 
-    private nonisolated static func readBSDInfo(pid: pid_t) -> proc_bsdinfo? {
+    fileprivate nonisolated static func readBSDInfo(pid: pid_t) -> proc_bsdinfo? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
         let written = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
@@ -886,7 +1215,7 @@ actor CPUTopologyMonitor {
         return info
     }
 
-    private nonisolated static func readProcessRusage(pid: pid_t) -> rusage_info_v6? {
+    fileprivate nonisolated static func readProcessRusage(pid: pid_t) -> rusage_info_v6? {
         var info = rusage_info_v6()
         let status = withUnsafeMutableBytes(of: &info) { raw in
             guard let base = raw.baseAddress else { return Int32(-1) }
@@ -896,7 +1225,7 @@ actor CPUTopologyMonitor {
         return info
     }
 
-    private nonisolated static func resolveExecutablePath(for pid: pid_t) -> String? {
+    fileprivate nonisolated static func resolveExecutablePath(for pid: pid_t) -> String? {
         let bufferSize = 4 * Int(MAXPATHLEN)
         var buffer = [CChar](repeating: 0, count: bufferSize)
         let length = proc_pidpath(pid, &buffer, UInt32(bufferSize))
@@ -907,23 +1236,43 @@ actor CPUTopologyMonitor {
     }
 
     private nonisolated static func resolveProcessName(
-        bsdInfo: proc_bsdinfo,
+        fallbackName: String,
         executablePath: String?
     ) -> String {
         if let executablePath, !executablePath.isEmpty {
-            let last = (executablePath as NSString).lastPathComponent
-            if !last.isEmpty {
-                return last
+            let trimmed = executablePath.hasSuffix("/")
+                ? executablePath.dropLast()
+                : Substring(executablePath)
+            if let lastSlash = trimmed.lastIndex(of: "/") {
+                let tail = trimmed[trimmed.index(after: lastSlash)...]
+                if !tail.isEmpty {
+                    return String(tail)
+                }
+            } else if !trimmed.isEmpty {
+                return String(trimmed)
             }
         }
-        let name = cStringFromTuple(bsdInfo.pbi_name)
-        if !name.isEmpty {
-            return name
-        }
-        return cStringFromTuple(bsdInfo.pbi_comm)
+        return fallbackName
     }
 
-    private nonisolated static func cStringFromTuple<T>(_ tuple: T) -> String {
+    private nonisolated static func resolveBundleDisplayName(from bundlePath: String?) -> String? {
+        guard let bundlePath, !bundlePath.isEmpty else { return nil }
+        let trimmed = bundlePath.hasSuffix("/") ? bundlePath.dropLast() : Substring(bundlePath)
+        let lastComponent: Substring
+        if let slash = trimmed.lastIndex(of: "/") {
+            lastComponent = trimmed[trimmed.index(after: slash)...]
+        } else {
+            lastComponent = trimmed
+        }
+        guard !lastComponent.isEmpty else { return nil }
+        if lastComponent.count > 4 && lastComponent.lowercased().hasSuffix(".app") {
+            let base = lastComponent.dropLast(4)
+            return base.isEmpty ? nil : String(base)
+        }
+        return String(lastComponent)
+    }
+
+    fileprivate nonisolated static func cStringFromTuple<T>(_ tuple: T) -> String {
         withUnsafeBytes(of: tuple) { raw in
             let bytes = raw.prefix { $0 != 0 }
             return String(decoding: bytes, as: UTF8.self)
