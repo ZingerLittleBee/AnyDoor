@@ -15,7 +15,7 @@ struct ClipboardLinkedObservationCache: Sendable {
                 throw ClipboardHistoryStorageError.fileOperationFailed(errno)
             }
             if status.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) {
-                return .tree(try ClipboardFileTree(url).observationFingerprint())
+                return .tree(try ClipboardFileTree.observationFingerprint(at: url))
             }
             return .file(.init(status))
         }

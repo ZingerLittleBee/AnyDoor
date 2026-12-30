@@ -10,9 +10,9 @@ extension ClipboardSyncFileTransfer {
             throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE)
         }
         let tree = try ClipboardFileTree(url)
-        let measurement = try tree.stream { _ in }
+        let planned = try tree.plannedLengths()
         let unit = Int64(ClipboardSyncCodec.chunkByteCount)
-        let count = measurement.encoded / unit + (measurement.encoded % unit == 0 ? 0 : 1)
+        let count = planned.encoded / unit + (planned.encoded % unit == 0 ? 0 : 1)
         guard let chunks = Int(exactly: count) else { throw ClipboardSyncServiceError.localStorage }
         try cacheOperation {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -20,24 +20,25 @@ extension ClipboardSyncFileTransfer {
         var succeeded = false
         defer { if !succeeded { try? FileManager.default.removeItem(at: directory) } }
         var buffer = Data()
+        buffer.reserveCapacity(Int(min(planned.encoded, unit)))
         var index = 0
         var encryptedCount: Int64 = 0
         var hash = SHA256()
         func flush() throws {
             let encrypted = try ClipboardSyncCodec.sealFileSegment(buffer, account: account, control: control, key: key,
-                objectID: objectID, versionID: versionID, originalByteCount: measurement.original,
-                index: index, count: chunks, encodedByteCount: measurement.encoded)
+                objectID: objectID, versionID: versionID, originalByteCount: planned.original,
+                index: index, count: chunks, encodedByteCount: planned.encoded)
             try persistFrozenSegment(encrypted, in: directory, index: index, faults: faults)
             hash.update(data: encrypted)
             encryptedCount = try ClipboardFileTree.add(encryptedCount, Int64(encrypted.count))
             buffer.removeAll(keepingCapacity: true)
             index += 1
         }
-        let frozen = try tree.stream { data in
+        let frozen = try tree.streamBytes { chunk in
             var offset = 0
-            while offset < data.count {
-                let amount = min(ClipboardSyncCodec.chunkByteCount - buffer.count, data.count - offset)
-                buffer.append(data[offset..<(offset + amount)])
+            while offset < chunk.count {
+                let amount = min(ClipboardSyncCodec.chunkByteCount - buffer.count, chunk.count - offset)
+                buffer.append(contentsOf: UnsafeRawBufferPointer(rebasing: chunk[offset..<(offset + amount)]))
                 offset += amount
                 if buffer.count == ClipboardSyncCodec.chunkByteCount { try flush() }
             }
@@ -45,7 +46,7 @@ extension ClipboardSyncFileTransfer {
         if !buffer.isEmpty { try flush() }
         try faults.check(.syncFileTreeBeforeFreezeVerification)
         try tree.verify()
-        guard frozen == measurement, index == chunks,
+        guard frozen.original == planned.original, frozen.encoded == planned.encoded, index == chunks,
               try ClipboardSyncFileIO.resolve(bookmark: bookmark, identity: identity).standardizedFileURL == url.standardizedFileURL else {
             throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE)
         }
@@ -56,8 +57,8 @@ extension ClipboardSyncFileTransfer {
         return .init(upload: .init(record: .init(recordID: "v1-\(versionID.uuidString.lowercased())", operationID: versionID,
             epoch: control.epoch, keyID: control.keyID, kind: .fileBody, chunkCount: chunks,
             encryptedByteCount: encryptedCount, digest: Data(hash.finalize())), directory: directory),
-            originalByteCount: measurement.original, contentDigest: measurement.digest,
+            originalByteCount: frozen.original, contentDigest: frozen.digest,
             bodyFormat: .treeSegmentsV1, kind: status.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) ? .directory : .file,
-            encodedByteCount: measurement.encoded)
+            encodedByteCount: frozen.encoded)
     }
 }

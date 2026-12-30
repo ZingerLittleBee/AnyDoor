@@ -31,11 +31,27 @@ final class ClipboardFileTree: @unchecked Sendable {
         var attributes: [ClipboardFileMetadata.Attribute]?
     }
 
-    struct Measurement: Equatable {
+    struct Measurement: Equatable, Sendable {
         let original: Int64
         let encoded: Int64
         let digest: Data
     }
+
+    struct PlannedLengths: Equatable, Sendable {
+        let original: Int64
+        let encoded: Int64
+    }
+
+    private struct PendingEntry {
+        let path: String
+        let header: Data
+        let snapshot: Data
+        let scanned: Int
+    }
+
+    private static let scratchBatchSize = 256
+    private static let magicHeader = Data("AnyDoorTree1\n".utf8)
+    private static let maximumWireHeaderBytes = 16 * 1_024
 
     private let root: URL
     private let scratch: URL
@@ -43,8 +59,11 @@ final class ClipboardFileTree: @unchecked Sendable {
     private let rootDescriptor: Int32
     // Initialize before opening the source, so a throwing metadata read still
     // destroys this fully initialized owner and closes its FD/encrypted scratch.
-    // This value is assigned only during construction.
+    // These values are assigned only during construction.
     private var rootMetadataDigest = Data()
+    private var plannedOriginalBytes: Int64 = 0
+    private var plannedEncodedBytes: Int64 = Int64(ClipboardFileTree.magicHeader.count)
+    private var hasOversizedWireHeader = false
 
     init(_ root: URL) throws {
         try Task.checkCancellation()
@@ -55,36 +74,101 @@ final class ClipboardFileTree: @unchecked Sendable {
         let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
         configuration.prepareDatabase { db in
             try db.usePassphrase(key)
-            try db.execute(sql: "PRAGMA temp_store = MEMORY; PRAGMA cache_size = -512")
+            // Purely ephemeral scratch inventory deleted in deinit; keep SQLCipher
+            // encryption intact while eliminating per-commit fsyncs and disk journals.
+            try db.execute(sql: "PRAGMA synchronous = OFF")
+            try db.execute(sql: "PRAGMA journal_mode = MEMORY")
+            try db.execute(sql: "PRAGMA temp_store = MEMORY")
+            try db.execute(sql: "PRAGMA cache_size = -512")
         }
         database = try DatabaseQueue(path: scratch.appendingPathComponent("inventory.sqlite").path, configuration: configuration)
         rootDescriptor = open(root.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard rootDescriptor >= 0 else { throw ClipboardHistoryStorageError.fileOperationFailed(errno) }
         rootMetadataDigest = try ClipboardFileMetadata.fingerprint(fd: rootDescriptor)
+
+        let headerEncoder = JSONEncoder()
+        headerEncoder.outputFormatting = [.sortedKeys]
+        let snapshotEncoder = JSONEncoder()
+        snapshotEncoder.outputFormatting = [.sortedKeys]
+
+        let rootEntry = try inspectEntry(
+            path: "",
+            parent: nil,
+            name: nil,
+            headerEncoder: headerEncoder,
+            snapshotEncoder: snapshotEncoder
+        )
         try database.write { db in
             try db.execute(sql: "CREATE TABLE entries(path TEXT PRIMARY KEY COLLATE BINARY, header BLOB NOT NULL, snapshot BLOB NOT NULL, scanned INTEGER NOT NULL) WITHOUT ROWID")
+            try db.execute(sql: "CREATE INDEX entries_unscanned ON entries(scanned, path) WHERE scanned = 0")
+            try db.execute(
+                sql: "INSERT INTO entries VALUES (?, ?, ?, ?)",
+                arguments: [rootEntry.path, rootEntry.header, rootEntry.snapshot, rootEntry.scanned]
+            )
         }
-        try insert(path: "", parent: nil, name: nil)
-        while let path = try database.read({ try String.fetchOne($0, sql: "SELECT path FROM entries WHERE scanned = 0 ORDER BY path LIMIT 1") }) {
-            try Task.checkCancellation()
-            let fd = try openEntry(path, directory: true)
-            guard let stream = fdopendir(fd) else { close(fd); throw ClipboardHistoryStorageError.fileOperationFailed(errno) }
-            defer { closedir(stream) }
-            while true {
-                try Task.checkCancellation()
-                // Member inspection can set errno, so reset it for every read.
-                errno = 0
-                guard let entry = readdir(stream) else {
-                    guard errno == 0 else { throw ClipboardHistoryStorageError.fileOperationFailed(errno) }
-                    break
+
+        var pendingEntries: [PendingEntry] = []
+        pendingEntries.reserveCapacity(Self.scratchBatchSize)
+        var completedDirectories: [String] = []
+        completedDirectories.reserveCapacity(64)
+
+        let scratchDatabase = database
+        func flushPending() throws {
+            guard !pendingEntries.isEmpty || !completedDirectories.isEmpty else { return }
+            try scratchDatabase.write { db in
+                if !pendingEntries.isEmpty {
+                    let insertStatement = try db.cachedStatement(sql: "INSERT INTO entries VALUES (?, ?, ?, ?)")
+                    for entry in pendingEntries {
+                        try insertStatement.execute(arguments: [entry.path, entry.header, entry.snapshot, entry.scanned])
+                    }
                 }
-                let name = withUnsafeBytes(of: entry.pointee.d_name) { String(bytes: $0.prefix { $0 != 0 }, encoding: .utf8) }
-                guard let name else { throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE) }
-                if name == "." || name == ".." { continue }
-                guard ClipboardSyncFileIO.validFilename(name) else { throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE) }
-                try insert(path: path.isEmpty ? name : path + "/" + name, parent: fd, name: name)
+                if !completedDirectories.isEmpty {
+                    let updateStatement = try db.cachedStatement(sql: "UPDATE entries SET scanned = 1 WHERE path = ?")
+                    for directoryPath in completedDirectories {
+                        try updateStatement.execute(arguments: [directoryPath])
+                    }
+                }
             }
-            try database.write { try $0.execute(sql: "UPDATE entries SET scanned = 1 WHERE path = ?", arguments: [path]) }
+            pendingEntries.removeAll(keepingCapacity: true)
+            completedDirectories.removeAll(keepingCapacity: true)
+        }
+
+        while true {
+            let directories = try database.read {
+                try String.fetchAll($0, sql: "SELECT path FROM entries WHERE scanned = 0 ORDER BY path LIMIT 64")
+            }
+            guard !directories.isEmpty else { break }
+            for path in directories {
+                try Task.checkCancellation()
+                let fd = try openEntry(path, directory: true)
+                guard let stream = fdopendir(fd) else { close(fd); throw ClipboardHistoryStorageError.fileOperationFailed(errno) }
+                defer { closedir(stream) }
+                while true {
+                    try Task.checkCancellation()
+                    // Member inspection can set errno, so reset it for every read.
+                    errno = 0
+                    guard let entry = readdir(stream) else {
+                        guard errno == 0 else { throw ClipboardHistoryStorageError.fileOperationFailed(errno) }
+                        break
+                    }
+                    let name = withUnsafeBytes(of: entry.pointee.d_name) { String(bytes: $0.prefix { $0 != 0 }, encoding: .utf8) }
+                    guard let name else { throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE) }
+                    if name == "." || name == ".." { continue }
+                    guard ClipboardSyncFileIO.validFilename(name) else { throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE) }
+                    pendingEntries.append(try inspectEntry(
+                        path: path.isEmpty ? name : path + "/" + name,
+                        parent: fd,
+                        name: name,
+                        headerEncoder: headerEncoder,
+                        snapshotEncoder: snapshotEncoder
+                    ))
+                    if pendingEntries.count >= Self.scratchBatchSize {
+                        try flushPending()
+                    }
+                }
+                completedDirectories.append(path)
+            }
+            try flushPending()
         }
     }
 
@@ -94,7 +178,13 @@ final class ClipboardFileTree: @unchecked Sendable {
         try? FileManager.default.removeItem(at: scratch)
     }
 
-    private func insert(path: String, parent: Int32?, name: String?) throws {
+    private func inspectEntry(
+        path: String,
+        parent: Int32?,
+        name: String?,
+        headerEncoder: JSONEncoder,
+        snapshotEncoder: JSONEncoder
+    ) throws -> PendingEntry {
         try Task.checkCancellation()
         var status = stat()
         let result = if let parent, let name { fstatat(parent, name, &status, AT_SYMLINK_NOFOLLOW) } else { fstat(rootDescriptor, &status) }
@@ -115,16 +205,50 @@ final class ClipboardFileTree: @unchecked Sendable {
             }
             link = target
         }
-        let fd = try openEntry(path, symlink: kind == "link")
-        defer { if fd >= 0 { close(fd) } }
+        let fd: Int32
+        if let parent, let name {
+            let flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | (kind == "link" ? O_SYMLINK : O_NOFOLLOW)
+            fd = openat(parent, name, flags)
+            guard fd >= 0 else { throw ClipboardHistoryStorageError.fileOperationFailed(errno) }
+        } else {
+            fd = dup(rootDescriptor)
+            guard fd >= 0 else { throw ClipboardSyncServiceError.localStorage }
+        }
+        defer { close(fd) }
         let attributes = try ClipboardFileMetadata.attributes(fd: fd)
         let header = Header(path: path, kind: kind, mode: status.st_mode & 0o777,
             modifiedSeconds: status.st_mtimespec.tv_sec, modifiedNanoseconds: status.st_mtimespec.tv_nsec,
             size: kind == "file" ? status.st_size : 0, link: link,
             forkSize: kind == "file" ? try ClipboardFileMetadata.forkSize(fd: fd) : 0,
             attributeCount: attributes.count, attributes: attributes)
-        try database.write { try $0.execute(sql: "INSERT INTO entries VALUES (?, ?, ?, ?)", arguments: [path,
-            try Self.encode(header), try JSONEncoder().encode(ClipboardSyncFileSnapshot(status)), kind == "directory" ? 0 : 1]) }
+
+        var wireHeader = header
+        wireHeader.attributes = nil
+        let wireHeaderBytes = try headerEncoder.encode(wireHeader)
+        if wireHeaderBytes.count > Self.maximumWireHeaderBytes {
+            hasOversizedWireHeader = true
+        }
+        plannedEncodedBytes = try Self.add(plannedEncodedBytes, 4)
+        plannedEncodedBytes = try Self.add(plannedEncodedBytes, Int64(wireHeaderBytes.count))
+        if kind == "file" {
+            plannedOriginalBytes = try Self.add(plannedOriginalBytes, header.size)
+            plannedEncodedBytes = try Self.add(plannedEncodedBytes, header.size)
+            if header.forkSize > 0 {
+                plannedOriginalBytes = try Self.add(plannedOriginalBytes, header.forkSize)
+                plannedEncodedBytes = try Self.add(plannedEncodedBytes, header.forkSize)
+            }
+        }
+        for attribute in attributes {
+            let attributeBytes = try headerEncoder.encode(attribute)
+            plannedEncodedBytes = try Self.add(plannedEncodedBytes, 4)
+            plannedEncodedBytes = try Self.add(plannedEncodedBytes, Int64(attributeBytes.count))
+            plannedOriginalBytes = try Self.add(plannedOriginalBytes, attribute.size)
+            plannedEncodedBytes = try Self.add(plannedEncodedBytes, attribute.size)
+        }
+
+        let headerData = try headerEncoder.encode(header)
+        let snapshotData = try snapshotEncoder.encode(ClipboardSyncFileSnapshot(status))
+        return PendingEntry(path: path, header: headerData, snapshot: snapshotData, scanned: kind == "directory" ? 0 : 1)
     }
 
     static func encode(_ header: Header) throws -> Data {
@@ -133,59 +257,76 @@ final class ClipboardFileTree: @unchecked Sendable {
         return try encoder.encode(header)
     }
 
+    func plannedLengths() throws -> PlannedLengths {
+        guard !hasOversizedWireHeader else { throw ClipboardSyncServiceError.corruptData }
+        return .init(original: plannedOriginalBytes, encoded: plannedEncodedBytes)
+    }
+
     func stream(_ consume: (Data) throws -> Void) throws -> Measurement {
+        try streamBytes { try consume(Data($0)) }
+    }
+
+    func streamBytes(_ consume: (UnsafeRawBufferPointer) throws -> Void) throws -> Measurement {
+        guard !hasOversizedWireHeader else { throw ClipboardSyncServiceError.corruptData }
         var original: Int64 = 0
         var encoded: Int64 = 0
         var hash = SHA256()
-        func emit(_ data: Data) throws {
-            encoded = try Self.add(encoded, Int64(data.count))
-            hash.update(data: data)
-            try consume(data)
+        var readBuffer = [UInt8](repeating: 0, count: 64 * 1_024)
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        func emit(_ buffer: UnsafeRawBufferPointer) throws {
+            guard !buffer.isEmpty else { return }
+            encoded = try Self.add(encoded, Int64(buffer.count))
+            hash.update(bufferPointer: buffer)
+            try consume(buffer)
         }
-        try emit(Data("AnyDoorTree1\n".utf8))
+        func emitData(_ data: Data) throws {
+            try data.withUnsafeBytes { try emit($0) }
+        }
+        try emitData(Self.magicHeader)
         try database.read { db in
             let cursor = try Row.fetchCursor(db, sql: "SELECT path, header, snapshot FROM entries ORDER BY path")
             while let row = try cursor.next() {
                 try Task.checkCancellation()
-                let header = try JSONDecoder().decode(Header.self, from: row["header"])
+                let header = try decoder.decode(Header.self, from: row["header"])
                 var wireHeader = header
                 wireHeader.attributes = nil
-                let headerBytes = try Self.encode(wireHeader)
-                guard headerBytes.count <= 16 * 1_024 else { throw ClipboardSyncServiceError.corruptData }
-                let snapshot = try JSONDecoder().decode(ClipboardSyncFileSnapshot.self, from: row["snapshot"])
+                let headerBytes = try encoder.encode(wireHeader)
+                guard headerBytes.count <= Self.maximumWireHeaderBytes else { throw ClipboardSyncServiceError.corruptData }
+                let snapshot = try decoder.decode(ClipboardSyncFileSnapshot.self, from: row["snapshot"])
                 try check(header.path, snapshot: snapshot)
                 var length = UInt32(headerBytes.count).bigEndian
-                try emit(withUnsafeBytes(of: &length) { Data($0) })
-                try emit(headerBytes)
-                if header.kind == "file" {
+                try withUnsafeBytes(of: &length) { try emit($0) }
+                try emitData(headerBytes)
+                let attributes = header.attributes ?? []
+                if header.kind == "file" || !attributes.isEmpty {
                     let fd = try openEntry(header.path, symlink: header.kind == "link")
                     defer { close(fd) }
-                    try Self.read(fd, size: header.size, consume: emit)
-                    original = try Self.add(original, header.size)
-                    if header.forkSize > 0 {
-                        guard let fork = try ClipboardFileMetadata.fork(fd: fd) else { throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE) }
-                        defer { close(fork) }
-                        try Self.read(fork, size: header.forkSize, consume: emit)
-                        original = try Self.add(original, header.forkSize)
+                    if header.kind == "file" {
+                        try Self.readBuffer(fd, size: header.size, buffer: &readBuffer, consume: emit)
+                        original = try Self.add(original, header.size)
+                        if header.forkSize > 0 {
+                            guard let fork = try ClipboardFileMetadata.fork(fd: fd) else { throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE) }
+                            defer { close(fork) }
+                            try Self.readBuffer(fork, size: header.forkSize, buffer: &readBuffer, consume: emit)
+                            original = try Self.add(original, header.forkSize)
+                        }
                     }
-                }
-                if let attributes = header.attributes, !attributes.isEmpty {
-                    let fd = try openEntry(header.path, symlink: header.kind == "link")
-                    defer { close(fd) }
                     for attribute in attributes {
-                        let encoder = JSONEncoder()
-                        encoder.outputFormatting = [.sortedKeys]
                         let metadata = try encoder.encode(attribute)
                         var attributeLength = UInt32(metadata.count).bigEndian
-                        try emit(withUnsafeBytes(of: &attributeLength) { Data($0) })
-                        try emit(metadata)
+                        try withUnsafeBytes(of: &attributeLength) { try emit($0) }
+                        try emitData(metadata)
                         let bytes = try ClipboardFileMetadata.read(attribute, fd: fd)
                         original = try Self.add(original, Int64(bytes.count))
-                        var offset = 0
-                        while offset < bytes.count {
-                            let end = min(offset + 64 * 1_024, bytes.count)
-                            try emit(Data(bytes[offset..<end]))
-                            offset = end
+                        try bytes.withUnsafeBytes { raw in
+                            var offset = 0
+                            while offset < raw.count {
+                                let end = min(offset + 64 * 1_024, raw.count)
+                                try emit(UnsafeRawBufferPointer(rebasing: raw[offset..<end]))
+                                offset = end
+                            }
                         }
                     }
                 }
@@ -199,15 +340,16 @@ final class ClipboardFileTree: @unchecked Sendable {
 
     @discardableResult
     func verify(at path: URL? = nil, afterExchange: Bool = false) throws -> ClipboardSyncFileSnapshot {
-        try database.read { db in
+        let decoder = JSONDecoder()
+        return try database.read { db in
             let cursor = try Row.fetchCursor(db, sql: "SELECT path, snapshot FROM entries ORDER BY path")
             while let row = try cursor.next() {
                 try Task.checkCancellation()
-                try check(row["path"], snapshot: JSONDecoder().decode(ClipboardSyncFileSnapshot.self, from: row["snapshot"]),
+                try check(row["path"], snapshot: decoder.decode(ClipboardSyncFileSnapshot.self, from: row["snapshot"]),
                     rootPath: path, afterExchange: afterExchange)
             }
             guard let rootData = try Data.fetchOne(db, sql: "SELECT snapshot FROM entries WHERE path = ''") else { throw ClipboardSyncServiceError.corruptData }
-            return try check("", snapshot: JSONDecoder().decode(ClipboardSyncFileSnapshot.self, from: rootData), rootPath: path, afterExchange: afterExchange)
+            return try check("", snapshot: decoder.decode(ClipboardSyncFileSnapshot.self, from: rootData), rootPath: path, afterExchange: afterExchange)
         }
     }
 
@@ -215,16 +357,15 @@ final class ClipboardFileTree: @unchecked Sendable {
     /// metadata. The digest is safe to persist; the inventory remains encrypted.
     func ownershipFingerprint() throws -> Data {
         var hash = SHA256()
-        hash.update(data: try stream { _ in }.digest)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
+        hash.update(data: try streamBytes { _ in }.digest)
         try database.read { db in
             let cursor = try Row.fetchCursor(db, sql: "SELECT path, snapshot FROM entries ORDER BY path")
             while let row = try cursor.next() {
                 try Task.checkCancellation()
                 let path: String = row["path"]
-                hash.update(data: Data(path.utf8) + Data([0]))
-                hash.update(data: try encoder.encode(JSONDecoder().decode(ClipboardSyncFileSnapshot.self, from: row["snapshot"])))
+                let snapshotData: Data = row["snapshot"]
+                path.utf8CString.withUnsafeBytes { hash.update(bufferPointer: $0) }
+                hash.update(data: snapshotData)
             }
         }
         try verify()
@@ -236,18 +377,109 @@ final class ClipboardFileTree: @unchecked Sendable {
     /// No regular-file body or resource fork is streamed by this method.
     func observationFingerprint() throws -> Data {
         var hash = SHA256()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
         try database.read { db in
             let cursor = try Row.fetchCursor(db, sql: "SELECT path, snapshot FROM entries ORDER BY path")
             while let row = try cursor.next() {
                 try Task.checkCancellation()
                 let path: String = row["path"]
-                hash.update(data: Data(path.utf8) + Data([0]))
-                hash.update(data: try encoder.encode(JSONDecoder().decode(ClipboardSyncFileSnapshot.self, from: row["snapshot"])))
+                let snapshotData: Data = row["snapshot"]
+                path.utf8CString.withUnsafeBytes { hash.update(bufferPointer: $0) }
+                hash.update(data: snapshotData)
             }
         }
         try verify()
+        return Data(hash.finalize())
+    }
+
+    /// Computes the exact same SHA-256 local observation hint as
+    /// `ClipboardFileTree(root).observationFingerprint()` via direct pinned
+    /// `fdopendir`+`fstatat` traversal without constructing a scratch SQLite DB,
+    /// reading xattrs/resource forks, or streaming file bodies.
+    static func observationFingerprint(at root: URL) throws -> Data {
+        try Task.checkCancellation()
+        let rootDescriptor = open(root.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard rootDescriptor >= 0 else { throw ClipboardHistoryStorageError.fileOperationFailed(errno) }
+        defer { close(rootDescriptor) }
+
+        var rootStatus = stat()
+        guard fstat(rootDescriptor, &rootStatus) == 0 else {
+            throw ClipboardHistoryStorageError.fileOperationFailed(errno)
+        }
+        let rootKind = rootStatus.st_mode & mode_t(S_IFMT)
+        guard rootKind == mode_t(S_IFREG) || rootKind == mode_t(S_IFDIR) || rootKind == mode_t(S_IFLNK) else {
+            throw ClipboardHistoryStorageError.fileOperationFailed(ENOTSUP)
+        }
+
+        let rootSnapshot = ClipboardSyncFileSnapshot(rootStatus)
+        var entries: [(path: String, snapshot: ClipboardSyncFileSnapshot)] = [("", rootSnapshot)]
+        var pendingDirectories: [String] = rootKind == mode_t(S_IFDIR) ? [""] : []
+        var directoryCursor = 0
+
+        while directoryCursor < pendingDirectories.count {
+            try Task.checkCancellation()
+            let path = pendingDirectories[directoryCursor]
+            directoryCursor += 1
+            let fd = try openEntry(from: rootDescriptor, path: path, directory: true)
+            guard let stream = fdopendir(fd) else {
+                close(fd)
+                throw ClipboardHistoryStorageError.fileOperationFailed(errno)
+            }
+            defer { closedir(stream) }
+            while true {
+                try Task.checkCancellation()
+                // Member inspection can set errno, so reset it for every read.
+                errno = 0
+                guard let entry = readdir(stream) else {
+                    guard errno == 0 else { throw ClipboardHistoryStorageError.fileOperationFailed(errno) }
+                    break
+                }
+                let name = withUnsafeBytes(of: entry.pointee.d_name) {
+                    String(bytes: $0.prefix { $0 != 0 }, encoding: .utf8)
+                }
+                guard let name else { throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE) }
+                if name == "." || name == ".." { continue }
+                guard ClipboardSyncFileIO.validFilename(name) else {
+                    throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE)
+                }
+                var status = stat()
+                guard fstatat(fd, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    throw ClipboardHistoryStorageError.fileOperationFailed(errno)
+                }
+                let kind = status.st_mode & mode_t(S_IFMT)
+                guard kind == mode_t(S_IFREG) || kind == mode_t(S_IFDIR) || kind == mode_t(S_IFLNK) else {
+                    throw ClipboardHistoryStorageError.fileOperationFailed(ENOTSUP)
+                }
+                let childPath = path.isEmpty ? name : path + "/" + name
+                entries.append((childPath, ClipboardSyncFileSnapshot(status)))
+                if kind == mode_t(S_IFDIR) {
+                    pendingDirectories.append(childPath)
+                }
+            }
+        }
+
+        // Verify the pinned root descriptor still refers to the same inode at `root`.
+        var currentRoot = stat()
+        var atPath = stat()
+        guard fstat(rootDescriptor, &currentRoot) == 0, lstat(root.path, &atPath) == 0 else {
+            throw ClipboardHistoryStorageError.fileOperationFailed(errno)
+        }
+        guard currentRoot.st_dev == atPath.st_dev,
+              currentRoot.st_ino == atPath.st_ino,
+              ClipboardSyncFileSnapshot(currentRoot) == rootSnapshot else {
+            throw ClipboardHistoryStorageError.fileOperationFailed(ESTALE)
+        }
+
+        // Match SQLite `ORDER BY path` with `COLLATE BINARY` (raw UTF-8 byte order).
+        entries.sort { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
+
+        var hash = SHA256()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        for entry in entries {
+            try Task.checkCancellation()
+            entry.path.utf8CString.withUnsafeBytes { hash.update(bufferPointer: $0) }
+            hash.update(data: try encoder.encode(entry.snapshot))
+        }
         return Data(hash.finalize())
     }
 
@@ -316,6 +548,10 @@ final class ClipboardFileTree: @unchecked Sendable {
     }
 
     private func openEntry(_ path: String, directory: Bool = false, symlink: Bool = false) throws -> Int32 {
+        try Self.openEntry(from: rootDescriptor, path: path, directory: directory, symlink: symlink)
+    }
+
+    private static func openEntry(from rootDescriptor: Int32, path: String, directory: Bool = false, symlink: Bool = false) throws -> Int32 {
         var fd = dup(rootDescriptor)
         guard fd >= 0 else { throw ClipboardSyncServiceError.localStorage }
         do {
@@ -333,14 +569,28 @@ final class ClipboardFileTree: @unchecked Sendable {
     }
 
     static func read(_ fd: Int32, size: Int64, consume: (Data) throws -> Void) throws {
+        var buffer = [UInt8](repeating: 0, count: 64 * 1_024)
+        try readBuffer(fd, size: size, buffer: &buffer) { raw in
+            try consume(Data(raw))
+        }
+    }
+
+    static func readBuffer(
+        _ fd: Int32,
+        size: Int64,
+        buffer: inout [UInt8],
+        consume: (UnsafeRawBufferPointer) throws -> Void
+    ) throws {
         var offset: Int64 = 0
-        var bytes = Data(count: 64 * 1_024)
         while offset < size {
             try Task.checkCancellation()
-            let count = bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress, Int(min(Int64($0.count), size - offset)), off_t(offset)) }
+            let toRead = Int(min(Int64(buffer.count), size - offset))
+            let count = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, toRead, off_t(offset)) }
             if count < 0, errno == EINTR { continue }
             guard count > 0 else { throw ClipboardHistoryStorageError.fileOperationFailed(count == 0 ? ESTALE : errno) }
-            try consume(Data(bytes.prefix(count)))
+            try buffer.withUnsafeBytes { raw in
+                try consume(UnsafeRawBufferPointer(rebasing: raw.prefix(count)))
+            }
             offset += Int64(count)
         }
     }
