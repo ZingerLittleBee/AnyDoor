@@ -3,6 +3,7 @@ import AppKit
 import Foundation
 import Observation
 import PluginInterface
+import PluginSupport
 import ScriptPluginRuntime
 
 /// A concurrent Script Plugin transition already in flight for the same id.
@@ -77,11 +78,13 @@ final class ScriptPluginRegistry {
         let diagnostics = FileScriptPluginLog(
             directory: base.appendingPathComponent("logs", isDirectory: true)
         )
-        return ScriptPluginRegistry(
+        let registry = ScriptPluginRegistry(
             runtime: ScriptPluginRuntime(capabilityHost: host, diagnostics: diagnostics),
             packagesDirectory: base.appendingPathComponent("packages", isDirectory: true),
             diagnostics: diagnostics
         )
+        registry.installTerminationFlushObserver()
+        return registry
     }
 
     /// `~/Library/Application Support/dev.bybee.AnyDoor/ScriptPlugins`, the root
@@ -148,6 +151,7 @@ final class ScriptPluginRegistry {
     /// The shared, kind-agnostic lifecycle engine — a Script-kind instance,
     /// distinct from `PluginRegistry`'s Native-kind instance.
     @ObservationIgnored private var core: PluginLifecycleCore!
+    @ObservationIgnored private var terminateObserver: (any NSObjectProtocol)?
 
     init(
         runtime: ScriptPluginRuntime,
@@ -188,25 +192,53 @@ final class ScriptPluginRegistry {
         )
     }
 
+    private func installTerminationFlushObserver() {
+        guard terminateObserver == nil else { return }
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainThreadIsolation.run {
+                self?.flushAllStoresSync()
+            }
+        }
+    }
+
+    /// Flush any coalesced Script Plugin key-value store writes asynchronously.
+    func flushAllStores() async {
+        await runtime.flushAllStores()
+    }
+
+    /// Synchronously flush any dirty Script Plugin key-value store writes
+    /// (used on app termination).
+    func flushAllStoresSync() {
+        runtime.flushAllStoresSync()
+    }
+
     // MARK: - Bootstrap
 
     /// Discover packages already in storage, activate every persisted-installed
-    /// one, and register its palette surface. No palette recomposition here:
+    /// one, and register its palette surface lazily (ADR-0008: zero JSContexts
+    /// created or bundles evaluated at launch). No palette recomposition here:
     /// like the Native bootstrap, launch has no visible palette to refresh.
     func bootstrap() {
         precondition(!isBootstrapped, "ScriptPluginRegistry.bootstrap may only run once")
         isBootstrapped = true
         discoverPackagesOnDisk()
         core.loadAndActivateInstalled()
-        for idString in core.installedIDStrings where knownPackages[ScriptPluginID(idString)] != nil {
-            registerLifecycleSurfaces(idString: idString)
+        for idString in core.installedIDStrings {
+            let id = ScriptPluginID(idString)
+            guard let package = knownPackages[id] else { continue }
+            registerRowSource(for: package, surfacesErrorDetail: false, eagerReload: false)
         }
-        loadPersistedDevDirectories()
+        let persistedDevPackages = loadPersistedDevDirectories()
         // Dev Plugins load in place only behind the developer-mode switch; with
         // it off they stay dormant on disk and contribute nothing.
         if developerModeEnabled {
-            for (_, directory) in devDirectories.sorted(by: { $0.key < $1.key }) {
-                activateDevPlugin(directory: directory)
+            for (id, package) in persistedDevPackages.sorted(by: { $0.key < $1.key }) {
+                guard let directory = devDirectories[id] else { continue }
+                activateDevPlugin(package: package, directory: directory, eagerReload: false)
             }
         }
     }
@@ -338,7 +370,7 @@ final class ScriptPluginRegistry {
         core.defaults.set(enabled, forKey: Self.developerModeKey)
         if enabled {
             for (_, directory) in devDirectories.sorted(by: { $0.key < $1.key }) {
-                activateDevPlugin(directory: directory)
+                activateDevPlugin(directory: directory, eagerReload: true)
             }
         } else {
             for id in Array(activeDevPlugins.keys) {
@@ -381,7 +413,7 @@ final class ScriptPluginRegistry {
 
         devDirectories[id] = standardized
         persistDevDirectories()
-        activateDevPlugin(directory: standardized)
+        activateDevPlugin(package: package, directory: standardized, eagerReload: true)
         core.publishSurfaces()
         return id
     }
@@ -434,12 +466,22 @@ final class ScriptPluginRegistry {
     /// shared runtime in place and register its palette row source (which surfaces
     /// error detail to the author). Idempotent for a directory whose id is already
     /// active. Never copies and never writes to `directory`.
-    private func activateDevPlugin(directory: URL) {
+    private func activateDevPlugin(directory: URL, eagerReload: Bool) {
         guard let package = try? ScriptPluginPackage.load(fromDirectory: directory) else {
             // A persisted directory whose manifest no longer validates: skip
             // activation but keep the registration so the author can fix it.
             return
         }
+        activateDevPlugin(package: package, directory: directory, eagerReload: eagerReload)
+    }
+
+    /// Activate an already-validated Dev Plugin package without re-reading its
+    /// manifest from disk.
+    private func activateDevPlugin(
+        package: ScriptPluginPackage,
+        directory: URL,
+        eagerReload: Bool
+    ) {
         let id = package.id
         guard activeDevPlugins[id] == nil, !runtime.isLoaded(id) else { return }
         do {
@@ -447,7 +489,11 @@ final class ScriptPluginRegistry {
         } catch {
             return
         }
-        let source = registerRowSource(for: package, surfacesErrorDetail: true)
+        let source = registerRowSource(
+            for: package,
+            surfacesErrorDetail: true,
+            eagerReload: eagerReload
+        )
         let watcher = makeDevWatcher(for: id, directory: directory)
         activeDevPlugins[id] = DevPluginState(id: id, source: source, watcher: watcher)
         activeDevPluginsObservationToken &+= 1
@@ -466,13 +512,18 @@ final class ScriptPluginRegistry {
     // MARK: - Row-source surface (shared by installed and Dev Plugins)
 
     /// Build, index, and register the palette row source for a loaded plugin,
-    /// then kick its initial async fetch — the one implementation of bringing a
-    /// Script Plugin's palette surface up, used by the installed lifecycle hook
-    /// and the Dev Plugin path alike. Dev Plugins surface full error detail to
-    /// the author; installed plugins show the generic failure toast.
+    /// optionally kicking its initial async fetch — the one implementation of
+    /// bringing a Script Plugin's palette surface up, used by the installed
+    /// lifecycle hook and the Dev Plugin path alike. During cold launch
+    /// (`eagerReload: false`), registration honors ADR-0008 lazy JSContext
+    /// creation; `CommandPaletteWindowController` triggers `reload()` on open.
+    /// Dev Plugins surface full error detail to the author; installed plugins
+    /// show the generic failure toast.
     @discardableResult
     private func registerRowSource(
-        for package: ScriptPluginPackage, surfacesErrorDetail: Bool
+        for package: ScriptPluginPackage,
+        surfacesErrorDetail: Bool,
+        eagerReload: Bool = true
     ) -> ScriptPluginRowSource {
         let id = package.id
         let onActionError: @MainActor @Sendable (ScriptPluginError) -> Void
@@ -491,9 +542,11 @@ final class ScriptPluginRegistry {
         )
         rowSources[id] = source
         paletteExtensions.registerRowSource(source, ownerID: rowSourceOwnerID(for: id))
-        // Kick the initial async fetch so rows are ready by the time the user
-        // types into the palette.
-        source.reload()
+        if eagerReload {
+            // Kick the initial async fetch when actively installing or enabling
+            // a plugin so rows are ready if the palette is already open.
+            source.reload()
+        }
         return source
     }
 
@@ -512,13 +565,17 @@ final class ScriptPluginRegistry {
         }
     }
 
-    private func loadPersistedDevDirectories() {
+    @discardableResult
+    private func loadPersistedDevDirectories() -> [ScriptPluginID: ScriptPluginPackage] {
         let paths = core.defaults.stringArray(forKey: Self.devDirectoriesKey) ?? []
+        var packages: [ScriptPluginID: ScriptPluginPackage] = [:]
         for path in paths {
             let directory = URL(fileURLWithPath: path).standardizedFileURL
             guard let package = try? ScriptPluginPackage.load(fromDirectory: directory) else { continue }
             devDirectories[package.id] = directory
+            packages[package.id] = package
         }
+        return packages
     }
 
     private func persistDevDirectories() {
@@ -632,9 +689,11 @@ extension ScriptPluginRegistry: AnyPluginLifecycleHost {
     }
 
     func deactivateLifecyclePlugin(idString: String) async throws {
-        // Script deactivation only tears down the JS context; it has no external
-        // side effects, so (unlike a Native Plugin) it never throws to abort.
-        runtime.unload(ScriptPluginID(idString))
+        // Script deactivation tears down the JS context and flushes any
+        // coalesced private store writes to disk so reinstall finds prior data.
+        // It has no external side effects that can fail, so (unlike a Native
+        // Plugin) it never throws to abort.
+        await runtime.unloadAndFlush(ScriptPluginID(idString))
     }
 
     // `prepareLifecycleInstall`, `publishLifecycleSurfaces`, and
@@ -646,7 +705,7 @@ extension ScriptPluginRegistry: AnyPluginLifecycleHost {
     func registerLifecycleSurfaces(idString: String) {
         let id = ScriptPluginID(idString)
         guard let package = knownPackages[id] else { return }
-        registerRowSource(for: package, surfacesErrorDetail: false)
+        registerRowSource(for: package, surfacesErrorDetail: false, eagerReload: true)
     }
 
     func unregisterLifecycleSurfaces(idString: String) {

@@ -98,6 +98,22 @@ final class ScriptPluginContext: @unchecked Sendable {
     /// runtime until the destroy runs.
     func teardown() {
         queue.async { [self] in destroyContext() }
+        store?.flushSync()
+    }
+
+    /// Tear down the plugin's context and flush any coalesced key-value store
+    /// writes off the main actor.
+    func teardownAndFlush() async {
+        queue.async { [self] in destroyContext() }
+        await store?.flush()
+    }
+
+    func flushStore() async {
+        await store?.flush()
+    }
+
+    func flushStoreSync() {
+        store?.flushSync()
     }
 
     // MARK: - Queue-confined internals
@@ -345,38 +361,41 @@ final class ScriptPluginContext: @unchecked Sendable {
     }
 
     private func injectStore(into anydoor: JSValue, context: JSContext) {
-        // The store is `@MainActor`-isolated, so it is read through `self`
-        // inside each `@MainActor` work closure — never captured across the queue.
+        // The store is Sendable and off-@MainActor; capture it directly so
+        // capability calls never hop onto the main actor.
         guard let storeObject = JSValue(newObjectIn: context) else { return }
+        let store = self.store
 
         let get: @convention(block) (JSValue) -> JSValue = { [weak self] keyValue in
             guard let self, let context = self.context else { return JSValue() }
             let key = keyValue.toString() ?? ""
-            return self.settleFromTask(in: context) { @MainActor in
-                .value(self.store?.get(key) ?? .null)
+            return self.settleFromTask(in: context) {
+                guard let store else { return .value(.null) }
+                return .value(await store.get(key) ?? .null)
             }
         }
         let set: @convention(block) (JSValue, JSValue) -> JSValue = { [weak self] keyValue, valueValue in
             guard let self, let context = self.context else { return JSValue() }
             let key = keyValue.toString() ?? ""
             let value = ScriptValue(jsValue: valueValue)
-            return self.settleFromTask(in: context) { @MainActor in
-                self.store?.set(key, value: value)
+            return self.settleFromTask(in: context) {
+                await store?.set(key, value: value)
                 return .void
             }
         }
         let remove: @convention(block) (JSValue) -> JSValue = { [weak self] keyValue in
             guard let self, let context = self.context else { return JSValue() }
             let key = keyValue.toString() ?? ""
-            return self.settleFromTask(in: context) { @MainActor in
-                self.store?.remove(key)
+            return self.settleFromTask(in: context) {
+                await store?.remove(key)
                 return .void
             }
         }
         let keys: @convention(block) () -> JSValue = { [weak self] in
             guard let self, let context = self.context else { return JSValue() }
-            return self.settleFromTask(in: context) { @MainActor in
-                .value(.array((self.store?.keys() ?? []).map(ScriptValue.string)))
+            return self.settleFromTask(in: context) {
+                let allKeys = await store?.keys() ?? []
+                return .value(.array(allKeys.map(ScriptValue.string)))
             }
         }
         storeObject.setObject(get, forKeyedSubscript: "get" as NSString)
