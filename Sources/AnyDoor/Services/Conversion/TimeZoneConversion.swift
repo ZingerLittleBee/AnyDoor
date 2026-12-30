@@ -120,28 +120,48 @@ enum TimeZoneConversion {
 
     // MARK: - Time parsing
 
+    private static let twelveHourTimeRegex: NSRegularExpression = {
+        do {
+            return try NSRegularExpression(pattern: #"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)"#)
+        } catch {
+            preconditionFailure("Invalid 12-hour time regex: \(error)")
+        }
+    }()
+
+    private static let twentyFourHourTimeRegex: NSRegularExpression = {
+        do {
+            return try NSRegularExpression(pattern: #"^(\d{1,2}):(\d{2})"#)
+        } catch {
+            preconditionFailure("Invalid 24-hour time regex: \(error)")
+        }
+    }()
+
     /// Parses a leading time token, returning it (24h) plus the unconsumed remainder.
     private static func parseLeadingTime(_ s: String) -> ((hour: Int, minute: Int)?, String) {
         if let rest = consumeWord("noon", from: s) { return ((12, 0), rest) }
         if let rest = consumeWord("midnight", from: s) { return ((0, 0), rest) }
 
+        // Both numeric time forms begin with a digit; skip regex matching entirely
+        // for ordinary command/app queries.
+        guard let first = s.first, first.isNumber else { return (nil, s) }
+
         // 12-hour with am/pm: "3pm", "3:30pm", "3 pm".
-        if let match = matchPrefix(#"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)"#, in: s) {
+        if let match = matchPrefix(twelveHourTimeRegex, in: s) {
             let hour12 = Int(match.groups[0]) ?? 0
             let minute = match.groups.count > 1 && !match.groups[1].isEmpty ? (Int(match.groups[1]) ?? 0) : 0
             let isPM = match.groups[2] == "pm"
             var hour = hour12 % 12
             if isPM { hour += 12 }
             guard (0...23).contains(hour), (0...59).contains(minute) else { return (nil, s) }
-            return ((hour, minute), String(s[s.index(s.startIndex, offsetBy: match.length)...]))
+            return ((hour, minute), String(s[match.endIndex...]))
         }
 
         // 24-hour with a colon: "15:00", "9:30".
-        if let match = matchPrefix(#"^(\d{1,2}):(\d{2})"#, in: s) {
+        if let match = matchPrefix(twentyFourHourTimeRegex, in: s) {
             let hour = Int(match.groups[0]) ?? 0
             let minute = Int(match.groups[1]) ?? 0
             guard (0...23).contains(hour), (0...59).contains(minute) else { return (nil, s) }
-            return ((hour, minute), String(s[s.index(s.startIndex, offsetBy: match.length)...]))
+            return ((hour, minute), String(s[match.endIndex...]))
         }
 
         return (nil, s)
@@ -153,13 +173,16 @@ enum TimeZoneConversion {
         return nil
     }
 
-    private struct RegexMatch { let length: Int; let groups: [String] }
+    private struct RegexMatch { let endIndex: String.Index; let groups: [String] }
 
-    private static func matchPrefix(_ pattern: String, in s: String) -> RegexMatch? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    private static func matchPrefix(_ regex: NSRegularExpression, in s: String) -> RegexMatch? {
         let range = NSRange(s.startIndex..., in: s)
-        guard let m = regex.firstMatch(in: s, range: range), m.range.location == 0 else { return nil }
+        guard let m = regex.firstMatch(in: s, range: range),
+              m.range.location == 0,
+              let fullRange = Range(m.range, in: s)
+        else { return nil }
         var groups: [String] = []
+        groups.reserveCapacity(max(0, m.numberOfRanges - 1))
         for i in 1..<m.numberOfRanges {
             if let r = Range(m.range(at: i), in: s) {
                 groups.append(String(s[r]))
@@ -167,7 +190,7 @@ enum TimeZoneConversion {
                 groups.append("")
             }
         }
-        return RegexMatch(length: m.range.length, groups: groups)
+        return RegexMatch(endIndex: fullRange.upperBound, groups: groups)
     }
 
     // MARK: - Place resolution
