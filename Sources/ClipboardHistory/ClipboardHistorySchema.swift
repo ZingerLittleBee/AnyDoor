@@ -278,6 +278,30 @@ extension ClipboardHistoryModule {
         migrator.registerMigration("v34_working_output_members") { database in
             try Self.createWorkingOutputMemberSchema(in: database)
         }
+        migrator.registerMigration("v35_performance_indexes") { database in
+            try database.execute(sql: """
+                CREATE INDEX IF NOT EXISTS clipboard_entries_thumbnail_payload
+                    ON clipboard_entries(thumbnail_payload_id)
+                    WHERE thumbnail_payload_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS clipboard_legacy_cleanup_payload
+                    ON clipboard_legacy_cleanup(payload_id)
+                    WHERE payload_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS clipboard_sync_reset_exclusions_entry
+                    ON clipboard_sync_reset_exclusions(local_entry_id);
+                CREATE INDEX IF NOT EXISTS clipboard_sync_outbox_pending
+                    ON clipboard_sync_outbox(account_id, epoch, acknowledged, kind);
+                CREATE INDEX IF NOT EXISTS clipboard_sync_outbox_subject
+                    ON clipboard_sync_outbox(account_id, epoch, subject_id);
+                CREATE INDEX IF NOT EXISTS clipboard_sync_entries_record
+                    ON clipboard_sync_entries(account_id, epoch, record_id);
+                CREATE INDEX IF NOT EXISTS clipboard_sync_versions_record
+                    ON clipboard_sync_versions(account_id, epoch, record_id)
+                    WHERE record_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS clipboard_sync_file_versions_pub
+                    ON clipboard_sync_file_versions(publication_record_id)
+                    WHERE publication_record_id IS NOT NULL;
+                """)
+        }
         return migrator
     }
 

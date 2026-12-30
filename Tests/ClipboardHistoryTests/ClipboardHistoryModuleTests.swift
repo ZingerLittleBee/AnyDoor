@@ -1167,6 +1167,7 @@ final class ClipboardHistoryModuleTests: XCTestCase {
                 "v32_working_output_recovery",
                 "v33_clipboard_sync_page_indexes",
                 "v34_working_output_members",
+                "v35_performance_indexes",
             ]
         )
         XCTAssertEqual(diagnostics.journalMode, "wal")
@@ -1268,6 +1269,7 @@ final class ClipboardHistoryModuleTests: XCTestCase {
                 "v32_working_output_recovery",
                 "v33_clipboard_sync_page_indexes",
                 "v34_working_output_members",
+                "v35_performance_indexes",
             ]
         )
         XCTAssertTrue(diagnostics.databaseIntegrityOK)
