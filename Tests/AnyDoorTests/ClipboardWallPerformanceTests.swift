@@ -485,22 +485,27 @@ final class ClipboardWallPerformanceTests: XCTestCase {
             return XCTFail("Expected hybrid rich-text/HTML + image capture to succeed")
         }
 
-        // 2) RTF-only entry (no public.utf8-plain-text -> NOT plain-text eligible).
+        // 2) Mixed multi-item entry (item 0 has text, item 1 has only a PNG):
+        //    carries both `.text` and `.image` facets, so `.plainTextPaste`
+        //    probes SQLite and rejects with `.operationUnavailable` (false)
+        //    without ever decrypting the full-res bitmap via `.hostAction`.
         pasteboard.clearContents()
-        let rtfItem = NSPasteboardItem()
+        let mixedTextItem = NSPasteboardItem()
+        XCTAssertTrue(mixedTextItem.setString("first item", forType: .string))
+        let mixedImageItem = NSPasteboardItem()
         XCTAssertTrue(
-            rtfItem.setData(
-                Data(#"{\rtf1\ansi RTF only}"#.utf8),
-                forType: .rtf
+            mixedImageItem.setData(
+                try Self.makeNoisyPNG(width: 512, height: 512, seed: 79),
+                forType: .png
             )
         )
-        XCTAssertTrue(pasteboard.writeObjects([rtfItem]))
-        let rtfCapture = try await module.capture(
+        XCTAssertTrue(pasteboard.writeObjects([mixedTextItem, mixedImageItem]))
+        let mixedCapture = try await module.capture(
             ClipboardHistoryPasteboardCaptureRequest(pasteboard: pasteboard),
             source: .anyDoor
         )
-        guard case .captured(let rtfOutcome) = rtfCapture else {
-            return XCTFail("Expected RTF-only capture to succeed")
+        guard case .captured(let mixedOutcome) = mixedCapture else {
+            return XCTFail("Expected mixed text+image capture to succeed")
         }
 
         // 3) Pure image entry (no text).
@@ -552,10 +557,11 @@ final class ClipboardWallPerformanceTests: XCTestCase {
         )
         XCTAssertTrue(model.supportsPlainTextPaste(for: hybridEntry.id))
 
-        // Select RTF-only entry: must be false without .hostAction.
-        model.select(rtfOutcome.entryID)
-        let rtfEntry = try XCTUnwrap(model.selectedEntry)
-        await model.ensurePlainTextEligibility(for: rtfEntry)
+        // Select mixed text+image entry: must be false without .hostAction.
+        model.select(mixedOutcome.entryID)
+        let mixedEntry = try XCTUnwrap(model.selectedEntry)
+        XCTAssertTrue(mixedEntry.facets.contains(.text))
+        await model.ensurePlainTextEligibility(for: mixedEntry)
         XCTAssertFalse(model.selectedSupportsPlainTextPaste)
 
         // Select pure image entry: must be false without .hostAction.
