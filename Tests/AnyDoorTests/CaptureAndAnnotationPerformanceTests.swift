@@ -4,6 +4,20 @@ import QuartzCore
 import XCTest
 @testable import AnyDoor
 
+private final class TrackedPixelBuffer: @unchecked Sendable {
+    let bytes: UnsafeMutableRawPointer
+    let count: Int
+
+    init(count: Int) {
+        self.count = count
+        self.bytes = UnsafeMutableRawPointer.allocate(byteCount: count, alignment: 16)
+    }
+
+    deinit {
+        bytes.deallocate()
+    }
+}
+
 @MainActor
 final class CaptureAndAnnotationPerformanceTests: XCTestCase {
 
@@ -261,44 +275,101 @@ final class CaptureAndAnnotationPerformanceTests: XCTestCase {
 
     // MARK: - 2. Tight Slice Detachment & Bi-Directional Integrity
 
+    private func makeTrackedRowPatternImage(
+        width: Int,
+        rowStart: Int,
+        rowCount: Int
+    ) -> (image: CGImage, owner: TrackedPixelBuffer) {
+        let bpr = width * 4
+        let owner = TrackedPixelBuffer(count: bpr * rowCount)
+        let ptr = owner.bytes.assumingMemoryBound(to: UInt8.self)
+        for row in 0..<rowCount {
+            let v = row + rowStart
+            let r = UInt8(v & 0xFF)
+            let g = UInt8((v >> 8) & 0xFF)
+            let b = UInt8((v &* 31) & 0xFF)
+            let rowOffset = row * bpr
+            for x in 0..<width {
+                let o = rowOffset + x * 4
+                ptr[o] = r
+                ptr[o + 1] = g
+                ptr[o + 2] = b
+                ptr[o + 3] = 255
+            }
+        }
+        let info = Unmanaged.passRetained(owner).toOpaque()
+        let provider = CGDataProvider(
+            dataInfo: info,
+            data: owner.bytes,
+            size: owner.count,
+            releaseData: { info, _, _ in
+                guard let info else { return }
+                Unmanaged<TrackedPixelBuffer>.fromOpaque(info).release()
+            }
+        )!
+        let image = CGImage(
+            width: width, height: rowCount, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: bpr, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+        return (image, owner)
+    }
+
     func testScrollStitchAccumulatorDetachesTightSliceBackingStore() throws {
         let width = 640
         let viewportH = 400
         let delta = 40
 
         let frame0 = makeRowPatternImage(width: width, rowStart: 100, rowCount: viewportH)
-        let frameDown = makeRowPatternImage(width: width, rowStart: 100 + delta, rowCount: viewportH)
-        let frameUp = makeRowPatternImage(width: width, rowStart: 100 - delta, rowCount: viewportH)
-
-        let fullBackingBytes = frameDown.bytesPerRow * viewportH
-        let naiveCrop = try XCTUnwrap(frameDown.cropping(to: CGRect(x: 0, y: viewportH - delta, width: width, height: delta)))
-        let naiveDataLen = CFDataGetLength(try XCTUnwrap(naiveCrop.dataProvider?.data))
-        XCTAssertGreaterThanOrEqual(naiveDataLen, fullBackingBytes, "Sanity check: CGImage.cropping retains full source buffer")
-
         let acc = ScrollStitchAccumulator()
         let seed = try XCTUnwrap(acc.ingestReturningSlice(frame0))
         XCTAssertEqual(seed.placement, .seed)
         XCTAssertEqual(seed.height, viewportH)
 
-        let appended = try XCTUnwrap(acc.ingestReturningSlice(frameDown))
+        // Prove that naive `CGImage.cropping(to:)` retains the parent full-viewport
+        // backing buffer, whereas `ScrollStitchAccumulator` detaches the tight strip
+        // so the parent buffer is freed as soon as the viewport frame is released.
+        weak var weakNaiveParent: TrackedPixelBuffer?
+        var naiveCrop: CGImage?
+        autoreleasepool {
+            let tracked = makeTrackedRowPatternImage(width: width, rowStart: 100 + delta, rowCount: viewportH)
+            weakNaiveParent = tracked.owner
+            naiveCrop = tracked.image.cropping(to: CGRect(x: 0, y: viewportH - delta, width: width, height: delta))
+        }
+        XCTAssertNotNil(naiveCrop)
+        XCTAssertNotNil(weakNaiveParent, "Naive CGImage.cropping(to:) retains the full-viewport backing buffer")
+        autoreleasepool { naiveCrop = nil }
+        XCTAssertNil(weakNaiveParent)
+
+        weak var weakDetachedParent: TrackedPixelBuffer?
+        var appendedSlice: ScrollStitchAccumulator.AcceptedSlice?
+        autoreleasepool {
+            let tracked = makeTrackedRowPatternImage(width: width, rowStart: 100 + delta, rowCount: viewportH)
+            weakDetachedParent = tracked.owner
+            appendedSlice = acc.ingestReturningSlice(tracked.image)
+        }
+        let appended = try XCTUnwrap(appendedSlice)
         XCTAssertEqual(appended.placement, .appendBottom)
         XCTAssertEqual(appended.height, delta)
         XCTAssertEqual(appended.image.width, width)
         XCTAssertEqual(appended.image.height, delta)
-        let detachedLen = CFDataGetLength(try XCTUnwrap(appended.image.dataProvider?.data))
-        XCTAssertGreaterThanOrEqual(detachedLen, appended.image.bytesPerRow * delta)
-        XCTAssertLessThanOrEqual(detachedLen, appended.image.bytesPerRow * delta + 16_384)
-        XCTAssertLessThan(detachedLen, fullBackingBytes / 5, "Detached slice must release full-viewport backing store")
+        XCTAssertNil(weakDetachedParent, "Detached slice must release the full-viewport source backing buffer immediately")
 
-        // Verify upward scroll prepends a detached slice as well.
+        // Verify upward scroll also prepends a detached slice and releases its source buffer.
         let accUp = ScrollStitchAccumulator()
         _ = accUp.ingestReturningSlice(frame0)
-        let prepended = try XCTUnwrap(accUp.ingestReturningSlice(frameUp))
+        weak var weakUpParent: TrackedPixelBuffer?
+        var prependedSlice: ScrollStitchAccumulator.AcceptedSlice?
+        autoreleasepool {
+            let tracked = makeTrackedRowPatternImage(width: width, rowStart: 100 - delta, rowCount: viewportH)
+            weakUpParent = tracked.owner
+            prependedSlice = accUp.ingestReturningSlice(tracked.image)
+        }
+        let prepended = try XCTUnwrap(prependedSlice)
         XCTAssertEqual(prepended.placement, .prependTop)
         XCTAssertEqual(prepended.height, delta)
-        let prependedLen = CFDataGetLength(try XCTUnwrap(prepended.image.dataProvider?.data))
-        XCTAssertGreaterThanOrEqual(prependedLen, prepended.image.bytesPerRow * delta)
-        XCTAssertLessThanOrEqual(prependedLen, prepended.image.bytesPerRow * delta + 16_384)
+        XCTAssertNil(weakUpParent, "Prepended detached slice must release the full-viewport source backing buffer")
         XCTAssertEqual(accUp.totalHeight, viewportH + delta)
         XCTAssertEqual(accUp.composite()?.height, viewportH + delta)
     }
@@ -550,7 +621,7 @@ final class CaptureAndAnnotationPerformanceTests: XCTestCase {
         print(String(format: "10WH_BENCH: detectOverlap_1440_stripes brute_ms=%.3f opt_ms=%.3f speedup=%.1fx",
                      bruteStripeMs, optStripeMs, bruteStripeMs / max(0.001, optStripeMs)))
 
-        // --- Benchmark 2: 30-frame 2560x1440 Scroll Capture Preview + Tight-Slice Memory ---
+        // --- Benchmark 2: 30-frame 2560x1440 Scroll Capture Live Preview + Tight-Slice Memory ---
         let vpW = 2560, vpH = 1440, stepH = 240, frameCount = 30
         let sampleFrame = makeFastSolidImage(width: vpW, height: vpH)
         var legacySlices: [(image: CGImage, height: Int)] = [(sampleFrame, vpH)]
@@ -558,7 +629,7 @@ final class CaptureAndAnnotationPerformanceTests: XCTestCase {
         var naiveBackingBytes = sampleFrame.bytesPerRow * vpH
         var detachedBackingBytes = sampleFrame.bytesPerRow * vpH
 
-        let legacyScrollMs = elapsedMs {
+        let legacyLiveMs = elapsedMs {
             for i in 1..<frameCount {
                 let cropped = sampleFrame.cropping(to: CGRect(x: 0, y: vpH - stepH, width: vpW, height: stepH))!
                 legacySlices.append((cropped, stepH))
@@ -567,10 +638,9 @@ final class CaptureAndAnnotationPerformanceTests: XCTestCase {
                     _ = ScrollCaptureEngine.composite(slices: legacySlices)
                 }
             }
-            _ = ScrollCaptureEngine.composite(slices: legacySlices)
         }
 
-        let optScrollMs = elapsedMs {
+        let optLiveMs = elapsedMs {
             _ = ScrollCaptureEngine.downscaleForPreview(sampleFrame, maxWidth: 600)
             for _ in 1..<frameCount {
                 let detached = ScrollCaptureEngine.detachedSlice(from: sampleFrame, topRow: vpH - stepH, height: stepH)!
@@ -578,13 +648,14 @@ final class CaptureAndAnnotationPerformanceTests: XCTestCase {
                 detachedBackingBytes += detached.bytesPerRow * stepH
                 _ = ScrollCaptureEngine.downscaleForPreview(detached, maxWidth: 600)
             }
-            // Final full-res composite once on Done.
+        }
+        let finalCompositeMs = elapsedMs {
             _ = ScrollCaptureEngine.composite(slices: optSlices)
         }
         let naiveMB = Double(naiveBackingBytes) / (1024 * 1024)
         let detachedMB = Double(detachedBackingBytes) / (1024 * 1024)
-        print(String(format: "10WH_BENCH: scroll_30x2560x1440 legacy_ms=%.2f opt_ms=%.2f speedup=%.1fx backing_before_mb=%.1f backing_after_mb=%.1f mem_ratio=%.1fx",
-                     legacyScrollMs, optScrollMs, legacyScrollMs / max(0.001, optScrollMs),
+        print(String(format: "10WH_BENCH: scroll_live_30x2560x1440 legacy_live_ms=%.2f opt_live_ms=%.2f live_speedup=%.1fx final_composite_ms=%.2f backing_before_mb=%.1f backing_after_mb=%.1f mem_ratio=%.1fx",
+                     legacyLiveMs, optLiveMs, legacyLiveMs / max(0.001, optLiveMs), finalCompositeMs,
                      naiveMB, detachedMB, naiveMB / max(0.001, detachedMB)))
 
         // --- Benchmark 3: 4K Annotation Canvas 30 interactive drag frames ---
