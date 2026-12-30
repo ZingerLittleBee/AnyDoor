@@ -1599,7 +1599,7 @@ final class CPUControlStore {
         enum AnchorResolution {
             case matched(DeltaRuleAnchor)
             case adoptIfKernelBG(CPUTrackedThrottle)
-            case none
+            case unmatched
         }
 
         var memo: [pid_t: AnchorResolution] = [:]
@@ -1610,7 +1610,7 @@ final class CPUControlStore {
                 return cached
             }
             guard let proc = newByPID[pid] else {
-                return .none
+                return .unmatched
             }
             if let direct = directMatchByPID[pid] {
                 let res = AnchorResolution.matched(direct)
@@ -1666,8 +1666,8 @@ final class CPUControlStore {
                 }
             }
 
-            memo[pid] = .none
-            return .none
+            memo[pid] = .unmatched
+            return .unmatched
         }
 
         let now = nowProvider()
@@ -1682,7 +1682,7 @@ final class CPUControlStore {
             var visiting = Set<pid_t>()
             let resolution = resolveAnchor(for: proc.identity.pid, visiting: &visiting)
             switch resolution {
-            case .none:
+            case .unmatched:
                 continue
             case .adoptIfKernelBG(let parentRecord):
                 guard proc.isKernelBG, trackedThrottles[proc.identity] == nil else { continue }
