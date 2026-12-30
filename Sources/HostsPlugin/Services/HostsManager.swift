@@ -195,6 +195,14 @@ final class HostsManager {
                 profiles = fetched
             }
             guard applyTask == nil, activeDirectOperations == 0 else { return }
+            if hasLoadedOnce,
+               lastError == nil,
+               liveSnapshot != nil,
+               parsedLiveSnapshot == liveSnapshot,
+               let currentSignature,
+               currentSignature == lastLiveSignature {
+                return
+            }
             let live = try readLive()
             if live == liveSnapshot && parsedLiveSnapshot == live {
                 lastLiveSignature = liveFileSignature?() ?? currentSignature
@@ -282,6 +290,7 @@ final class HostsManager {
 
     func refresh() {
         needsLocalReload = true
+        lastLiveSignature = nil
         reload()
     }
 

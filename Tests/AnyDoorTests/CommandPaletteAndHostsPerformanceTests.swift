@@ -459,11 +459,15 @@ final class CommandPaletteAndHostsPerformanceTests: XCTestCase {
         let signatureVersion = 1
         var readCount = 0
 
+        let backupDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HostsPerfBackup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: backupDir) }
+
         let manager = HostsManager(
             makeWriter: { writer },
             backup: HostsBackupStore(
-                backupDirectory: FileManager.default.temporaryDirectory
-                    .appendingPathComponent(UUID().uuidString),
+                backupDirectory: backupDir,
                 readLiveHosts: { liveContents }
             ),
             readLiveHosts: {
@@ -490,6 +494,7 @@ final class CommandPaletteAndHostsPerformanceTests: XCTestCase {
         // Reset counter right before toggling activation.
         readCount = 0
         await manager.setActive(profile, true)
+        XCTAssertNil(manager.lastError)
         XCTAssertEqual(writer.writeCount, 1)
         XCTAssertEqual(
             readCount, 1,
