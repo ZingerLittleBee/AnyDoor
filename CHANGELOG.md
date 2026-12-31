@@ -13,6 +13,16 @@ versioning.
 - Settings → Panel now has two tabs. Layout previews the panel so you can drag
   commands within a section and hide or restore them; Hotkeys lists every
   command that takes a hotkey, with search and an assigned-only filter.
+- New and duplicated Hosts profiles open ready to edit.
+- AnyDoor does less work at launch. Clipboard history opens in the background,
+  and Launchd Manager and Script Plugins load when they are first needed.
+- Clipboard history, the command palette, the annotation editor, and scrolling
+  capture use less memory and processor time.
+- AnyDoor wakes the processor less often in the background, including while
+  always-throttle rules are active.
+- Config Sync over WebDAV downloads only the files that changed on servers that
+  report file versions, and Clipboard Sync keeps finished downloads when a large
+  sync is interrupted.
 
 ### Fixed
 
