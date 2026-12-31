@@ -21,6 +21,8 @@ versioning.
   that the app has local changes.
 - Pressing Esc or ⌘W while recording a hotkey no longer sometimes closes the
   Settings window.
+- The app shortcuts and window layout popovers no longer cut off rows when a
+  hotkey is long, such as ⌃⌥⇧⌘F13.
 
 ### Security
 
