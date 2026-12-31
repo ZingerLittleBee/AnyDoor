@@ -263,7 +263,7 @@ struct PanelHotkeysView: View {
         let sections = PanelHotkeySection.sections(
             topLevel: panel.topLevelEntries,
             apps: panel.appShortcutChildren.reordered(by: order),
-            brightness: [.brightnessUp, .brightnessDown].map(brightnessEntry),
+            brightness: panel.brightnessHotkeyEntries,
             windows: panel.windowLayoutChildren.reordered(by: order)
         )
         guard isFiltering else { return sections }
@@ -271,22 +271,6 @@ struct PanelHotkeysView: View {
             query: trimmedQuery,
             assignedOnly: showsAssignedOnly,
             hyperFlags: hyperKey.hyperModifierFlags
-        )
-    }
-
-    private func brightnessEntry(_ item: BuiltinItem) -> PanelEntry {
-        PanelEntry(
-            id: PanelEntry.id(for: .builtin(item)),
-            source: .builtin(item),
-            displayOrder: item.defaultOrder,
-            isVisible: true,
-            hotkey: panel.hotkeyForBuiltin(item),
-            title: "",
-            subtitle: nil,
-            symbol: item.symbol,
-            kind: item.kind,
-            toggleState: nil,
-            permission: .notRequired
         )
     }
 

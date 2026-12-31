@@ -745,8 +745,9 @@ the condition changes the interaction semantics.
 
 Three data sources (the static `BuiltinItem` catalog + `BuiltinPreference` preferences +
 `KeyBinding` app shortcuts) are merged in `PanelStore.rebuild()`; views read `topLevelEntries`,
-`appShortcutChildren`, and `windowLayoutChildren` (window-layout child rows are partitioned out
-separately). **All writes must go through PanelStore's mutation methods** (`setBuiltinVisibility`,
+`appShortcutChildren`, `windowLayoutChildren` (window-layout child rows are partitioned out
+separately), and `brightnessHotkeyEntries` (hotkey-only, never panel items).
+**All writes must go through PanelStore's mutation methods** (`setBuiltinVisibility`,
 `setBuiltinHotkey`, `updateAppShortcut`, `reorderTopLevel`, `reorderAppShortcuts`,
 `reorderWindowChildren`, `addAppShortcut`, `deleteAppShortcut`), which save SwiftData, `rebuild()`
 view state, and invoke the injected hotkey refresh — except `reorderAppShortcuts`, which only
