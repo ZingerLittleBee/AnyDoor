@@ -1,312 +1,128 @@
+<div align="center">
+
+<img src="docs/images/icon.webp" width="112" height="112" alt="AnyDoor 应用图标">
+
 # AnyDoor
 
-[English](README.md) | **简体中文**
+**一个键，打开任何一扇门。**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/ZingerLittleBee/AnyDoor/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/ZingerLittleBee/AnyDoor/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/ZingerLittleBee/AnyDoor?style=for-the-badge&cacheSeconds=3600)](https://github.com/ZingerLittleBee/AnyDoor/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/ZingerLittleBee/AnyDoor/total?style=for-the-badge&cacheSeconds=3600)](https://github.com/ZingerLittleBee/AnyDoor/releases)
-[![License](https://img.shields.io/github/license/ZingerLittleBee/AnyDoor?style=for-the-badge&cacheSeconds=3600)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-macOS_14+-000000?logo=apple&logoColor=white&style=for-the-badge)](https://www.apple.com/macos)
-[![Built with Swift](https://img.shields.io/badge/built_with-Swift_6.2-F05138?logo=swift&logoColor=white&style=for-the-badge)](https://www.swift.org)
+应用快捷键、命令面板、截图标注、剪贴板历史、翻译、窗口布局和系统开关，都在一个 Mac 菜单栏应用里。
 
-AnyDoor 是一款由全局快捷键驱动的 macOS 菜单栏控制中心。把任意键位组合绑定到
-应用切换、文本翻译、系统开关或一次性动作，整个流程不需要离开键盘。
+**[下载 macOS 版](https://github.com/ZingerLittleBee/AnyDoor/releases/latest)** ·
+[官网](https://anydoor.dev) ·
+[全部功能](docs/features.zh-CN.md) ·
+[English](README.md)
 
-按一次快捷键打开或激活应用，再按一次隐藏。同样的肌肉记忆也可以用来静音、锁屏、
-取色、对屏幕区域 OCR、翻译选中文本或屏幕文字、转换与压缩图片、截图与录屏——需要时还有剪贴板历史、
-窗口布局、`/etc/hosts` 配置、CPU 负载、launchd 任务、外接显示器亮度、Hyper Key，
-以及 Spotlight 风格的命令面板。
+[![Release](https://img.shields.io/github/v/release/ZingerLittleBee/AnyDoor?style=flat-square&cacheSeconds=3600)](https://github.com/ZingerLittleBee/AnyDoor/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/ZingerLittleBee/AnyDoor/total?style=flat-square&cacheSeconds=3600)](https://github.com/ZingerLittleBee/AnyDoor/releases)
+[![Platform](https://img.shields.io/badge/macOS-14+-000000?logo=apple&logoColor=white&style=flat-square)](#安装)
+[![License](https://img.shields.io/github/license/ZingerLittleBee/AnyDoor?style=flat-square&cacheSeconds=3600)](LICENSE)
 
-## 功能
+</div>
 
-### 应用快捷键
+![Mac 桌面上的 AnyDoor：右侧是菜单栏面板，左侧是命令面板，底部是剪贴板历史](docs/images/zh/hero.webp)
 
-- 每个应用绑定一个全局快捷键：未运行时打开，已运行但在后台时激活，已在前台时隐藏。
-- 内联快捷键录入器，实时检测修饰键，冲突时提示替换。
-- 支持拖拽排序，可单独切换每一项的可见性。
+<p align="center">免费开源，无需账号，没有遥测。原生支持 Apple 芯片和 Intel。</p>
 
-### 内置系统开关
+## 一个键打开
 
-| 开关 | 说明 |
+| ![面板旁边列出应用快捷键](docs/images/zh/app-shortcuts.webp) | ![在命令面板里搜索“半屏”，列出窗口布局命令](docs/images/zh/command-palette.webp) |
 | --- | --- |
-| Keep Awake | 通过 `IOPMAssertion` 阻止显示器/系统休眠 |
-| Mute Audio | 通过 Core Audio 切换默认输出设备的静音状态 |
-| Dark Mode | 用 AppleScript 切换系统外观 |
-| Hide Desktop Icons | 切换 Finder 桌面图标显示 |
-| Show Hidden Files | 切换 Finder `AppleShowAllFiles` |
-| Hide Dock | 切换 Dock 自动隐藏 |
-| Auto-hide Menu Bar | 切换菜单栏自动隐藏 |
-| Keyboard Lock | 屏蔽除已注册快捷键外的所有按键（清洁键盘模式） |
+| **应用快捷键**：给每个应用设一个快捷键，按一下打开，再按一下隐藏。 | **命令面板**：在一个搜索框里找应用、命令、监听端口和你自己的链接。 |
+| ![在命令面板里把 100 美元换算成人民币](docs/images/zh/conversion.webp) | ![17 种窗口布局和它们的快捷键](docs/images/zh/window-layout.webp) |
+| **边输入边出结果**：算式、单位、汇率、时区、哈希和 JSON，按回车复制。 | **窗口布局**：把窗口放到半屏、三分之一或四分之一，也能移到另一台显示器。 |
 
-### 内置动作
+## 截图、标注、分享
 
-- 锁屏、显示器休眠、系统休眠
-- 清空废纸篓、刷新 DNS 缓存、清除通知（清除通知横幅、提醒以及通知中心里的全部通知）
-- 重启 Finder / Dock / SystemUIServer + ControlCenter
-- 屏幕区域 OCR —— 通过 Vision 框架识别文字并写入剪贴板
-- 扫描二维码 / 条形码 —— 识别屏幕上的码并把内容写入剪贴板
-- 取色器 —— 调用系统取色器并把 HEX 写入剪贴板
-- 翻译文本 —— 打开翻译窗口、翻译当前选中文本，或 OCR 屏幕区域后翻译识别出的文字
+![标注编辑器：箭头、矩形、序号和打了马赛克的邮箱](docs/images/zh/annotation.webp)
 
-### 屏幕截图
+截完图就能加箭头、文字、序号、模糊和裁剪，然后复制、保存，或钉在其他窗口上面。
 
-- 一处选区，一条工具栏：快捷键冻结屏幕并显示可预先调整的选区（缩放手柄、拖动、
-  重新框选；记忆上次选区），下方贴附工具栏随手切换工具——**区域**、**窗口**、
-  **全屏**、**定时**、**滚动截图** 与 **录屏**。
-- 区域 / 窗口 / 全屏 / 定时截图，每种都可单独绑定快捷键；冻屏浮层带十字光标、
-  实时尺寸、放大镜，并支持方向键微调 / 调整大小，覆盖所有已连接的显示器。
-- **滚动截图** 应对超过一屏的内容：CleanShot X 式的交互会话——你向上或向下滚动目标，
-  AnyDoor 实时抓帧并重叠对齐、像素级拼接，预览随之增长，底部是完成 / 取消工具栏；
-  会话自身的窗口不会进入截图，并会复用上次的选区。
-- 截图落地后停靠在屏幕左下角的 **快捷操作浮层**：可拖拽分享的缩略图，外加复制、
-  保存、编辑、钉在屏幕上、OCR、重拍、删除（删除会同时从剪贴板历史移除）。
-- **标注编辑器**：箭头、直线、矩形、椭圆、自由画笔、荧光笔、文字、模糊、像素化、
-  遮挡条、序号标记，以及非破坏性裁剪——可逐工具设置颜色 / 线宽 / 填充，支持
-  撤销 / 重做，并导出到 复制 / 保存 / 钉屏。
-- 可把任意截图钉在屏幕上作为置顶悬浮参考。
-- 截图设置：保存位置、文件名模板、自动保存 / 自动复制、定时延迟预设（3 / 5 / 10 秒），
-  以及快捷操作浮层的超时时间。
+| ![选中的屏幕区域和下方的截图工具栏](docs/images/zh/capture.webp) | ![图片格式转换：对比 PNG 原图和小得多的 HEIC 结果](docs/images/zh/image-conversion.webp) |
+| --- | --- |
+| **一次框选，六种工具**：区域、窗口、全屏、定时、滚动截图，以及录制 MOV、MP4 或 GIF。 | **图片转换**：保存前对比原图和实际结果，也可以指定目标体积。 |
 
-### 屏幕录制
+## 找回复制过的内容
 
-- 通过 AVFoundation 把全屏或所选区域录制为 **MOV**、**MP4** 或动图 **GIF**，
-  可配置帧率，并可选光标捕获、麦克风音频、可拖拽的摄像头浮层与屏上按键显示。
-- 浮动控制条显示已录时长，带暂停 / 继续与停止；完成后按所选格式导出并在访达中显示。
-- 不采集系统（应用）音频——仅录制麦克风。
+![剪贴板历史：邮箱、二维码、笔记、颜色和图片](docs/images/zh/clipboard.webp)
 
-### 剪贴板历史
+文字、图片、文件、颜色和二维码都能搜索，打开选项后还能搜到图片里的文字。历史在本机加密保存，密钥只在这台 Mac 的钥匙串里。
 
-- 捕获文字、图片、截图、文件、颜色和二维码，在可搜索的 Liquid Glass「墙」中浏览，
-  随时复制或粘贴任意保留条目。
-- 搜索覆盖全部保留历史，包括复制的文字、OCR 文字、二维码内容、文件名与路径、颜色；
-  可按内容类型、来源应用、标签或收藏过滤。
-- 历史静态加密存储，密钥仅存于本机 macOS Keychain，永不同步、也不会进入备份。
-- 可选的本机「图片文字自动索引」让新捕获图片中的文字可被搜索；新图片中的二维码
-  始终自动索引。
-- 保留时长可选 1 天、7 天、30 天、3 个月、6 个月、1 年或无限制；收藏与已打标签的
-  条目不会被自动过期清理。
-- 单条文本可就地编辑；设置中可查看历史的精确磁盘占用。
-- 默认排除 Apple 密码与钥匙串访问；可继续排除其他应用，或忽略通过「通用剪贴板」
-  到达的新条目，而不影响本机复制与既有历史。
+## 随手翻译
 
-### 翻译
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/zh/translation.webp" alt="同一句话由 Apple 和 Bing 并排翻译"></td>
+    <td width="50%">
+      <p>翻译输入的文字、选中的文字，或屏幕上的任何文字。</p>
+      <p>并排比较多个服务的结果：Apple 本机翻译、Google、Bing、DeepL、OpenAI、DeepSeek、Gemini、Ollama，以及其他兼容 OpenAI 的服务。</p>
+      <p>API key 保存在 macOS 钥匙串里。</p>
+    </td>
+  </tr>
+</table>
 
-- 翻译手动输入的文本、当前选中文本，或从屏幕区域 OCR 出来的文字。
-- 多服务并排输出：Apple 本机翻译、Google、Bing、DeepL / DeepLX，以及 OpenAI-compatible
-  服务，例如 OpenAI、DeepSeek、通义千问 Qwen、Gemini、Kimi、智谱 GLM、OpenRouter、
-  Ollama 或自定义 endpoint。
-- 可设置默认目标语言和第二目标语言；当源语言与目标语言相同时，AnyDoor 会自动切换到第二目标语言。
-- 每个服务的 API key 存在 Keychain；服务定义、排序、prompt template、额外请求 body / headers、
-  以及「展开后再翻译」模式可在设置中调整。
-- 在支持的 macOS 版本上，Apple 翻译可在翻译设置页下载所需语言包。
-- 翻译历史会把同一次运行中各 provider 的结果合并成一组，支持收藏、复制、重新翻译、保留数量裁剪和清空。
-- 支持朗读原文或译文，也可开启自动朗读第一个成功结果。
-- 读取选中文本的剪贴板 fallback 会保留用户完整剪贴板内容，并避免 AnyDoor 的临时复制 / 恢复写入进入剪贴板历史。
+## 看清 Mac 在忙什么
 
-### 图片转换
+| ![可搜索的监听端口列表和对应进程](docs/images/zh/ports.webp) | ![性能核与能效核的实时负载](docs/images/zh/cpu.webp) |
+| --- | --- |
+| **端口**：查出谁占用了 `:3000`，直接结束它。 | **CPU**：查看每个核心的负载，在 Apple 芯片上把后台重活移到能效核。 |
 
-- 以插件形式提供——在 设置 → 插件 中安装启用。
-- 独立的工作区窗口——可绑定全局快捷键，打开时会把当前 Finder 选中的图片带进待转列表；
-  可折叠侧栏（⌘B）承载待转 / 转换记录切换，中间是原图 / 结果对比画布，底部是控制条。
-- 通过拖拽、⌘O 或 ⌘V（复制的图片文件或位图）添加图片。
-- **格式模式** 可转换为 PNG、JPEG、HEIC、AVIF、WebP、TIFF、GIF、BMP、PDF 或 ICO，
-  并提供精确的实时结果预览——与实际运行产出完全相同的字节，随质量滑杆实时更新。
-- **目标体积模式** 在保持源格式不变的前提下压缩到指定体积：JPEG / HEIC / AVIF / WebP
-  通过有界的质量搜索，PNG 通过缩小尺寸，缩小也始终作为所有格式的兜底手段
-  （最长边下限 640 px）。WebP 输出由内置的 libwebp 编码。已经小于目标的源文件
-  会原样直出（字节不变）；无法达到目标时显示明确的横幅，可选择「仍然保存」尽力结果。
-- 「全部转换」会先询问保存位置并记住所选文件夹；转换过程可随时取消（⌘.）。
-- 转换记录保存每次转换的格式、输出文件体积和时间，并提供「在访达中显示」与复制操作。
+## 面板由你安排
 
-### 窗口布局
+| ![设置里的面板预览和已隐藏的功能](docs/images/zh/panel-layout.webp) | ![设置里可搜索的快捷键列表](docs/images/zh/panel-hotkeys.webp) |
+| --- | --- |
+| **布局**：拖动调整顺序，隐藏用不到的功能。 | **快捷键**：几乎每个功能都能设快捷键，隐藏后仍然可用。 |
 
-- 把当前窗口平铺为二分之一、三分之一、三分之二、四分之一、居中或最大化，每种都可单独绑定快捷键。
-- 把当前窗口移动到下一个 / 上一个显示器。
-- 面板里的「窗口布局」子菜单列出所有排列方式。
+## 还有这些
 
-### 外接显示器亮度
+| 功能 | 说明 |
+| --- | --- |
+| **屏幕取词和二维码** | 直接复制屏幕上的文字或二维码内容 |
+| **屏幕取色** | 点一下像素，复制 HEX 色值 |
+| **系统开关** | 深色模式、静音、麦克风、Dock、菜单栏、桌面图标和隐藏文件 |
+| **保持唤醒** | 不让显示器和 Mac 进入睡眠 |
+| **定时关机** | 到时间自动关机，关机前会提醒，可以取消 |
+| **外接显示器亮度** | 用滑块或快捷键调节每台显示器 |
+| **Hyper Key** | 把 Caps Lock 变成一个新的修饰键 |
+| **禁用键盘** | 擦键盘时不会误触 |
+| **快速入口** | 用关键词打开网站、文件夹和搜索模板 |
+| **Hosts 和 launchd 管理** | 切换 `/etc/hosts` 配置，查看或创建 launchd 任务 |
+| **脚本插件** | 用 TypeScript 给命令面板添加自己的命令 |
+| **同步和备份** | 通过云盘文件夹或 WebDAV 同步设置，通过 iCloud 同步指定标签的剪贴板内容 |
 
-- 通过 VCP `0x10` 对外接显示器做 DDC/CI 亮度控制，并显示屏幕 OSD。
-- 按架构选择后端（Apple Silicon / Intel），提供全局亮度增减快捷键。
-
-### Hosts 管理
-
-- 以插件形式提供——在 设置 → 插件 中安装启用。
-- 用内置编辑器修改 `/etc/hosts`，支持多套命名配置和一键切换。
-- 写入通过特权 XPC 助手（`SMAppService` 守护进程）完成；未安装助手时回退到管理员授权的 AppleScript。
-
-### Hyper Key
-
-- 通过 `hidutil` 把 Caps Lock（或其他触发键）重映射为 Hyper 修饰键（Control + Option + Command，可选 Shift）。
-- 轻点一下可触发独立动作（无 / Escape / 原始按键）；watchdog 会重新应用映射，并在关机时清除。
-
-### 定时关机
-
-- 设定一次性延时关机，重启后仍然生效，Mac 唤醒后会重新校验。
-- 触发前弹出可取消的警告面板；执行方式可为优雅关机（System Events）或强制关机（特权助手）。
-
-### 端口管理
-
-- 列出当前系统监听的所有端口的子菜单。
-- 支持按端口号或进程名搜索。
-- 平铺列表和按进程分组的树形视图。
-- 扫描失败可一键重试，支持实时刷新。
-
-### CPU 监控
-
-- 实时显示性能核与能效核的每核负载，并把高占用进程与其子进程归为一组。可从面板的
-  **CPU 拓扑与进程调度** 一行、命令面板打开，也可以使用能置顶的独立窗口。
-- 在 Apple 芯片上，可把高占用进程组移至能效核，并随时恢复，无需管理员权限。
-- “始终限速”和“永不限制”规则在关闭窗口后仍然生效。
-- **后台重活让路**：一键把高负载的后台进程组移至能效核。**后台自动让路**（默认关闭）
-  会在前台变慢时自动执行，连续 60 秒无人操作时自动放行。两者都不会影响有可见窗口的
-  应用、正在播放的音频和虚拟机。
-- 可设置 Xcode、Cargo 和 OrbStack 使用的核数，并能恢复原值。
-
-### Launchd 管理器
-
-- 以插件形式提供——在 设置 → 插件 中安装启用。
-- 在命令面板中浏览 LaunchAgents 和 LaunchDaemons。支持搜索，可按运行中、定时、异常
-  筛选；固定的常用服务会显示在面板的 Launchd 管理器浮窗中。
-- 查看服务的 plist、运行状态和日志，日志支持实时追踪。诊断功能会解释常见故障（如
-  可执行文件不存在、权限不正确），并提供引导修复。
-- 加载、卸载、启用、禁用或立即运行服务。修改系统级服务需要管理员授权，Apple 自带的
-  服务为只读。
-- 用自然语言创建任务，例如 `每天 09:00 运行 ~/scripts/backup.sh`，也可以从模板开始。
-
-### 命令面板
-
-- Spotlight 风格的启动器（全局快捷键），在一处搜索并执行任意命令、应用、内置项或监听端口。
-- 内联计算器：输入数学表达式即可在顶部看到结果，按回车复制。支持四则运算、括号、幂运算（`^`）、
-  百分比字面量（`1234 * 8%`）、常量 `pi` / `e`，以及科学函数（`sqrt`、`sin`、`log`、`pow` 等；
-  三角函数按弧度）。纯数字仍走端口搜索；以 `=` 前缀可强制计算（如 `=8080`）。
-- 内联换算：输入换算表达式即可在顶部看到结果，按回车复制。单位（长度、质量、温度、数据大小、速度）
-  如 `3 ft to m` / `72 f to c` / `1 gb to mib`；时区如 `3pm tokyo` / `9am london to tokyo`；
-  汇率如 `100 usd to eur`（也支持 `$` / `€` / `£`、`rmb` / `yuan` / `euro` 等俗称，以及 `=` 连接符），
-  汇率取自 Frankfurter 的 ECB 数据，每天缓存一次、可离线使用。底部仅在汇率场景出现的工具条可按需刷新汇率表。
-- 内联开发者工具：`base64`、`url`，以及 `md5` / `sha1` / `sha256` 对其余输入做编码或哈希；
-  粘贴 JSON 可美化 / 压缩，粘贴 Unix 时间戳可渲染本地 / UTC / ISO 8601。Raycast 风格的范围徽章
-  会把关键词收进搜索框胶囊，让列表只显示该工具的结果。
-- 脚本插件可向面板贡献自己的条目——包括可搜索的二级列表和可分页的 markdown
-  详情页（见「插件」一节）。
-
-### 快速入口（Quicklinks）
-
-- 自定义命令面板条目，可打开网址、文件或文件夹、App 深链，或带 `{query}` 占位符的
-  搜索模板。编辑器的「类型」选择器会按类型调整输入提示，并为文件 / 文件夹提供原生
-  选择器，不用手打路径就能选目录。
-- 搜索模板支持内联参数（`gh AnyDoor`）；输入模板关键词后按 Tab 会把它收成搜索框里
-  的徽章，之后只需输入查询内容，空输入框按 Backspace 可去掉徽章。
-- 可为条目设置关键词以在面板中直接唤起，或绑定全局快捷键——普通链接直接打开，
-  搜索模板则进入参数输入模式。
-- 可指定「打开方式」覆盖默认处理程序（该 App 不存在时回退到系统默认）；图标取自
-  指定 App、文件 / 文件夹元数据、深链处理程序或缓存的网站 favicon。
-- 支持拖拽排序、切换可见性，整套配置参与备份 / 同步。内置一组常用模板（Google、
-  GitHub、YouTube、Stack Overflow、npm、MDN、Google 翻译、ChatGPT）开箱即用。
-
-### 插件
-
-- 可选功能以插件形式提供，在 **设置 → 插件** 中安装和卸载——目前包括图片转换、
-  Hosts 管理和 Launchd 管理器。卸载会从面板、命令面板和快捷键中彻底移除插件，但保留其数据和偏好，
-  重新安装即可恢复，无需重启应用。老版本升级时，用过的功能会按使用痕迹自动安装。
-- **脚本插件**：可侧载用 TypeScript 编写、打包为纯 JavaScript 的第三方插件，
-  运行在系统自带的 JavaScriptCore 上（不内置 JS 运行时）。脚本插件向命令面板
-  贡献条目，支持可搜索的二级列表和可分页的 markdown 详情页。
-- 脚本插件只能使用 manifest 中声明的能力——网络请求、插件私有的键值存储、toast、
-  写剪贴板、一次性延时、打开 http(s) 链接，以及通过你配置的翻译服务翻译文本。
-  没有 shell、文件系统和剪贴板读取；失控脚本会被 30 秒 watchdog 终止，不影响
-  其他插件。
-- **编写你自己的插件**：用 `pnpm create @anydoor-dev/plugin my-plugin` 生成
-  项目骨架（通过 [`@anydoor-dev/api`](https://www.npmjs.com/package/@anydoor-dev/api)
-  获得类型化的入口点），或直接从
-  [anydoor-plugin-template](https://github.com/ZingerLittleBee/anydoor-plugin-template)
-  模板仓库开始——它自带 release workflow，每次打版本 tag 都会自动构建并附上
-  可安装的 `plugin-*.zip`。开发者模式可将插件目录原地加载、每次构建后热重载；
-  完整示例见 [`tooling/examples`](tooling/examples)。
-
-#### 安装脚本插件
-
-每个 [release](https://github.com/ZingerLittleBee/AnyDoor/releases) 都附带
-开箱即用的示例插件——V2EX 浏览器和 Hacker News 浏览器，文件名为 `plugin-*.zip`。
-
-**通过 zip 安装：**
-
-1. 下载插件包，例如
-   [plugin-v2ex.zip](https://github.com/ZingerLittleBee/AnyDoor/releases/latest/download/plugin-v2ex.zip)
-   或
-   [plugin-hackernews.zip](https://github.com/ZingerLittleBee/AnyDoor/releases/latest/download/plugin-hackernews.zip)。
-2. 打开 **设置 → 插件 → 安装脚本插件…**，直接选中该 zip——无需解压
-   （解压后的插件包文件夹也可以）。
-3. 插件的条目立即出现在命令面板中，无需重启应用。
-
-**通过安装链接：** 把 `anydoor://install-plugin?url=<https zip 地址>` 链接
-粘贴到浏览器地址栏，AnyDoor 会接管——下载插件包并弹出确认框，展示插件的
-名称、id、版本、下载来源和声明的能力，确认后才安装。只接受 https 的包地址。
-例如：
-
-```
-anydoor://install-plugin?url=https://github.com/ZingerLittleBee/AnyDoor/releases/latest/download/plugin-v2ex.zip
-```
-
-随时可在 **设置 → 插件** 中卸载；脚本插件的私有数据会保留，重新安装同一
-插件时自动恢复。
-
-### 菜单栏面板
-
-- 点击菜单栏图标弹出控制中心风格的面板：开关以磁贴显示当前状态，外接显示器亮度
-  可直接拖动，其余启用项按分区排成图标。悬停可查看完整名称和快捷键。
-- 悬停快捷键、端口或截图类图标打开侧边浮窗。
-- OCR / 取色器执行后弹出 toast 反馈结果。
-- 有新版本时面板内显示更新横幅。
-
-### 设置
-
-- **面板** 标签页：「布局」页预览面板，可在分区内拖拽排序、隐藏或恢复功能；「快捷键」页列出所有可设快捷键的功能、应用快捷键与窗口布局，支持搜索和内联录入。
-- **快速入口** 标签页：创建 / 编辑命令面板条目，含链接类型选择器、关键词、打开方式覆盖、快捷键与可见性，支持拖拽排序。
-- **剪贴板** 标签页：历史监听、粘贴行为（自动粘贴或仅复制）、含收藏 / 标签保护的保留时长、图片文字自动索引、来源应用与通用剪贴板排除、存储占用，以及清空历史。
-- **截图** 标签页：保存位置、文件名模板、自动保存 / 自动复制、定时延迟预设、快捷操作浮层超时，以及录制选项。
-- **翻译** 标签页：目标语言、自动朗读、服务排序、provider / API key 配置、Apple 语言包下载，以及历史保留数量。
-- **插件** 标签页：安装 / 卸载插件、侧载脚本插件包，以及管理脚本插件开发者模式。
-- **同步** 标签页：可选的配置同步（共享文件夹或 WebDAV）、同步状态与配置指南，以及一次性的配置备份 / 恢复。
-- **通用** 标签页：开机自启、语言、菜单栏图标样式、Hyper Key、命令面板快捷键、定时关机、辅助功能 / 自动化 / 屏幕录制权限状态及一键申请，以及自动更新配置。
-
-### 自动更新
-
-- 集成 Sparkle，使用 EdDSA 签名的 appcast。
-- 可配置检查频率（每天 / 每周 / 关闭），支持手动检查。
-- 更新横幅直接出现在菜单栏面板里。
-
-### 配置同步
-
-让每台 Mac 指向云盘（Google Drive、Dropbox、iCloud Drive、NAS…）里的同一个文件夹，
-或一个 WebDAV 目录（Nextcloud、坚果云、Synology…），AnyDoor 就会自动同步应用快捷键、
-内置项偏好、快速入口和可携带设置——无需账号、无需服务器，容忍离线间隔。并发修改
-自动合并：不同条目的改动都会保留，删除在所有机器上生效；每台 Mac 只写自己的状态
-文件，云端客户端不会看到冲突写入。可选功能，默认关闭；机器本地状态（助手授权、
-脚本插件、同步文件夹的选择本身）永不同步。
-
-配置方法、同步范围、冲突语义与排障：[docs/config-sync.md](docs/config-sync.md)。
-
-### 备份与恢复
-
-- 把应用快捷键、内置项偏好、快速入口、可携带的剪贴板设置（标签、分类顺序、来源排除与「忽略通用剪贴板」偏好）、可携带的截图设置（保存位置、文件名、自动复制、自动保存、声音、延迟与浮层超时）、翻译偏好与服务定义、已安装插件集合，以及白名单内的通用设置导出为带版本号的快照，并在另一台 Mac 上导入。
-- 剪贴板历史、翻译历史、API keys 和机器相关的键不会导出；导入时按 bundle ID 重新解析应用路径，改动无需重启即可生效。
-- 多台 Mac 的持续同步请使用[配置同步](docs/config-sync.md)；备份保留为一次性迁移 / 分享工具。
-
-### 安全与权限
-
-- 以 `.accessory` 模式运行（无 Dock 图标）。
-- 辅助功能和自动化权限流程内置在设置里，带实时状态指示。
-- CGEvent tap 工作在 HID 层级，watchdog 会在系统因回调超时禁用 tap 时自动重启。
-
-## 环境要求
-
-- macOS 14 (Sonoma) 或更高版本
-- Liquid Glass 效果只在 macOS 26 (Tahoe) 启用；macOS 14–25 会回退到普通材质背景。
-- Swift 6.2
-- 辅助功能权限：系统设置 > 隐私与安全性 > 辅助功能
+每项功能的详细说明见[功能详解](docs/features.zh-CN.md)。
 
 ## 安装
+
+1. 从[最新版本](https://github.com/ZingerLittleBee/AnyDoor/releases/latest)下载 `.dmg`，把 AnyDoor 拖进“应用程序”。
+2. 打开它。AnyDoor 在菜单栏里运行，不显示 Dock 图标。
+3. 按提示允许“辅助功能”权限，快捷键才能在所有应用里生效。
+4. 打开**设置 → 面板 → 快捷键**，点**添加应用**，录入第一个快捷键。
+
+安装包使用 Developer ID 签名并经过 Apple 公证，之后会自动更新。需要 macOS 14 或更高版本，在 macOS 26 上使用 Liquid Glass 外观。
+
+| 权限 | 用途 |
+| --- | --- |
+| 辅助功能 | 全局快捷键、窗口布局、读取选中的文字 |
+| 屏幕录制 | 截图、录屏、识别屏幕上的文字和二维码 |
+| 自动化 | 深色模式、清空废纸篓等系统操作 |
+
+## 隐私
+
+AnyDoor 没有账号、统计和遥测。只有检查更新，以及需要网络的功能才会联网：在线翻译服务、汇率、快速入口图标、插件，以及你主动开启的同步。
+
+## 文档
+
+- [功能详解](docs/features.zh-CN.md)
+- [插件](docs/plugins.md)和[插件开发指南](tooling/README.md)（英文）
+- [配置同步](docs/config-sync.md)和[剪贴板同步](docs/clipboard-sync.md)（英文）
+- [更新日志](CHANGELOG.md)（英文）
+
+## 从源码构建
+
+[![CI](https://img.shields.io/github/actions/workflow/status/ZingerLittleBee/AnyDoor/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/ZingerLittleBee/AnyDoor/actions/workflows/ci.yml)
+
+所需的 Xcode 版本见 [Development](docs/development.md)（英文）。
 
 ```bash
 git clone https://github.com/ZingerLittleBee/AnyDoor.git
@@ -314,111 +130,17 @@ cd AnyDoor
 make install
 ```
 
-这会构建 release 二进制，并安装带有 bundle metadata 和图标的
-`/Applications/AnyDoor.app`。
-
-如果只想构建二进制：
-
-```bash
-make swift-release
-```
-
-构建产物在：
-
-```bash
-.build/release/AnyDoor
-```
-
-## 使用
-
-1. 运行 AnyDoor，菜单栏会显示应用图标。
-2. 点击菜单栏图标，进入 **设置**。
-3. 点击 **+** 添加绑定：
-   - 点击快捷键输入框并按下想要的组合键。
-   - 点击 **选择...** 选择目标应用。
-   - 点击 **保存**。
-4. 按快捷键切换应用：未运行则打开，已在前台则隐藏，否则激活。
-
-## 开发
-
-```bash
-# 热重载开发模式，需要 watchexec
-make
-
-# 调试构建
-make build
-
-# 只构建 release 二进制，不发布
-make swift-release
-```
-
-## 发布打包
-
-正式版由 GitHub Actions 构建、使用 Developer ID 签名、公证，打包为 DMG 和
-Sparkle zip，连同签名后的 appcast 发布到 GitHub Releases。维护者只需在本地切出版本：
-
-```bash
-# 打印发布计划（预检、版本号、CHANGELOG 与 Info.plist 改动、发布说明）。
-make release-dryrun
-
-# 更新 Info.plist、切分 CHANGELOG、提交、打 tag 并推送，其余由 Actions 完成。
-make release            # 下一个 Stable，从 Info.plist 推断
-make release 4.3.0      # 指定 Stable，从 main 发布
-make release 4.3.0-beta.1   # Beta，从 release/4.3-beta 发布
-```
-
-流水线、所需的仓库设置与凭据、演练和故障恢复见
-[Releasing on GitHub Actions](docs/releasing.md)。渠道与分支策略见
-[Beta 发布操作手册](docs/beta-updates.md#beta-release-runbook)。
-
-### 本地构建
-
-```bash
-# 只构建 release 二进制。
-make swift-release
-
-# 构建并安装 /Applications/AnyDoor.app 供本地使用。
-make install
-
-# 删除 /Applications/AnyDoor.app。
-make uninstall
-```
-
-如果钥匙串中有本地 `.env`（参见 `.env.example`）里 `SIGNING_IDENTITY` 指定的证书，
-`make install` 会用它签名，macOS 在重新构建后会保留应用的权限；否则使用 ad hoc 签名。
-
-## 工作原理
-
-- **CGEvent tap**：使用 HID 级别的 `.cghidEventTap`，在应用收到按键前拦截键盘事件。
-- **SwiftData**：持久化快捷键绑定。
-- **AppKit 菜单栏**：由 `NSStatusItem` 加一个浮动 `NSPanel` 实现（`MenuBarController` 管理），而非 SwiftUI 的 `MenuBarExtra`。
-- **特权 XPC 助手**：在校验调用方代码签名后写入 `/etc/hosts`。
-- **翻译协调器**：把请求分发给启用的 provider，按 run 记录历史，并屏蔽被新请求取代的过期异步结果。
-- 应用以 accessory 模式运行，不显示 Dock 图标。
-
-## 技术栈
-
-- AppKit 窗口承载的 SwiftUI 视图 + AppKit 菜单栏（`NSStatusItem` + `NSPanel`）
-- SwiftData
-- JavaScriptCore（脚本插件运行时）
-- CGEvent tap（`.cghidEventTap`）
-- 写入 `/etc/hosts` 的特权 XPC 助手
-- Vision OCR、Natural Language 检测、AVFoundation 朗读，以及可用时的 Apple Translation framework
-- Swift Package Manager
-
-## 参与贡献
-
-欢迎贡献！开发环境搭建、代码规范和 PR 流程见 [CONTRIBUTING.md](CONTRIBUTING.md)（英文）。较大的改动请先开 issue 讨论。
+这会构建 AnyDoor 并安装到 `/Applications/AnyDoor.app`。提交 PR 前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)，发布流程见 [Releasing](docs/releasing.md)（均为英文）。
 
 ## 致谢
 
-捆绑的第三方代码，完整许可证文本见 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)。
+AnyDoor 使用了以下项目的代码，完整许可证见 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)。
 
-- [MonitorControl](https://github.com/MonitorControl/MonitorControl)（MIT）—— 其 `IntelDDC` 被内置用于 Intel Mac 上外接显示器的 DDC/CI 亮度控制（本身改编自 [@reitermarkus](https://github.com/reitermarkus) 的工作）。
-- [Sparkle](https://sparkle-project.org/)（MIT）—— 应用自动更新。
-- [AskForPermission](https://github.com/riko2chen/AskForPermission)（MIT）—— macOS 辅助功能权限助手。
-- [libwebp](https://chromium.googlesource.com/webm/libwebp)（BSD-3-Clause）—— 为图片转换提供 WebP 编码（经由 SDWebImage/libwebp-Xcode）；macOS 原生只能解码 WebP，无法编码。
+- [MonitorControl](https://github.com/MonitorControl/MonitorControl)（MIT）：Intel Mac 上的外接显示器亮度控制，改编自 [reitermarkus](https://github.com/reitermarkus) 的工作
+- [Sparkle](https://sparkle-project.org/)（MIT）：应用更新
+- [AskForPermission](https://github.com/riko2chen/AskForPermission)（MIT）：辅助功能权限引导
+- [libwebp](https://chromium.googlesource.com/webm/libwebp)（BSD-3-Clause）：WebP 编码，经由 SDWebImage/libwebp-Xcode
 
 ## 许可证
 
-MIT
+[MIT](LICENSE)
