@@ -392,10 +392,12 @@ named test, which is the point of them.
 1. **Claim a command.** Add the `BuiltinItem` case(s) in
    `Sources/PluginInterface/BuiltinItem.swift`: `kind`, `symbol`, unique
    `defaultOrder`. Add the panel title key in
-   Core's `BuiltinItem+Core.swift` (`titleKey`) + catalog entries.
+   Core's `BuiltinItem+Core.swift` (`titleKey`) + catalog entries. Assign its
+   `panelSection` in Core's `PanelSection.swift`, and a `panelLabelKey` there
+   when the title is too long for a grid cell.
    *Missed → `BuiltinCatalogInvariantTests` (provider/order invariants),
    `BuiltinItemLocalizationTests` (title key resolves), non-exhaustive-switch
-   compile errors in `kind`/`symbol`/`defaultOrder`.*
+   compile errors in `kind`/`symbol`/`defaultOrder`/`panelSection`.*
 2. **New SPM target** in `Package.swift`: `Sources/<Name>Plugin/`, depends
    on `PluginInterface`, plus `PluginSupport` when shared implementation
    utilities are needed (+ pure shared targets like `ImageCodec` if

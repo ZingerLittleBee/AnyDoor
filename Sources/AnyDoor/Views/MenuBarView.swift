@@ -6,23 +6,32 @@ import PluginSupport
 
 /// Identifies which kind of hover-anchored popover should be mounted next.
 ///
-/// Built-in `.submenu` rows (e.g. App Shortcuts, Port Manager) hover-show
-/// their dedicated popover content. Built-in `.action` rows that produce
+/// Built-in `.submenu` cells (e.g. App Shortcuts, Port Manager) hover-show
+/// their dedicated popover content. Built-in `.action` cells that produce
 /// clipboard history (OCR / pick color / QR code / screenshot) hover-show
 /// the unified `ClipboardHistoryPopoverView`. The `.history` case carries the
 /// owning `BuiltinItem` (not the `ClipboardHistoryKind`) so the anchor frame is
-/// keyed per row: several builtins map to the same kind (e.g. screenshot /
+/// keyed per cell: several builtins map to the same kind (e.g. screenshot /
 /// captureWindow / captureFullscreen / captureTimer all use `.screenshot`), and
-/// keying by kind let the last row to report a frame clobber the others' anchor.
+/// keying by kind let the last cell to report a frame clobber the others' anchor.
 /// The popover content is still derived from `item.historyKind`.
 private enum HoverPopoverTarget: Hashable {
     case submenu(BuiltinItem)
     case history(BuiltinItem)
-    case brightnessControl(BuiltinItem)
+
+    init?(_ item: BuiltinItem) {
+        if item.kind == .submenu {
+            self = .submenu(item)
+        } else if item.historyKind != nil {
+            self = .history(item)
+        } else {
+            return nil
+        }
+    }
 }
 
 struct MenuBarView: View {
-    /// Invoked when a row action needs the controller to dismiss the panel
+    /// Invoked when a cell action needs the controller to dismiss the panel
     /// (e.g. before opening another window).
     let onRequestClose: () -> Void
     /// Whether the panel showing this view is still up. Esc, a click
@@ -50,21 +59,24 @@ struct MenuBarView: View {
     @State private var popover: HoverPopover?
     @State private var gate = HoverGate()
     // One trigger frame per hover target so hover-anchored popovers can be
-    // mounted from any `.submenu`-kind row or any `.action`-kind row that
+    // mounted from any `.submenu`-kind cell or any `.action`-kind cell that
     // owns a clipboard history bucket.
     @State private var triggerFrames: [HoverPopoverTarget: NSRect] = [:]
+    @State private var panelFrame: NSRect = .zero
     // The target whose popover should be mounted on the next `gate.onShow`.
     @State private var activeHoverTarget: HoverPopoverTarget? = nil
     // The target whose content is currently mounted in the popover. Lets a
-    // re-fire for the same row re-anchor instead of rebuilding the SwiftUI tree.
+    // re-fire for the same cell re-anchor instead of rebuilding the SwiftUI tree.
     @State private var mountedTarget: HoverPopoverTarget? = nil
 
+    static let width: CGFloat = 384
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let layout = PanelLayout(entries: panel.topLevelEntries)
+        VStack(alignment: .leading, spacing: 10) {
             if isSecureInputEnabled {
                 SecureInputWarningView(holder: secureInputHolder ?? .unknown)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 6)
             }
 
             if let version = updateService.availableVersion {
@@ -79,20 +91,29 @@ struct MenuBarView: View {
                 )
             }
 
-            // On macOS 26, rows composite as one Liquid Glass group; earlier systems
-            // render the same rows with a plain material fallback.
-            AdaptiveGlassEffectContainer(spacing: 2) {
-                VStack(spacing: 2) {
-                    ForEach(panel.topLevelEntries.filter(\.isVisible)) { entry in
-                        rowView(for: entry)
-                    }
+            toggleCards(layout)
+
+            if !layout.entries(in: .brightness).isEmpty {
+                PanelBrightnessCard()
+            }
+
+            let desktop = layout.entries(in: .desktop)
+            if !desktop.isEmpty {
+                toggleGrid(desktop, columns: 4)
+                    .padding(5)
+                    .panelCard()
+            }
+
+            ForEach(layout.commandRows, id: \.first?.id) { blocks in
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(blocks) { commandBlock($0) }
                 }
             }
-            .padding(.horizontal, 4)
         }
-        .padding(.vertical, 8).padding(.horizontal, 4)
-        .frame(width: 260)
+        .padding(12)
+        .frame(width: Self.width)
         .fixedSize(horizontal: false, vertical: true)
+        .background(ScreenFrameReader { panelFrame = $0 })
         .task {
             await panel.refreshAll()
         }
@@ -107,107 +128,97 @@ struct MenuBarView: View {
     }
 
     @ViewBuilder
-    private func rowView(for entry: PanelEntry) -> some View {
-        if case .builtin(.keepAwake) = entry.source {
-            PanelRowView(
-                entry: entry,
-                onToggle: {
-                    Task { await panel.toggle(.keepAwake) }
-                },
-                onAction: {},
-                onSubmenu: {},
-                onPermission: openPermissionsSettings,
-                trailingAccessory: AnyView(keepAwakeDurationMenu)
-            )
-        } else if case .builtin(.scheduledShutdown) = entry.source {
-            PanelRowView(
-                entry: entry,
-                onToggle: {
-                    Task { await panel.toggle(.scheduledShutdown) }
-                },
-                onAction: {},
-                onSubmenu: {},
-                onPermission: openPermissionsSettings,
-                trailingAccessory: AnyView(scheduledShutdownDurationMenu)
-            )
-        } else if case let .builtin(item) = entry.source, item.kind == .submenu {
-            let target = HoverPopoverTarget.submenu(item)
-            let trailingView: AnyView? = {
-                if item == .cpuControl {
-                    return cpuControlTrailingAccessory()
-                }
-                return PluginRegistry.shared.panelRowBadge(for: item).map { AnyView(panelBadgeView($0)) }
-            }()
-            PanelRowView(
-                entry: entry,
-                onToggle: {},
-                onAction: {},
-                onSubmenu: { triggerSubmenu(item) },
-                onPermission: openPermissionsSettings,
-                trailingAccessory: trailingView
-            )
-            .background(
-                ScreenFrameReader { frame in
-                    triggerFrames[target] = frame
-                }
-            )
-            .onHoverSafe { hovered in
-                triggerHover(hovered, target: target)
-            }
-        } else if case let .builtin(item) = entry.source, item.kind == .brightnessControl {
-            let target = HoverPopoverTarget.brightnessControl(item)
-            PanelRowView(
-                entry: entry,
-                onToggle: {},
-                onAction: {},
-                onSubmenu: {},
-                onPermission: openPermissionsSettings
-            )
-            .background(
-                ScreenFrameReader { frame in
-                    triggerFrames[target] = frame
-                }
-            )
-            .onHoverSafe { hovered in
-                triggerHover(hovered, target: target)
-            }
-        } else if case let .builtin(item) = entry.source,
-                  item.kind == .action,
-                  item.historyKind != nil {
-            let target = HoverPopoverTarget.history(item)
-            PanelRowView(
-                entry: entry,
-                onToggle: {},
-                onAction: {
-                    Task { await panel.run(item) }
-                },
-                onSubmenu: {},
-                onPermission: openPermissionsSettings
-            )
-            .background(
-                ScreenFrameReader { frame in
-                    triggerFrames[target] = frame
-                }
-            )
-            .onHoverSafe { hovered in
-                triggerHover(hovered, target: target)
-            }
-        } else {
-            PanelRowView(
-                entry: entry,
-                onToggle: {
-                    if case let .builtin(builtin) = entry.source {
-                        Task { await panel.toggle(builtin) }
+    private func toggleCards(_ layout: PanelLayout) -> some View {
+        let session = layout.entries(in: .session)
+        let quick = layout.entries(in: .quickToggles)
+        if !session.isEmpty || !quick.isEmpty {
+            HStack(spacing: 10) {
+                if !session.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(session) { sessionRow($0) }
                     }
-                },
-                onAction: {
-                    if case let .builtin(builtin) = entry.source {
-                        Task { await panel.run(builtin) }
-                    }
-                },
-                onSubmenu: {},
-                onPermission: openPermissionsSettings
-            )
+                    .padding(5)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .panelCard()
+                }
+                if !quick.isEmpty {
+                    toggleGrid(quick, columns: session.isEmpty ? 4 : 2)
+                        .padding(5)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .panelCard()
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private func sessionRow(_ entry: PanelEntry) -> some View {
+        switch entry.source {
+        case .builtin(.keepAwake):
+            PanelSessionRow(entry: entry, action: { activate(entry) }) { keepAwakeDurationMenu }
+        case .builtin(.scheduledShutdown):
+            PanelSessionRow(entry: entry, action: { activate(entry) }) { scheduledShutdownDurationMenu }
+        default:
+            PanelSessionRow(entry: entry, action: { activate(entry) }) { EmptyView() }
+        }
+    }
+
+    private func toggleGrid(_ entries: [PanelEntry], columns: Int) -> some View {
+        PanelGrid(items: entries, columns: columns) { entry in
+            PanelToggleTile(entry: entry) { activate(entry) }
+        }
+    }
+
+    private func commandBlock(_ block: PanelLayout.Block) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let titleKey = block.section.titleKey {
+                LocalizedText(titleKey)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            PanelGrid(items: block.entries, columns: block.columns) { commandCell($0) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func commandCell(_ entry: PanelEntry) -> some View {
+        if case let .builtin(item) = entry.source {
+            if let target = HoverPopoverTarget(item) {
+                PanelActionCell(
+                    entry: entry,
+                    isPopoverShown: mountedTarget == target,
+                    badge: badge(for: item)
+                ) {
+                    activate(entry)
+                }
+                .background(ScreenFrameReader { triggerFrames[target] = $0 })
+                .onHoverSafe { triggerHover($0, target: target) }
+            } else {
+                PanelActionCell(entry: entry) { activate(entry) }
+            }
+        }
+    }
+
+    private func badge(for item: BuiltinItem) -> AnyView? {
+        guard item.kind == .submenu else { return nil }
+        if item == .cpuControl { return cpuControlBadge() }
+        return PluginRegistry.shared.panelRowBadge(for: item).map { AnyView(panelBadgeView($0)) }
+    }
+
+    private func activate(_ entry: PanelEntry) {
+        guard case let .builtin(item) = entry.source else { return }
+        guard entry.permission != .denied else {
+            openPermissionsSettings()
+            return
+        }
+        switch entry.kind {
+        case .toggle: Task { await panel.toggle(item) }
+        case .action: Task { await panel.run(item) }
+        case .submenu: triggerSubmenu(item)
+        case .brightnessControl, .hiddenHotkey: break
         }
     }
 
@@ -308,7 +319,7 @@ struct MenuBarView: View {
         return checked ? "✓ " + title : title
     }
 
-    private func cpuControlTrailingAccessory() -> AnyView? {
+    private func cpuControlBadge() -> AnyView? {
         let throttledGroups = cpuStore.activeThrottledGroupCount
         if throttledGroups > 0 {
             return AnyView(
@@ -382,12 +393,12 @@ struct MenuBarView: View {
         }
     }
 
-    /// Drive `HoverGate` from a row's `onHover` while keeping `activeHoverTarget`
+    /// Drive `HoverGate` from a cell's `onHover` while keeping `activeHoverTarget`
     /// in sync. `activeHoverTarget` MUST be updated before calling
     /// `gate.triggerHover(true)`: when the gate is already shown,
     /// `HoverGate.scheduleShow` schedules a coalesced `onShow` that reads
-    /// `activeHoverTarget` (the latest crossed row) to decide what to mount.
-    /// `scheduleShow` also cancels the pending hide queued by the previous row's
+    /// `activeHoverTarget` (the latest crossed cell) to decide what to mount.
+    /// `scheduleShow` also cancels the pending hide queued by the previous cell's
     /// leave event synchronously, so the popover stays open across the crossing.
     private func triggerHover(_ hovered: Bool, target: HoverPopoverTarget) {
         if hovered {
@@ -407,13 +418,13 @@ struct MenuBarView: View {
     /// `.history` and refresh-bearing plugin popovers defer inside a `Task`
     /// so the popover only appears (or re-measures) after their store work
     /// completes. Invoked from `wireGate`'s
-    /// `onShow` — once after the 400ms first-show delay, and again (coalesced
-    /// one frame later by `HoverGate.scheduleRefresh`) when the gate is already
-    /// shown and the user crosses to a new hover target.
+    /// `onShow` — once after the 400ms first-show delay, and again (after
+    /// `HoverGate.refreshDelay`) when the gate is already shown and the user
+    /// rests on a new hover target.
     private func mountPopoverContent(for target: HoverPopoverTarget) {
         let popover = ensurePopover()
-        // Re-fire for the row already mounted (coalesced crossing back onto the
-        // same row): the popover views observe their own stores and update in
+        // Re-fire for the cell already mounted (coalesced crossing back onto the
+        // same cell): the popover views observe their own stores and update in
         // place, so just re-anchor instead of rebuilding the SwiftUI tree.
         if target == mountedTarget {
             if target == .submenu(.cpuControl) {
@@ -485,12 +496,6 @@ struct MenuBarView: View {
             }
             CPUControlStore.shared.startMonitoring(consumer: "popover")
             anchorPopover(popover, to: target)
-        case .brightnessControl:
-            popover.needsKeyFocus = false
-            popover.updateContent {
-                BrightnessPopoverView(onHoverChange: { gate.popoverHover($0) })
-            }
-            anchorPopover(popover, to: target)
         case .submenu(.windowLayout):
             popover.needsKeyFocus = false
             popover.updateContent {
@@ -518,7 +523,7 @@ struct MenuBarView: View {
             anchorPopover(popover, to: target)
         case .submenu(let item):
             // Any other submenu command belongs to an installed Native Plugin
-            // (Core rows all have named branches above); mount its contributed
+            // (Core cells all have named branches above); mount its contributed
             // popover generically so Core control flow never names a plugin.
             guard let spec = PluginRegistry.shared.panelPopover(for: item) else { break }
             popover.needsKeyFocus = spec.needsKeyFocus
@@ -540,7 +545,7 @@ struct MenuBarView: View {
                 // popover resizes to the fresh data (mirrors the hosts flow).
                 Task { @MainActor in
                     await refresh()
-                    guard activeHoverTarget == target else { return }
+                    guard mountedTarget == target else { return }
                     mountPluginContent()
                     if let frame = convertedTriggerFrame(for: target) {
                         popover.show(anchoredTo: frame)
@@ -549,7 +554,7 @@ struct MenuBarView: View {
             }
         case .history(let item):
             // Content is keyed by the kind (several items share `.screenshot`);
-            // the anchor is keyed by the item so each row anchors to itself.
+            // the anchor is keyed by the item so each cell anchors to itself.
             guard let kind = item.historyKind else { break }
             guard let clipboardHistoryModule else { break }
             // The popover shows no total, sources or tags, so its first page
@@ -592,7 +597,7 @@ struct MenuBarView: View {
         }
     }
 
-    /// Anchor `popover` to `target`'s cached row frame and record what is now
+    /// Anchor `popover` to `target`'s cached cell frame and record what is now
     /// mounted. A missing frame is a no-op: never fall back to anchoring the
     /// popover against the whole panel, which mispositions it (see #P1).
     private func anchorPopover(_ popover: HoverPopover, to target: HoverPopoverTarget) {
@@ -625,10 +630,9 @@ struct MenuBarView: View {
         mountedTarget = nil
     }
 
-    /// The hover target's row frame in AppKit screen coordinates, or `nil` when
-    /// it hasn't been reported yet (callers must not anchor to a fallback).
     private func convertedTriggerFrame(for target: HoverPopoverTarget) -> NSRect? {
-        triggerFrames[target]
+        guard let cell = triggerFrames[target], !panelFrame.isEmpty else { return nil }
+        return NSRect(x: panelFrame.minX, y: cell.minY, width: panelFrame.width, height: cell.height)
     }
 
     private func triggerSubmenu(_ item: BuiltinItem) {
@@ -684,7 +688,7 @@ private struct ScreenFrameReader: NSViewRepresentable {
             }
         }
 
-        /// When the panel content scrolls (tall feature lists), the row's
+        /// When the panel content scrolls (tall feature lists), the cell's
         /// on-screen position changes without triggering a layout pass, so the
         /// cached hover-popover anchor would go stale. Track the enclosing
         /// scroll view's clip bounds and re-report on every scroll.
@@ -731,6 +735,28 @@ private struct ScreenFrameReader: NSViewRepresentable {
             guard frame != lastFrame else { return }
             lastFrame = frame
             onChange?(frame)
+        }
+    }
+}
+
+private struct PanelGrid<Item: Identifiable, Cell: View>: View {
+    let items: [Item]
+    let columns: Int
+    @ViewBuilder let cell: (Item) -> Cell
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(stride(from: 0, to: items.count, by: columns)), id: \.self) { start in
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(items[start..<min(start + columns, items.count)]) { item in
+                        cell(item).frame(maxWidth: .infinity)
+                    }
+                    ForEach(0..<max(0, start + columns - items.count), id: \.self) { _ in
+                        Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

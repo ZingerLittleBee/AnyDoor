@@ -103,7 +103,7 @@ final class HoverGateTests: XCTestCase {
 
         gate.showImmediately()
         gate.triggerHover(false)
-        await clock.advance(by: .milliseconds(200))    // still inside the 300ms grace
+        await clock.advance(by: .milliseconds(200))    // still inside the 500ms grace
         gate.triggerHover(true)                       // cursor comes back
 
         await clock.advance(by: .seconds(1))

@@ -299,16 +299,18 @@ records: [docs/plugins.md](docs/plugins.md).
 
 ### Menu bar panel
 
-- Click the menu bar icon to open a Liquid Glass panel listing every
-  enabled item with its current state and hotkey.
-- Hover the App Shortcuts or Port Manager rows to open side popovers.
+- Click the menu bar icon to open a Control Center-style panel: toggles as
+  tiles with their current state, brightness sliders for external displays,
+  and every other enabled item as an icon grouped by section. Hover an item
+  for its full name and hotkey.
+- Hover App Shortcuts, Ports, or a capture item to open its side popover.
 - Toast feedback for OCR / color picker results.
 - In-panel update banner when a new release is available.
 
 ### Settings
 
-- **Panel** tab: drag-to-reorder (top-level items and app-shortcut /
-  window-layout children alike), per-item visibility, inline hotkey
+- **Panel** tab: drag-to-reorder within each panel section (and app-shortcut /
+  window-layout children), per-item visibility, inline hotkey
   recorder, type badges (toggle / action / submenu).
 - **Quicklinks** tab: create / edit command-palette entries with a link type
   picker, keyword, Open With override, hotkey, and visibility; drag to reorder.

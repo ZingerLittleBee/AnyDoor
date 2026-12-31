@@ -64,9 +64,8 @@ struct OnboardingMenuBarStrip: View {
     }
 }
 
-// MARK: - Mock panel row
+// MARK: - Mock panel tile
 
-/// The trailing control shown on a mock panel row.
 enum OnboardingRowAccessory: Equatable {
     case toggle(Bool)
     case hotkey(String)
@@ -74,59 +73,30 @@ enum OnboardingRowAccessory: Equatable {
     case none
 }
 
-/// A simplified version of `PanelRowView`: icon badge + title + trailing control.
-/// Hand-drawn (not the real row) so the mock has no live dependencies.
-struct OnboardingMockRow: View {
+struct OnboardingMockTile: View {
     let symbol: String
     let title: String
-    var tint: Color = .accentColor
-    var accessory: OnboardingRowAccessory = .none
+    let tint: Color
+    var isOn = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(tint.opacity(0.18))
-                .frame(width: 26, height: 26)
+        VStack(spacing: 6) {
+            Circle()
+                .fill(isOn ? tint : tint.opacity(0.18))
+                .frame(width: 34, height: 34)
                 .overlay {
                     Image(systemName: symbol)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(tint)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(isOn ? Color.white : tint)
                 }
             Text(title)
-                .font(.system(size: 13))
+                .font(.system(size: 11))
                 .foregroundStyle(.primary)
-            Spacer(minLength: 8)
-            accessoryView
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-    }
-
-    @ViewBuilder
-    private var accessoryView: some View {
-        switch accessory {
-        case let .toggle(isOn):
-            Capsule()
-                .fill(isOn ? Color.green : Color.secondary.opacity(0.3))
-                .frame(width: 30, height: 18)
-                .overlay(alignment: isOn ? .trailing : .leading) {
-                    Circle().fill(.white).frame(width: 14, height: 14).padding(2)
-                        .shadow(radius: 0.5)
-                }
-        case let .hotkey(text):
-            Text(text)
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        case .chevron:
-            Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.tertiary)
-        case .none:
-            EmptyView()
-        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
     }
 }
 
