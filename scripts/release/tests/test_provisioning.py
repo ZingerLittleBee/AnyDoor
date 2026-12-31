@@ -259,6 +259,8 @@ class ProvisioningTests(FakeToolTestCase):
         entitlements = plistlib.loads(self.entitlements.read_bytes())
         self.assertEqual(entitlements, {
             "com.apple.security.automation.apple-events": True,
+            "com.apple.security.device.audio-input": True,
+            "com.apple.security.device.camera": True,
             "com.apple.application-identifier": GROUP,
             "com.apple.developer.team-identifier": TEAM,
             "com.apple.developer.icloud-container-identifiers": [CONTAINER],

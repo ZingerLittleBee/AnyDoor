@@ -1501,7 +1501,10 @@ Recording permission flow when changing capture orchestration.
 [ScreenRecordingEngine](../../Sources/AnyDoor/Services/Recording/ScreenRecordingEngine.swift) uses
 `AVCaptureScreenInput` and `AVCaptureMovieFileOutput`, for the same crash reason. ScreenCaptureKit is
 banned project-wide. Recording supports microphone input; it does not capture system audio. Adding
-system audio requires a separately designed pipeline and permission model.
+system audio requires a separately designed pipeline and permission model. The microphone and camera
+each need a usage description in `Info.plist` and a device entitlement in
+`Resources/AnyDoor.entitlements`. Without the entitlement, the hardened runtime denies access without
+a prompt and the recording continues without that input.
 
 Scrolling capture is interactive: [ScrollCaptureCoordinator](../../Sources/AnyDoor/Services/Capture/ScrollCaptureCoordinator.swift)
 selects or reuses a viewport, then [ScrollCaptureSession](../../Sources/AnyDoor/Services/Capture/ScrollCaptureSession.swift)

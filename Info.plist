@@ -33,6 +33,10 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>AnyDoor 通过自动化控制"系统事件"与"访达"，以切换系统外观、清空废纸篓等系统操作。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Shows your webcam in screen recordings when the camera overlay is turned on.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Adds your voice to screen recordings when microphone recording is turned on.</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUEnableSystemProfiling</key>

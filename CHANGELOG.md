@@ -33,6 +33,8 @@ versioning.
   Settings window.
 - The app shortcuts and window layout popovers no longer cut off rows when a
   hotkey is long, such as ⌃⌥⇧⌘F13.
+- Screen recordings can include the microphone and the camera overlay. macOS
+  used to block both without asking, so recordings came out without them.
 
 ### Security
 
