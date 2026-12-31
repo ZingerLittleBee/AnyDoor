@@ -188,7 +188,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func handle(_ event: NSEvent) -> Bool {
-        guard window?.isVisible == true, window?.isKeyWindow == true else { return false }
+        guard window?.isVisible == true, window?.isKeyWindow == true,
+              !HotkeyRecordingCoordinator.shared.isRecording else { return false }
         // Esc closes, unless a focused control should consume it first (a text
         // field cancelling its edit, a list clearing its selection).
         if event.keyCode == 53 {

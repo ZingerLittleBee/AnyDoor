@@ -19,6 +19,8 @@ versioning.
 - Clipboard Sync no longer reports an app update as unavailable when a file
   inside the linked app was saved moments before. The update sheet now shows
   that the app has local changes.
+- Pressing Esc or ⌘W while recording a hotkey no longer sometimes closes the
+  Settings window.
 
 ### Security
 

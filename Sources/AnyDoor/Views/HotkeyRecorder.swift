@@ -15,6 +15,8 @@ final class HotkeyRecordingCoordinator {
     private var activeID: UUID?
     private var stopActive: (() -> Void)?
 
+    var isRecording: Bool { activeID != nil }
+
     func begin(id: UUID, stop: @escaping () -> Void) {
         if activeID != id, let stopActive { stopActive() }
         activeID = id
