@@ -16,15 +16,18 @@ enum PanelSection: CaseIterable, Hashable, Sendable {
         [.capture], [.recognition], [.clipboard, .power], [.maintenance], [.tools],
     ]
 
-    var titleKey: L10n.Key? {
+    var titleKey: L10n.Key {
         switch self {
-        case .session, .quickToggles, .brightness, .desktop: return nil
-        case .capture:     return .panelSectionCapture
-        case .recognition: return .panelSectionRecognition
-        case .clipboard:   return .panelSectionClipboard
-        case .power:       return .panelSectionPower
-        case .maintenance: return .panelSectionMaintenance
-        case .tools:       return .panelSectionTools
+        case .session:      return .panelSectionSession
+        case .quickToggles: return .panelSectionQuickToggles
+        case .brightness:   return .panelSectionBrightness
+        case .desktop:      return .panelSectionDesktop
+        case .capture:      return .panelSectionCapture
+        case .recognition:  return .panelSectionRecognition
+        case .clipboard:    return .panelSectionClipboard
+        case .power:        return .panelSectionPower
+        case .maintenance:  return .panelSectionMaintenance
+        case .tools:        return .panelSectionTools
         }
     }
 }
@@ -43,13 +46,7 @@ struct PanelLayout {
     private let entriesBySection: [PanelSection: [PanelEntry]]
 
     init(entries: [PanelEntry]) {
-        entriesBySection = Dictionary(grouping: entries.filter(\.isVisible)) { entry -> PanelSection? in
-            guard case let .builtin(item) = entry.source else { return nil }
-            return item.panelSection
-        }
-        .reduce(into: [:]) { result, group in
-            if let section = group.key { result[section] = group.value }
-        }
+        entriesBySection = entries.filter(\.isVisible).groupedByPanelSection()
     }
 
     func entries(in section: PanelSection) -> [PanelEntry] {
@@ -64,6 +61,15 @@ struct PanelLayout {
                 return [filled.map { Block(section: $0, entries: entries(in: $0), columns: shared) }]
             }
             return filled.map { [Block(section: $0, entries: entries(in: $0), columns: Self.columns)] }
+        }
+    }
+}
+
+extension [PanelEntry] {
+    func groupedByPanelSection() -> [PanelSection: [PanelEntry]] {
+        reduce(into: [:]) { result, entry in
+            guard case let .builtin(item) = entry.source, let section = item.panelSection else { return }
+            result[section, default: []].append(entry)
         }
     }
 }

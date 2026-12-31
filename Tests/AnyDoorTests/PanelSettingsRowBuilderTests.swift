@@ -4,9 +4,10 @@ import PluginInterface
 @testable import AnyDoor
 
 /// `PanelSettingsRowBuilder` flattens Panel entries into one ordered list of rows
-/// (top-level entries in `displayOrder`, with each parent's children and
-/// adornments following it) that the settings list renders. These tests pin the
-/// flat ordering and the parent-collapse behavior without spinning up SwiftUI.
+/// (a header per menu-bar panel section, its entries in `displayOrder`, and each
+/// parent's children and adornments following it) that the settings list renders.
+/// These tests pin the section ordering and the parent-collapse behavior without
+/// spinning up SwiftUI.
 struct PanelSettingsRowBuilderTests {
 
     private func entry(_ item: BuiltinItem, visible: Bool = true) -> PanelEntry {
@@ -42,27 +43,28 @@ struct PanelSettingsRowBuilderTests {
     }
 
     private func sampleTopLevel() -> [PanelEntry] {
-        [entry(.appShortcuts), entry(.clipboardWall), entry(.brightness), entry(.muteAudio)]
+        [entry(.appShortcuts), entry(.clipboardWall), entry(.brightness), entry(.muteAudio), entry(.darkMode)]
     }
 
-    @Test func emitsTopLevelEntriesFlatInGivenOrder() {
+    @Test func groupsTopLevelEntriesByPanelSectionKeepingGivenOrder() {
         let rows = PanelSettingsRowBuilder.build(
             topLevel: sampleTopLevel(),
             appChildren: [],
             windowChildren: [],
             collapsedParents: []
         )
-        // Every row is an entry (plus the brightness recorders adornment); there
-        // are no section headers, and the entries keep the input order.
         let entrySources = rows.compactMap { row -> PanelEntry.Source? in
             if case .entry(let e) = row.content { return e.source } else { return nil }
         }
         #expect(entrySources == [
-            .builtin(.appShortcuts), .builtin(.clipboardWall),
-            .builtin(.brightness), .builtin(.muteAudio),
+            .builtin(.muteAudio), .builtin(.darkMode), .builtin(.brightness),
+            .builtin(.clipboardWall), .builtin(.appShortcuts),
         ])
-        // First row carries the flat top-level drag group.
-        #expect(rows.first?.group == .topLevel)
+        let headers = rows.compactMap { row -> PanelSection? in
+            if case .header(let section) = row.content { return section } else { return nil }
+        }
+        #expect(headers == [.quickToggles, .brightness, .clipboard, .tools])
+        #expect(rows.first { $0.id == "top:\(entry(.darkMode).id)" }?.group == .topLevel(.quickToggles))
     }
 
     @Test func collapsedAppShortcutsParentHidesChildrenAndAddRow() {

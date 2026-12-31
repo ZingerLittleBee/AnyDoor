@@ -171,13 +171,11 @@ struct MenuBarView: View {
 
     private func commandBlock(_ block: PanelLayout.Block) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            if let titleKey = block.section.titleKey {
-                LocalizedText(titleKey)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .accessibilityAddTraits(.isHeader)
-            }
+            LocalizedText(block.section.titleKey)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .accessibilityAddTraits(.isHeader)
             PanelGrid(items: block.entries, columns: block.columns) { commandCell($0) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

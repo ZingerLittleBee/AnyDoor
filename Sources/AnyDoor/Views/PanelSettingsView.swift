@@ -200,6 +200,8 @@ struct PanelSettingsView: View {
     @ViewBuilder
     private func rowView(_ row: PanelSettingsRow) -> some View {
         switch row.content {
+        case let .header(section):
+            sectionHeader(section)
         case let .entry(entry):
             switch row.group {
             case .appChild:    appChildRow(entry, row: row)
@@ -211,6 +213,17 @@ struct PanelSettingsView: View {
         case .brightnessRecorders:
             brightnessHotkeyRecorders()
         }
+    }
+
+    private func sectionHeader(_ section: PanelSection) -> some View {
+        LocalizedText(section.titleKey)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 6)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+            .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder
@@ -418,18 +431,23 @@ struct PanelSettingsView: View {
 
     // MARK: Drag-to-reorder
 
-    /// The grab handle plus its reorder gesture. Rows in a `.fixed` group never
-    /// reach here (their builders draw no handle), so every handle is draggable.
+    /// The grab handle plus its reorder gesture, or an equal-width spacer when the
+    /// row has no peers to reorder among.
+    @ViewBuilder
     private func dragHandle(for row: PanelSettingsRow) -> some View {
-        Image(systemName: "line.3.horizontal")
-            .foregroundStyle(drag?.rowID == row.id ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-            // Grow the grab/hover target from the bare glyph to the full column
-            // width and row height.
-            .frame(width: Self.handleColumnWidth)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .hoverCursor(.openHand)
-            .gesture(dragGesture(for: row))
+        if row.isReorderable {
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(drag?.rowID == row.id ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                // Grow the grab/hover target from the bare glyph to the full column
+                // width and row height.
+                .frame(width: Self.handleColumnWidth)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .hoverCursor(.openHand)
+                .gesture(dragGesture(for: row))
+        } else {
+            Color.clear.frame(width: Self.handleColumnWidth)
+        }
     }
 
     /// Measures a row's frame into the shared `listSpace` so the drag can map the
@@ -489,7 +507,12 @@ struct PanelSettingsView: View {
         case .topLevel:
             let items = groupRows.compactMap(builtinItem(of:))
             guard let dragged = builtinItem(ofRowID: session.rowID) else { return }
-            panel.reorderTopLevel(by: PanelDrag.reordered(items, moving: dragged, to: session.dropIndex))
+            let reordered = PanelDrag.reordered(items, moving: dragged, to: session.dropIndex)
+            let current = panel.topLevelEntries.compactMap { entry -> BuiltinItem? in
+                if case let .builtin(item) = entry.source { return item }
+                return nil
+            }
+            panel.reorderTopLevel(by: PanelDrag.replacing(reordered, in: current))
         case .appChild:
             let ids = groupRows.compactMap(appShortcutID(of:))
             guard let dragged = appShortcutID(ofRowID: session.rowID) else { return }
@@ -520,10 +543,9 @@ struct PanelSettingsView: View {
     /// Y (in `listSpace`) of the drop line for the current drag: the top of the
     /// target peer, the midpoint between two peers, or the bottom of the last.
     private func insertionLineY(_ session: DragSession) -> CGFloat? {
-        let rects = peers(of: session.group, excluding: session.rowID)
-            .compactMap { rowFrames[$0.id] }
-            .sorted { $0.minY < $1.minY }
-        guard let lastRect = rects.last else { return nil }
+        let targets = peers(of: session.group, excluding: session.rowID)
+        let rects = targets.compactMap { rowFrames[$0.id] }
+        guard let lastTarget = targets.last, let lastRect = rects.last else { return nil }
         let index = min(max(session.dropIndex, 0), rects.count)
         // Anchor the line to the TOP of the peer that will follow the dropped
         // row, not the midpoint of the gap above it. When a top-level parent is
@@ -533,17 +555,14 @@ struct PanelSettingsView: View {
             return rects[index].minY
         }
         // Dropping past the last peer. A top-level peer may be an expanded parent
-        // whose children sit below it; since it is the last top-level row,
-        // everything rendered below it belongs to its block, so extend to the
-        // bottom of the last child. Child groups have no sub-rows — the peer's
-        // own bottom is the boundary.
-        if session.group == .topLevel {
-            let blockBottom = rowFrames
-                .filter { $0.key != session.rowID && $0.value.minY >= lastRect.minY }
-                .values.map(\.maxY).max()
-            return blockBottom ?? lastRect.maxY
-        }
-        return lastRect.maxY
+        // whose children sit below it, so extend to the bottom of its last child.
+        // Child groups have no sub-rows — the peer's own bottom is the boundary.
+        guard case .topLevel = session.group else { return lastRect.maxY }
+        let children = displayRows
+            .drop { $0.id != lastTarget.id }
+            .dropFirst()
+            .prefix { $0.isChild }
+        return children.last.flatMap { rowFrames[$0.id]?.maxY } ?? lastRect.maxY
     }
 
     // MARK: Row identity helpers

@@ -9,7 +9,7 @@ private let logger = Logger(subsystem: "dev.bybee.AnyDoor", category: "panel")
 ///
 /// Owns the provider registry, reads BuiltinPreference / KeyBinding from SwiftData,
 /// and exposes three collections to the views:
-/// - `topLevelEntries` — built-in items, sorted by (group order index, displayOrder)
+/// - `topLevelEntries` — built-in items, sorted by displayOrder
 /// - `appShortcutChildren` — KeyBinding rows, sorted by KeyBinding.displayOrder
 /// - `windowLayoutChildren` — the four window-layout action children, sorted by displayOrder
 @Observable @MainActor

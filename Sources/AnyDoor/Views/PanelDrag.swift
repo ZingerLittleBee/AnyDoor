@@ -31,4 +31,10 @@ enum PanelDrag {
         others.insert(dragged, at: clamped)
         return others
     }
+
+    static func replacing<T: Hashable>(_ reordered: [T], in items: [T]) -> [T] {
+        let members = Set(reordered)
+        var next = reordered.makeIterator()
+        return items.map { members.contains($0) ? next.next() ?? $0 : $0 }
+    }
 }
