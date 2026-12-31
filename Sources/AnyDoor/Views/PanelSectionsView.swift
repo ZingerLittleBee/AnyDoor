@@ -96,6 +96,7 @@ private struct PanelSectionGroup: ViewModifier {
             .opacity(isDimmed ? 0.35 : 1)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(L(section.titleKey))
+            .accessibilitySortPriority(section.readingPriority)
     }
 }
 

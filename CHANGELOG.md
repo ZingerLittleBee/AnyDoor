@@ -37,6 +37,8 @@ versioning.
   used to block both without asking, so recordings came out without them.
 - The menu-bar panel no longer opens blank when every item is hidden. It says
   so and links to the settings that bring items back.
+- VoiceOver reads the panel sections in order after items are hidden and
+  restored.
 
 ### Security
 

@@ -16,6 +16,10 @@ enum PanelSection: CaseIterable, Hashable, Sendable {
         [.capture], [.recognition], [.clipboard, .power], [.maintenance], [.tools],
     ]
 
+    var readingPriority: Double {
+        -Double(Self.allCases.firstIndex(of: self) ?? 0)
+    }
+
     var titleKey: L10n.Key {
         switch self {
         case .session:      return .panelSectionSession
