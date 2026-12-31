@@ -1,12 +1,8 @@
 import CoreGraphics
 
-/// Pure geometry + ordering helpers for the Panel settings drag-to-reorder
-/// gesture. Kept free of SwiftUI so the projection and reorder math are
-/// unit-testable without a view.
-///
-/// The settings list renders in a plain `VStack` (not a `List`), so reordering
-/// is driven by a custom `DragGesture` instead of `.onMove`. A drag is always
-/// scoped to one `PanelDragGroup`: a row can only move among its peers.
+/// Pure geometry + ordering helpers for the Panel and Quicklinks settings
+/// drag-to-reorder gestures. Kept free of SwiftUI so the projection and reorder
+/// math are unit-testable without a view.
 enum PanelDrag {
     /// The insertion index a dragged row would land at, given the drag pointer's
     /// Y and the vertical midpoints of its *peers* (every same-group row **except
@@ -17,6 +13,14 @@ enum PanelDrag {
         peerMidYs.reduce(into: 0) { count, midY in
             if midY < pointerY { count += 1 }
         }
+    }
+
+    static func nearestSlot(to pointer: CGPoint, in slots: [CGRect]) -> Int? {
+        slots.indices.min { distance(pointer, slots[$0]) < distance(pointer, slots[$1]) }
+    }
+
+    private static func distance(_ pointer: CGPoint, _ slot: CGRect) -> CGFloat {
+        hypot(pointer.x - slot.midX, pointer.y - slot.midY)
     }
 
     /// `items` with `dragged` lifted out and reinserted at `index` counted among
@@ -36,5 +40,13 @@ enum PanelDrag {
         let members = Set(reordered)
         var next = reordered.makeIterator()
         return items.map { members.contains($0) ? next.next() ?? $0 : $0 }
+    }
+}
+
+extension [PanelEntry] {
+    func reordered(by ids: [PanelEntry.ID]) -> [PanelEntry] {
+        let entriesByID = Dictionary(map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let known = ids.filter { entriesByID[$0] != nil }
+        return PanelDrag.replacing(known, in: map(\.id)).compactMap { entriesByID[$0] }
     }
 }

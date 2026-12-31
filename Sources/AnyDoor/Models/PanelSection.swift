@@ -68,9 +68,16 @@ struct PanelLayout {
 extension [PanelEntry] {
     func groupedByPanelSection() -> [PanelSection: [PanelEntry]] {
         reduce(into: [:]) { result, entry in
-            guard case let .builtin(item) = entry.source, let section = item.panelSection else { return }
+            guard let section = entry.builtinItem?.panelSection else { return }
             result[section, default: []].append(entry)
         }
+    }
+}
+
+extension PanelEntry {
+    var builtinItem: BuiltinItem? {
+        guard case let .builtin(item) = source else { return nil }
+        return item
     }
 }
 

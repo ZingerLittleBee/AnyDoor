@@ -167,7 +167,7 @@ private struct PanelToggleIcon: View {
     }
 }
 
-private struct PanelItemLabel: View {
+struct PanelItemLabel: View {
     let entry: PanelEntry
 
     var body: some View {

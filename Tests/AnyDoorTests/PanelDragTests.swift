@@ -27,6 +27,16 @@ struct PanelDragTests {
         #expect(PanelDrag.dropIndex(pointerY: 25, peerMidYs: []) == 0)
     }
 
+    @Test func nearestSlotPicksTheClosestCellInTwoDimensions() {
+        let slots = [
+            CGRect(x: 0, y: 0, width: 60, height: 40), CGRect(x: 60, y: 0, width: 60, height: 40),
+            CGRect(x: 0, y: 40, width: 60, height: 40), CGRect(x: 60, y: 40, width: 60, height: 40),
+        ]
+        #expect(PanelDrag.nearestSlot(to: CGPoint(x: 80, y: 10), in: slots) == 1)
+        #expect(PanelDrag.nearestSlot(to: CGPoint(x: 10, y: 500), in: slots) == 2)
+        #expect(PanelDrag.nearestSlot(to: .zero, in: []) == nil)
+    }
+
     // MARK: reordered
 
     @Test func reorderToFront() {

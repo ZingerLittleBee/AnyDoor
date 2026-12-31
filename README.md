@@ -309,9 +309,9 @@ records: [docs/plugins.md](docs/plugins.md).
 
 ### Settings
 
-- **Panel** tab: drag-to-reorder within each panel section (and app-shortcut /
-  window-layout children), per-item visibility, inline hotkey
-  recorder, type badges (toggle / action / submenu).
+- **Panel** tab: a Layout view that previews the panel for dragging commands
+  within a section and hiding or restoring them, and a searchable Hotkeys list
+  with inline recorders, app shortcuts, and window layouts.
 - **Quicklinks** tab: create / edit command-palette entries with a link type
   picker, keyword, Open With override, hotkey, and visibility; drag to reorder.
 - **Clipboard** tab: history monitoring, paste behavior (auto-paste or copy

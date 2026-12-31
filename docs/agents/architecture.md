@@ -842,13 +842,22 @@ held modifiers. Tests build the sequence with `commandShortcut` / `makeEvents` a
 The panel is a fixed-width grid, not a list with one row per command. `BuiltinItem.panelSection`
 assigns every panel command to one `PanelSection`; the switch is exhaustive, so a new command must
 pick a section to compile. `PanelLayout` buckets the visible `PanelStore.topLevelEntries` by section
-and keeps `displayOrder` inside each one. The Panel settings list shows the same sections in the
-same order and confines a drag to its section; the drop permutes that section's slots in the global
-`displayOrder`, which the command palette also reads. Toggles render as session rows or tiles,
-display brightness as inline sliders (one per DDC display), and actions and submenus as icon cells,
-six per row. Two sections share a row when both fit in half of it. Cells use
-`BuiltinItem.panelLabelKey`, a short label that falls back to `titleKey`; the tooltip carries the
-full title and hotkey.
+and keeps `displayOrder` inside each one. `PanelSectionsView` lays the sections out for both the
+panel and the Layout tab in Settings → Panel, so the preview cannot drift from the panel. Toggles
+render as session rows or tiles, display brightness as inline sliders (one per DDC display), and
+actions and submenus as icon cells, six per row. Two sections share a row when both fit in half of
+it. Cells use `BuiltinItem.panelLabelKey`, a short label that falls back to `titleKey`; the tooltip
+carries the full title and hotkey.
+
+Settings → Panel has two tabs. Layout (`PanelLayoutEditorView`) reorders and hides commands. A drag
+stays inside its section, and the drop permutes that section's slots in the global `displayOrder`,
+which the command palette also reads. The drag gesture sits on the whole preview, not on a tile, and
+`PanelReorderSession` snapshots the slot frames when it starts, because live reordering moves the
+tiles under the pointer. Hotkeys (`PanelHotkeysView`) lists every command that accepts a hotkey,
+hidden or not, plus app shortcuts and window layouts, which reorder there while no filter is active.
+A pending `SettingsOpener.pendingAppShortcutRecording` switches to Hotkeys and clears the filter. The
+tab picker sits in the title-bar band and needs its `zIndex`: a scroll view that touches the top safe
+area extends under the band and would take the clicks.
 
 Hover popovers anchor to the panel's side edge at the height of their cell, because anchoring to the
 cell itself would cover its neighbours. Reaching the popover therefore crosses other cells:
