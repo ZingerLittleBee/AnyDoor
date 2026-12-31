@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Single row pinned above the menu-bar panel rows when a non-skipped update
+/// Single row pinned at the top of the menu-bar panel when a non-skipped update
 /// is available. Calls `UpdateService` directly; nothing in this view knows
 /// Sparkle exists.
 struct UpdateBannerView: View {
@@ -36,7 +36,6 @@ struct UpdateBannerView: View {
             RoundedRectangle(cornerRadius: 8)
                 .fill(Color.accentColor.opacity(0.12))
         )
-        .padding(.horizontal, 8)
         .contentShape(Rectangle())
         .onTapGesture(perform: onActivate)
     }
@@ -44,6 +43,6 @@ struct UpdateBannerView: View {
 
 #Preview {
     UpdateBannerView(version: "1.2.0", onActivate: {}, onDismiss: {})
-        .frame(width: 260)
+        .frame(width: MenuBarView.width)
         .padding()
 }

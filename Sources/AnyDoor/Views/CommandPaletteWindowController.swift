@@ -1253,7 +1253,6 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
             )
         }
         guard let shortcutID else { return }
-        PanelGroupingStore.shared.setParentCollapsed(.appShortcuts, false)
         SettingsOpener.shared.tryOpenRecordingHotkey(forAppShortcut: shortcutID)
     }
 

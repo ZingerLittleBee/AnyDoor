@@ -9,7 +9,7 @@ private let logger = Logger(subsystem: "dev.bybee.AnyDoor", category: "panel")
 ///
 /// Owns the provider registry, reads BuiltinPreference / KeyBinding from SwiftData,
 /// and exposes three collections to the views:
-/// - `topLevelEntries` — built-in items, sorted by (group order index, displayOrder)
+/// - `topLevelEntries` — built-in items, sorted by displayOrder
 /// - `appShortcutChildren` — KeyBinding rows, sorted by KeyBinding.displayOrder
 /// - `windowLayoutChildren` — the four window-layout action children, sorted by displayOrder
 @Observable @MainActor
@@ -19,6 +19,7 @@ final class PanelStore {
     private(set) var topLevelEntries: [PanelEntry] = []
     private(set) var appShortcutChildren: [PanelEntry] = []
     private(set) var windowLayoutChildren: [PanelEntry] = []
+    private(set) var brightnessHotkeyEntries: [PanelEntry] = []
     private(set) var appShortcutPaths: [UUID: String] = [:]
     private(set) var appShortcutBundleIDs: [UUID: String] = [:]
     private(set) var revision: UInt64 = 0
@@ -139,8 +140,8 @@ final class PanelStore {
         }
     }
 
-    /// Recompute `topLevelEntries`, `appShortcutChildren`, and `windowLayoutChildren`
-    /// from SwiftData + cached states.
+    /// Recompute `topLevelEntries`, `appShortcutChildren`, `windowLayoutChildren`,
+    /// and `brightnessHotkeyEntries` from SwiftData + cached states.
     func rebuild() {
         guard let container = modelContainer else { return }
         let context = container.mainContext
@@ -148,12 +149,12 @@ final class PanelStore {
         // Built-in preferences → topLevelEntries (and windowLayoutChildren)
         var topLevel: [PanelEntry] = []
         var windowChildren: [PanelEntry] = []
+        var brightnessHotkeys: [PanelEntry] = []
         if let prefs = try? context.fetch(
             FetchDescriptor<BuiltinPreference>(sortBy: [SortDescriptor(\.displayOrder)])
         ) {
             for pref in prefs {
                 guard let item = BuiltinItem(rawValue: pref.itemKey) else { continue }
-                if item.kind == .hiddenHotkey { continue }
                 // Uninstalled-plugin commands are invisible everywhere; their
                 // preference row is retained so a reinstall restores it.
                 guard commandAvailability(item) else { continue }
@@ -177,7 +178,9 @@ final class PanelStore {
                     toggleState: item.kind == .toggle ? toggleStates[item] : nil,
                     permission: permissionStates[item] ?? .notRequired
                 )
-                if isWindowChild {
+                if item.kind == .hiddenHotkey {
+                    brightnessHotkeys.append(entry)
+                } else if isWindowChild {
                     windowChildren.append(entry)
                 } else {
                     topLevel.append(entry)
@@ -226,6 +229,7 @@ final class PanelStore {
         self.appShortcutBundleIDs = bundleIDMap
         self.cachedAppShortcutRecords = shortcutRecords
         self.windowLayoutChildren = windowChildren.sorted { $0.displayOrder < $1.displayOrder }
+        self.brightnessHotkeyEntries = brightnessHotkeys.sorted { $0.displayOrder < $1.displayOrder }
         self.revision &+= 1
     }
 
@@ -572,19 +576,6 @@ final class PanelStore {
         let context = container.mainContext
         let descriptor = FetchDescriptor<KeyBinding>(predicate: #Predicate { $0.id == id })
         return try? context.fetch(descriptor).first
-    }
-
-    /// Look up the current hotkey assigned to a built-in item, if any.
-    /// Reads from SwiftData rather than `topLevelEntries` so it works for
-    /// hidden-hotkey items (e.g., brightness ±).
-    func hotkeyForBuiltin(_ item: BuiltinItem) -> HotkeyDescriptor? {
-        guard let container = modelContainer else { return nil }
-        let key = item.rawValue
-        guard let pref = try? container.mainContext.fetch(
-            FetchDescriptor<BuiltinPreference>(predicate: #Predicate { $0.itemKey == key })
-        ).first,
-        let code = pref.keyCode, let mods = pref.modifierFlags else { return nil }
-        return HotkeyDescriptor(keyCode: code, modifierFlags: mods)
     }
 
     // MARK: - Mutations

@@ -242,7 +242,8 @@ final class HotkeyConflictTests: XCTestCase {
             clearQuicklink: { quicklinks.clearHotkey(id: $0) },
             clearPaletteHotkey: { paletteHotkey = nil }
         )
-        XCTAssertNil(store.hotkeyForBuiltin(.screenshot))
+        let screenshot = try XCTUnwrap(store.topLevelEntries.first { $0.source == .builtin(.screenshot) })
+        XCTAssertNil(screenshot.hotkey)
 
         let quicklinkConflict = try XCTUnwrap(
             store.hotkeyConflict(for: quicklinkCombo, paletteHotkey: paletteHotkey)

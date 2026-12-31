@@ -21,7 +21,7 @@ struct OnboardingCustomizeStep: View {
         RowModel(symbol: "cup.and.saucer.fill", titleKey: .builtinKeepAwake, badgeKey: .settingsPanelTypeBadgeToggle, accessory: .toggle(true), recordable: false),
         RowModel(symbol: "doc.on.clipboard", titleKey: .builtinClipboardWall, badgeKey: .settingsPanelTypeBadgeAction, accessory: .hotkey("⌘⇧V"), recordable: false),
         RowModel(symbol: "camera.viewfinder", titleKey: .builtinScreenshot, badgeKey: .settingsPanelTypeBadgeAction, accessory: .hotkey(""), recordable: true),
-        RowModel(symbol: "macwindow", titleKey: .builtinWindowLayout, badgeKey: .settingsPanelTypeBadgeSubmenu, accessory: .chevron, recordable: false),
+        RowModel(symbol: "rectangle.3.group", titleKey: .builtinWindowLayout, badgeKey: .settingsPanelTypeBadgeSubmenu, accessory: .chevron, recordable: false),
     ]
     @State private var liftedID: UUID?
     @State private var recording = false

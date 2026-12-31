@@ -16,7 +16,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     static let shared = SettingsWindowController()
 
     /// Full window size, title-bar region included (`.fullSizeContentView`).
-    private static let contentSize = NSSize(width: 680, height: 512)
+    private static let contentSize = NSSize(width: 720, height: 640)
     private static let frameName = "settings.windowFrame"
 
     /// Handed over by `AppDelegate` at launch. Do NOT read it from
@@ -87,6 +87,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.title = L(.panelFooterSettings)
         presentation.recordShow()
         let didMountContent = mountContentIfNeeded()
+        fitToScreen(window)
         restorePosition()
         installKeyMonitor()
         // Normal-level window of an accessory app: adopt .regular policy while
@@ -144,6 +145,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         return true
     }
 
+    private func fitToScreen(_ window: NSWindow) {
+        let availableHeight = NSScreen.main?.visibleFrame.height ?? Self.contentSize.height
+        window.setContentSize(NSSize(
+            width: Self.contentSize.width,
+            height: min(Self.contentSize.height, availableHeight)
+        ))
+    }
+
     /// The window's size is fixed; only its position is remembered.
     private func restorePosition() {
         guard let window else { return }
@@ -179,7 +188,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func handle(_ event: NSEvent) -> Bool {
-        guard window?.isVisible == true, window?.isKeyWindow == true else { return false }
+        guard window?.isVisible == true, window?.isKeyWindow == true,
+              !HotkeyRecordingCoordinator.shared.isRecording else { return false }
         // Esc closes, unless a focused control should consume it first (a text
         // field cancelling its edit, a list clearing its selection).
         if event.keyCode == 53 {

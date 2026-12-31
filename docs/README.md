@@ -8,6 +8,7 @@ that the task reaches.
 
 | Question | Reference |
 | --- | --- |
+| What does each feature do for the user? | [Feature reference](features.md), [简体中文](features.zh-CN.md) |
 | Where does behavior live, and which target owns it? | [Navigation map](agents/navigation.md), [Package.swift](../Package.swift) |
 | What must a subsystem change preserve? | [Architecture reference](agents/architecture.md) |
 | How do I build, run, or reproduce CI checks? | [Development](development.md), [CONTRIBUTING.md](../CONTRIBUTING.md) |

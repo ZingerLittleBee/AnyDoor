@@ -6,11 +6,23 @@ versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- The menu-bar panel is now a compact grid grouped by section instead of one
+  long list, with display brightness sliders built in.
+- Settings → Panel now has two tabs. Layout previews the panel so you can drag
+  commands within a section and hide or restore them; Hotkeys lists every
+  command that takes a hotkey, with search and an assigned-only filter.
+
 ### Fixed
 
 - Clipboard Sync no longer reports an app update as unavailable when a file
   inside the linked app was saved moments before. The update sheet now shows
   that the app has local changes.
+- Pressing Esc or ⌘W while recording a hotkey no longer sometimes closes the
+  Settings window.
+- The app shortcuts and window layout popovers no longer cut off rows when a
+  hotkey is long, such as ⌃⌥⇧⌘F13.
 
 ### Security
 

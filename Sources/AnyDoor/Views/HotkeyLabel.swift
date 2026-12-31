@@ -21,5 +21,6 @@ struct HotkeyLabel: View {
                     )
             }
         }
+        .fixedSize()
     }
 }

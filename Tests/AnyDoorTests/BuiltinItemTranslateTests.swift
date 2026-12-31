@@ -23,7 +23,7 @@ final class BuiltinItemTranslateTests: XCTestCase {
 
     func testTranslateSymbols() {
         XCTAssertEqual(BuiltinItem.translate.symbol, "character.bubble")
-        XCTAssertEqual(BuiltinItem.screenshotTranslate.symbol, "text.viewfinder")
+        XCTAssertEqual(BuiltinItem.screenshotTranslate.symbol, "character.textbox")
         XCTAssertEqual(BuiltinItem.translateSelection.symbol, "text.cursor")
     }
 

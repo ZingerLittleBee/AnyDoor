@@ -1,26 +1,30 @@
+import PluginInterface
 import SwiftUI
 
 /// Step 1 — "AnyDoor lives in your menu bar". The status icon pulses once, then
-/// a simplified panel drops from under it with a stagger of rows.
+/// a simplified panel drops from under it with a stagger of tiles.
 struct OnboardingMenuBarStep: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealed = false
     @State private var pulse = false
 
-    private struct Row: Identifiable {
-        let id = UUID()
-        let symbol: String
-        let titleKey: L10n.Key
+    private struct Tile: Identifiable {
+        let item: BuiltinItem
         let tint: Color
-        let accessory: OnboardingRowAccessory
+        var isOn = false
+
+        var id: BuiltinItem { item }
     }
 
-    private let rows: [Row] = [
-        Row(symbol: "cup.and.saucer.fill", titleKey: .builtinKeepAwake,    tint: .orange, accessory: .toggle(false)),
-        Row(symbol: "doc.on.clipboard",    titleKey: .builtinClipboardWall, tint: .teal,   accessory: .hotkey("⌘⇧V")),
-        Row(symbol: "camera.viewfinder",   titleKey: .builtinScreenshot,    tint: .blue,   accessory: .chevron),
-        Row(symbol: "macwindow",           titleKey: .builtinWindowLayout,  tint: .purple, accessory: .chevron),
-        Row(symbol: "network",             titleKey: .builtinPortManager,   tint: .pink,   accessory: .chevron),
+    private static let columns = 3
+
+    private let tiles: [Tile] = [
+        Tile(item: .keepAwake, tint: .orange, isOn: true),
+        Tile(item: .darkMode, tint: .indigo),
+        Tile(item: .screenshot, tint: .blue),
+        Tile(item: .clipboardWall, tint: .teal),
+        Tile(item: .windowLayout, tint: .purple),
+        Tile(item: .portManager, tint: .pink),
     ]
 
     var body: some View {
@@ -54,13 +58,16 @@ struct OnboardingMenuBarStep: View {
     }
 
     private var panel: some View {
-        VStack(spacing: 2) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                OnboardingMockRow(
-                    symbol: row.symbol,
-                    title: L(row.titleKey),
-                    tint: row.tint,
-                    accessory: row.accessory
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: Self.columns),
+            spacing: 0
+        ) {
+            ForEach(Array(tiles.enumerated()), id: \.element.id) { index, tile in
+                OnboardingMockTile(
+                    symbol: tile.item.symbol,
+                    title: L(tile.item.panelLabelKey),
+                    tint: tile.tint,
+                    isOn: tile.isOn
                 )
                 .opacity(revealed ? 1 : 0)
                 .offset(y: revealed ? 0 : 10)

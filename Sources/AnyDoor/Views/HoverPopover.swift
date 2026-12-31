@@ -12,7 +12,7 @@ import Observation
 /// Lifecycle:
 /// - Trigger view installs `onHover` that arms the gate after 400ms.
 /// - Popover stays open while either trigger or popover is hovered (gate manages).
-/// - Closes 300ms after both lose hover, OR immediately via `hide()`.
+/// - Closes 500ms after both lose hover, OR immediately via `hide()`.
 /// - Its owner calls `tearDown()` when it goes away for good. Mounted content
 ///   routinely captures this popover and its owner's state, so without that
 ///   the popover and its panel outlive the owner.
@@ -193,11 +193,11 @@ final class HoverGate {
     /// Hover-intent debounce before the first popover appears.
     static let showDelay: Duration = .milliseconds(400)
     /// Grace period before the popover auto-hides once nothing is hovered.
-    static let hideDelay: Duration = .milliseconds(300)
-    /// Coalescing window for re-mounts while the popover is already shown.
-    /// Collapses a fast sweep across several hover rows into one mount and
-    /// keeps the work off the AppKit mouse-event tick (~one display frame).
-    static let refreshDelay: Duration = .milliseconds(16)
+    static let hideDelay: Duration = .milliseconds(500)
+    /// Dwell time before a shown popover switches to another hover target. The
+    /// popover sits beside the panel, so reaching it from a grid cell crosses
+    /// the neighbouring cells; only resting on one of them re-mounts it.
+    static let refreshDelay: Duration = .milliseconds(180)
 
     /// Injected so tests can drive these deadlines with a fake clock instead of
     /// sleeping for real. Production always gets `ContinuousClock`.
@@ -264,14 +264,13 @@ final class HoverGate {
     private func scheduleShow() {
         hideTask?.cancel()
         if isShown {
-            // Already visible: a row-to-row crossing only needs to re-mount the
-            // new content. Coalesce these off the mouse-event tick so a fast
-            // sweep doesn't rebuild the popover once per row crossed.
+            // Already visible: a cell-to-cell crossing only needs to re-mount
+            // the new content, once the cursor rests on it.
             scheduleRefresh()
             return
         }
         // Leading-edge: keep the first hover's deadline instead of restarting
-        // the 400ms countdown on every crossing. Whichever row the cursor rests
+        // the 400ms countdown on every crossing. Whichever cell the cursor rests
         // on when the timer fires is shown via the caller's latest target.
         guard showTask == nil else { return }
         let clock = clock

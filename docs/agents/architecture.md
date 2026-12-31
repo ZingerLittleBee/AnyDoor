@@ -745,8 +745,9 @@ the condition changes the interaction semantics.
 
 Three data sources (the static `BuiltinItem` catalog + `BuiltinPreference` preferences +
 `KeyBinding` app shortcuts) are merged in `PanelStore.rebuild()`; views read `topLevelEntries`,
-`appShortcutChildren`, and `windowLayoutChildren` (window-layout child rows are partitioned out
-separately). **All writes must go through PanelStore's mutation methods** (`setBuiltinVisibility`,
+`appShortcutChildren`, `windowLayoutChildren` (window-layout child rows are partitioned out
+separately), and `brightnessHotkeyEntries` (hotkey-only, never panel items).
+**All writes must go through PanelStore's mutation methods** (`setBuiltinVisibility`,
 `setBuiltinHotkey`, `updateAppShortcut`, `reorderTopLevel`, `reorderAppShortcuts`,
 `reorderWindowChildren`, `addAppShortcut`, `deleteAppShortcut`), which save SwiftData, `rebuild()`
 view state, and invoke the injected hotkey refresh — except `reorderAppShortcuts`, which only
@@ -836,6 +837,37 @@ system-wide, because the window server takes modifier state from posted flags an
 it; later clicks then arrive as ⌘-clicks (the menu-bar item stops opening the panel). A Command key
 the user physically holds is left to their own release, and the final Command-up restores any other
 held modifiers. Tests build the sequence with `commandShortcut` / `makeEvents` and never post.
+
+### Menu-bar panel layout
+
+The panel is a fixed-width grid, not a list with one row per command. `BuiltinItem.panelSection`
+assigns every panel command to one `PanelSection`; the switch is exhaustive, so a new command must
+pick a section to compile. `PanelLayout` buckets the visible `PanelStore.topLevelEntries` by section
+and keeps `displayOrder` inside each one. `PanelSectionsView` lays the sections out for both the
+panel and the Layout tab in Settings → Panel, so the preview cannot drift from the panel. Toggles
+render as session rows or tiles, display brightness as inline sliders (one per DDC display), and
+actions and submenus as icon cells, six per row. Two sections share a row when both fit in half of
+it. Cells use `BuiltinItem.panelLabelKey`, a short label that falls back to `titleKey`; the tooltip
+carries the full title and hotkey.
+
+Settings → Panel has two tabs. Layout (`PanelLayoutEditorView`) reorders and hides commands. A drag
+stays inside its section, and the drop permutes that section's slots in the global `displayOrder`,
+which the command palette also reads. The drag gesture sits on the whole preview, not on a tile, and
+`PanelReorderSession` snapshots the slot frames when it starts, because live reordering moves the
+tiles under the pointer. Hotkeys (`PanelHotkeysView`) lists every command that accepts a hotkey,
+hidden or not, plus app shortcuts and window layouts, which reorder there while no filter is active.
+A pending `SettingsOpener.pendingAppShortcutRecording` switches to Hotkeys and clears the filter. The
+tab picker sits in the title-bar band and needs its `zIndex`: a scroll view that touches the top safe
+area extends under the band and would take the clicks.
+
+Hover popovers anchor to the panel's side edge at the height of their cell, because anchoring to the
+cell itself would cover its neighbours. Reaching the popover therefore crosses other cells:
+`HoverGate.refreshDelay` is a dwell time that keeps the mounted popover while the cursor passes over
+them, and `hideDelay` covers cells without a popover. Compare against `mountedTarget`, not
+`activeHoverTarget`, when asking which popover is on screen.
+
+`MenuBarController.showPanel` measures the content once per showing. State that changes while the
+panel is open must not change its height, which is why session rows reserve their status line.
 
 ### Menu-bar panel paste target
 

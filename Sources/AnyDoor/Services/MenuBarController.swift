@@ -170,7 +170,7 @@ final class MenuBarController {
         hostingView.layoutSubtreeIfNeeded()
         var contentSize = hostingView.fittingSize
         if contentSize.width < 1 || contentSize.height < 1 {
-            contentSize = NSSize(width: 260, height: 320)
+            contentSize = NSSize(width: MenuBarView.width, height: 320)
         }
         hostingView.sizingOptions = []
 
