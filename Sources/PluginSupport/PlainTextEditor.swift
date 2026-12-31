@@ -8,10 +8,12 @@ import AppKit
 public struct PlainTextEditor: NSViewRepresentable {
     @Binding var text: String
     var isEditable: Bool
+    var focusRequestID: UUID?
 
-    public init(text: Binding<String>, isEditable: Bool) {
+    public init(text: Binding<String>, isEditable: Bool, focusRequestID: UUID? = nil) {
         self._text = text
         self.isEditable = isEditable
+        self.focusRequestID = focusRequestID
     }
 
     public func makeNSView(context: Context) -> NSScrollView {
@@ -38,6 +40,7 @@ public struct PlainTextEditor: NSViewRepresentable {
         textView.textContainerInset = NSSize(width: 6, height: 6)
         textView.string = text
         textView.isEditable = isEditable
+        applyFocusIfNeeded(to: textView, coordinator: context.coordinator)
         return scroll
     }
 
@@ -47,6 +50,27 @@ public struct PlainTextEditor: NSViewRepresentable {
             textView.string = text
         }
         textView.isEditable = isEditable
+        applyFocusIfNeeded(to: textView, coordinator: context.coordinator)
+    }
+
+    private func applyFocusIfNeeded(to textView: NSTextView, coordinator: Coordinator) {
+        guard isEditable, let focusRequestID else {
+            coordinator.lastFocusRequestID = nil
+            return
+        }
+        guard coordinator.lastFocusRequestID != focusRequestID else { return }
+        coordinator.lastFocusRequestID = focusRequestID
+        Task { @MainActor [weak coordinator, weak textView] in
+            guard let coordinator,
+                  let textView,
+                  coordinator.lastFocusRequestID == focusRequestID,
+                  textView.isEditable else { return }
+            if let window = textView.window {
+                window.makeFirstResponder(textView)
+            } else {
+                coordinator.lastFocusRequestID = nil
+            }
+        }
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
@@ -55,6 +79,7 @@ public struct PlainTextEditor: NSViewRepresentable {
     public final class Coordinator: NSObject, NSTextViewDelegate {
         private let text: Binding<String>
         weak var textView: NSTextView?
+        var lastFocusRequestID: UUID?
         init(text: Binding<String>) { self.text = text }
 
         // AppKit invokes delegate callbacks on the main thread; hop into the

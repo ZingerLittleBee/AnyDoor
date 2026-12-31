@@ -301,6 +301,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ] == "1" {
             ClipboardWallWindowController.shared.toggle()
         }
+        if ProcessInfo.processInfo.environment["ANYDOOR_OPEN_HOSTS"] == "1"
+            || ProcessInfo.processInfo.arguments.contains("--open-hosts")
+        {
+            Task { @MainActor in
+                if let options = await CommandPaletteExtensions.shared.options(for: .hostsManager),
+                   let openOption = options.first(where: { $0.footerShortcut == "o" })
+                {
+                    await openOption.perform()
+                }
+            }
+        }
 
         scheduleCommandPalettePrewarm()
     }

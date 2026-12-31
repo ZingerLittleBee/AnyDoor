@@ -2,14 +2,6 @@ import PluginInterface
 import PluginSupport
 import SwiftUI
 
-/// Master-detail editor: profile list on the left, content editor on the right.
-///
-/// Profile names are renamed inline in the list (a freshly created profile
-/// drops straight into rename). The right pane shows only the content body —
-/// opening in read-only **view** mode to prevent accidental writes; the user
-/// clicks Edit to enter **edit** mode. Switching the selected host file resets
-/// back to view mode. System Hosts editing rewrites the system portion while
-/// preserving the managed block.
 struct HostsEditorView: View {
     @Environment(\.pluginHostContext) private var host
     @Bindable var manager: HostsManager
@@ -24,12 +16,14 @@ struct HostsEditorView: View {
 
     @State private var selection: Selection? = .system
     @State private var mode: Mode = .view
+    @State private var pendingEditProfileID: UUID?
+    @State private var editorFocusRequestID: UUID?
     @State private var draftContent: String = ""
     @State private var draftSystemContent: String = ""
     @State private var originalSystemContent: String = ""
     @State private var renamingID: UUID?
     @State private var renameText: String = ""
-    @FocusState private var renameFieldFocused: Bool
+    @FocusState private var focusedRenameID: UUID?
     @State private var showRestoreConfirm = false
     @State private var showDeleteConfirm = false
     @State private var applyingProfileIDs: Set<UUID> = []
@@ -99,15 +93,21 @@ struct HostsEditorView: View {
         .onChange(of: manager.systemHosts) { _, _ in
             if mode == .view { loadDraft() }
         }
-        // Switching files always returns to the safe read-only view mode.
-        .onChange(of: selection) { _, _ in
-            mode = .view
+        .onChange(of: selection) { _, newSelection in
+            if case let .profile(id) = newSelection, pendingEditProfileID == id {
+                pendingEditProfileID = nil
+                mode = .edit
+            } else {
+                pendingEditProfileID = nil
+                mode = .view
+            }
+            editorFocusRequestID = nil
             loadDraft()
         }
-        // Commit an in-progress rename when its field loses focus (Enter, click
-        // away, or selecting another row).
-        .onChange(of: renameFieldFocused) { _, focused in
-            if !focused { commitRename() }
+        .onChange(of: focusedRenameID) { oldValue, newValue in
+            if let oldValue, oldValue == renamingID, newValue != oldValue {
+                commitRename(focusEditorIfEditing: false)
+            }
         }
         .focusEffectDisabled()
     }
@@ -129,8 +129,8 @@ struct HostsEditorView: View {
             if renamingID == profile.id {
                 TextField(L(host, .hostsFieldName), text: $renameText)
                     .textFieldStyle(.plain)
-                    .focused($renameFieldFocused)
-                    .onSubmit { commitRename() }
+                    .focused($focusedRenameID, equals: profile.id)
+                    .onSubmit { commitRename(focusEditorIfEditing: true) }
             } else {
                 Text(profile.name)
             }
@@ -184,7 +184,8 @@ struct HostsEditorView: View {
                 editorArea(text: $draftContent)
                 HStack {
                     modeButton {
-                        await manager.updateProfile(profile, name: profile.name, content: draftContent)
+                        let name = consumePendingRename(for: profile)
+                        await manager.updateProfile(profile, name: name, content: draftContent)
                     }
                     Spacer()
                     Button {
@@ -229,38 +230,48 @@ struct HostsEditorView: View {
         }
     }
 
-    /// The content area: the same text view in both modes (only `isEditable`
-    /// changes) so toggling edit never shifts the text. Rounded card styling.
     @ViewBuilder
     private func editorArea(text: Binding<String>) -> some View {
-        PlainTextEditor(text: text, isEditable: mode == .edit)
+        PlainTextEditor(
+            text: text,
+            isEditable: mode == .edit,
+            focusRequestID: editorFocusRequestID
+        )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .textBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
     }
 
-    /// Edit in view mode enters edit mode; Save in edit mode runs the
-    /// save action, then returns to view mode). Cancel discards the draft and
-    /// returns to the current persisted content.
     @ViewBuilder
     private func modeButton(save: @escaping () async -> Void) -> some View {
         if mode == .edit {
             Button(L(host, .hostsActionSave)) {
+                let savedSelection = selection
                 Task {
                     await save()
-                    mode = .view
+                    if selection == savedSelection {
+                        mode = .view
+                        editorFocusRequestID = nil
+                    }
                 }
             }
             Button(L(host, .hostsActionCancel), role: .cancel) { cancelEditing() }
         } else {
-            Button(L(host, .hostsActionEdit)) { mode = .edit }
+            Button(L(host, .hostsActionEdit)) { beginEditing() }
         }
     }
 
+    private func beginEditing() {
+        mode = .edit
+        editorFocusRequestID = UUID()
+    }
+
     private func cancelEditing() {
+        commitRename(focusEditorIfEditing: false)
         loadDraft()
         mode = .view
+        editorFocusRequestID = nil
     }
 
     private var selectedProfile: HostProfile? {
@@ -277,28 +288,52 @@ struct HostsEditorView: View {
     }
 
     private func addProfile() {
-        manager.createProfile(name: L(host, .hostsProfileNewName))
-        // The new profile sorts last (highest displayOrder); select it and drop
-        // straight into inline rename so the user types the name in the list.
-        if let new = manager.profiles.last {
-            selection = .profile(new.id)
-            beginRename(new)
-        }
+        commitRename(focusEditorIfEditing: false)
+        guard let new = manager.createProfile(name: L(host, .hostsProfileNewName)) else { return }
+        selectNewlyCreatedProfile(new)
+    }
+
+    private func selectNewlyCreatedProfile(_ profile: HostProfile) {
+        pendingEditProfileID = profile.id
+        selection = .profile(profile.id)
+        mode = .edit
+        editorFocusRequestID = nil
+        draftContent = profile.content
+        beginRename(profile)
     }
 
     private func beginRename(_ profile: HostProfile) {
-        renamingID = profile.id
+        let id = profile.id
+        renamingID = id
         renameText = profile.name
-        DispatchQueue.main.async { renameFieldFocused = true }
+        Task { @MainActor in
+            guard renamingID == id else { return }
+            focusedRenameID = id
+        }
     }
 
-    private func commitRename() {
+    private func consumePendingRename(for profile: HostProfile) -> String {
+        guard renamingID == profile.id else { return profile.name }
+        renamingID = nil
+        focusedRenameID = nil
+        let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? profile.name : name
+    }
+
+    private func commitRename(focusEditorIfEditing: Bool) {
         guard let id = renamingID,
               let profile = manager.profiles.first(where: { $0.id == id }) else { return }
         renamingID = nil
+        if focusedRenameID == id {
+            focusedRenameID = nil
+        }
         let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name != profile.name else { return }
-        Task { await manager.updateProfile(profile, name: name, content: profile.content) }
+        if !name.isEmpty, name != profile.name {
+            Task { await manager.updateProfile(profile, name: name, content: profile.content) }
+        }
+        if focusEditorIfEditing, mode == .edit, selection == .profile(id) {
+            editorFocusRequestID = UUID()
+        }
     }
 
     private func deleteSelected() {
@@ -307,10 +342,9 @@ struct HostsEditorView: View {
     }
 
     private func duplicate(_ profile: HostProfile) {
+        commitRename(focusEditorIfEditing: false)
         guard let duplicate = manager.duplicateProfile(profile) else { return }
-        selection = .profile(duplicate.id)
-        beginRename(duplicate)
-        loadDraft()
+        selectNewlyCreatedProfile(duplicate)
     }
 
     private func toggleActive(_ profile: HostProfile) {
@@ -325,6 +359,13 @@ struct HostsEditorView: View {
     }
 
     private func delete(_ profile: HostProfile) {
+        if renamingID == profile.id {
+            renamingID = nil
+            focusedRenameID = nil
+        }
+        if pendingEditProfileID == profile.id {
+            pendingEditProfileID = nil
+        }
         if selection == .profile(profile.id) { selection = .system }
         Task { await manager.deleteProfile(profile) }
     }

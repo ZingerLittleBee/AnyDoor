@@ -294,13 +294,16 @@ final class HostsManager {
         reload()
     }
 
-    func createProfile(name: String, content: String = "") {
-        guard acceptsMutations, let context = modelContainer?.mainContext else { return }
+    @discardableResult
+    func createProfile(name: String, content: String = "") -> HostProfile? {
+        guard acceptsMutations, let context = modelContainer?.mainContext else { return nil }
         let nextOrder = (profiles.map(\.displayOrder).max() ?? 0) + 100
-        context.insert(HostProfile(name: name, content: content, displayOrder: nextOrder))
+        let profile = HostProfile(name: name, content: content, displayOrder: nextOrder)
+        context.insert(profile)
         try? context.save()
         needsLocalReload = true
         reload()
+        return profiles.first { $0.id == profile.id }
     }
 
     @discardableResult
