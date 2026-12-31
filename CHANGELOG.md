@@ -35,6 +35,8 @@ versioning.
   hotkey is long, such as ⌃⌥⇧⌘F13.
 - Screen recordings can include the microphone and the camera overlay. macOS
   used to block both without asking, so recordings came out without them.
+- The menu-bar panel no longer opens blank when every item is hidden. It says
+  so and links to the settings that bring items back.
 
 ### Security
 

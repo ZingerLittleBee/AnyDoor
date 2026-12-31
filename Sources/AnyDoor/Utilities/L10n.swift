@@ -94,6 +94,8 @@ enum L10n {
         case hotkeyRecorderTipUnbound = "hotkey.recorder.tipUnbound"
         case panelAppShortcutCountSuffix = "panel.appShortcut.countSuffix"
         case panelAppShortcutToggleHelp = "panel.appShortcut.toggleHelp"
+        case panelEmptyCustomize = "panel.empty.customize"
+        case panelEmptyTitle = "panel.empty.title"
         case panelFooterQuit = "panel.footer.quit"
         case panelFooterSettings = "panel.footer.settings"
         case panelRowNeedsPermission = "panel.row.needsPermission"

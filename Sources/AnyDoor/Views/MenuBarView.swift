@@ -91,13 +91,20 @@ struct MenuBarView: View {
                 )
             }
 
-            PanelSectionsView(
-                layout: layout,
-                sessionRow: { sessionRow($0) },
-                toggleTile: { entry in PanelToggleTile(entry: entry) { activate(entry) } },
-                brightness: { _ in PanelBrightnessCard() },
-                commandCell: { commandCell($0) }
-            )
+            if layout.isEmpty {
+                PanelEmptyView {
+                    onRequestClose()
+                    SettingsOpener.shared.tryOpen(tab: .panel)
+                }
+            } else {
+                PanelSectionsView(
+                    layout: layout,
+                    sessionRow: { sessionRow($0) },
+                    toggleTile: { entry in PanelToggleTile(entry: entry) { activate(entry) } },
+                    brightness: { _ in PanelBrightnessCard() },
+                    commandCell: { commandCell($0) }
+                )
+            }
         }
         .padding(12)
         .frame(width: Self.width)

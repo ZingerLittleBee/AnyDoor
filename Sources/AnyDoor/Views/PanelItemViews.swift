@@ -200,6 +200,26 @@ private struct PanelItemBadge: View {
     }
 }
 
+struct PanelEmptyView: View {
+    let onCustomize: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "eye.slash")
+                .font(.system(size: 22))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            LocalizedText(.panelEmptyTitle)
+                .font(.system(size: 13))
+            Button(action: onCustomize) {
+                LocalizedText(.panelEmptyCustomize)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
+    }
+}
+
 extension PanelEntry {
     var panelStateKey: L10n.Key {
         toggleState == true ? .panelStateOn : .panelStateOff

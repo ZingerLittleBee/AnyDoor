@@ -49,6 +49,8 @@ struct PanelLayout {
         entriesBySection = entries.filter(\.isVisible).groupedByPanelSection()
     }
 
+    var isEmpty: Bool { entriesBySection.isEmpty }
+
     func entries(in section: PanelSection) -> [PanelEntry] {
         entriesBySection[section] ?? []
     }

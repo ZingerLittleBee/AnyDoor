@@ -8578,6 +8578,40 @@
         }
       }
     },
+    "panel.empty.customize": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Items to Show…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择要显示的功能…"
+          }
+        }
+      }
+    },
+    "panel.empty.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All items are hidden."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有功能都已隐藏。"
+          }
+        }
+      }
+    },
     "panel.footer.quit": {
       "extractionState": "manual",
       "localizations": {

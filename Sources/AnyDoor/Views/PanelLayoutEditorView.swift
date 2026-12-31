@@ -44,6 +44,13 @@ struct PanelLayoutEditorView: View {
                 .fill(Color.primary.opacity(0.03))
                 .strokeBorder(Color.primary.opacity(0.14))
         }
+        .overlay {
+            if layout.isEmpty {
+                LocalizedText(.panelEmptyTitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
         .overlay(alignment: .topLeading) {
             if let drag, let dragged {
                 liftedTile(dragged, session: drag)
