@@ -23,7 +23,6 @@ struct PanelBrightnessCard: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .panelCard()
         .task { await service.refresh() }
     }
 

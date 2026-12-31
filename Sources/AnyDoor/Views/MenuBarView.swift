@@ -91,24 +91,13 @@ struct MenuBarView: View {
                 )
             }
 
-            toggleCards(layout)
-
-            if !layout.entries(in: .brightness).isEmpty {
-                PanelBrightnessCard()
-            }
-
-            let desktop = layout.entries(in: .desktop)
-            if !desktop.isEmpty {
-                toggleGrid(desktop, columns: 4)
-                    .padding(5)
-                    .panelCard()
-            }
-
-            ForEach(layout.commandRows, id: \.first?.id) { blocks in
-                HStack(alignment: .top, spacing: 0) {
-                    ForEach(blocks) { commandBlock($0) }
-                }
-            }
+            PanelSectionsView(
+                layout: layout,
+                sessionRow: { sessionRow($0) },
+                toggleTile: { entry in PanelToggleTile(entry: entry) { activate(entry) } },
+                brightness: { _ in PanelBrightnessCard() },
+                commandCell: { commandCell($0) }
+            )
         }
         .padding(12)
         .frame(width: Self.width)
@@ -127,31 +116,6 @@ struct MenuBarView: View {
         .focusEffectDisabled()
     }
 
-    @ViewBuilder
-    private func toggleCards(_ layout: PanelLayout) -> some View {
-        let session = layout.entries(in: .session)
-        let quick = layout.entries(in: .quickToggles)
-        if !session.isEmpty || !quick.isEmpty {
-            HStack(spacing: 10) {
-                if !session.isEmpty {
-                    VStack(spacing: 0) {
-                        ForEach(session) { sessionRow($0) }
-                    }
-                    .padding(5)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .panelCard()
-                }
-                if !quick.isEmpty {
-                    toggleGrid(quick, columns: session.isEmpty ? 4 : 2)
-                        .padding(5)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .panelCard()
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
     @ViewBuilder private func sessionRow(_ entry: PanelEntry) -> some View {
         switch entry.source {
         case .builtin(.keepAwake):
@@ -161,24 +125,6 @@ struct MenuBarView: View {
         default:
             PanelSessionRow(entry: entry, action: { activate(entry) }) { EmptyView() }
         }
-    }
-
-    private func toggleGrid(_ entries: [PanelEntry], columns: Int) -> some View {
-        PanelGrid(items: entries, columns: columns) { entry in
-            PanelToggleTile(entry: entry) { activate(entry) }
-        }
-    }
-
-    private func commandBlock(_ block: PanelLayout.Block) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            LocalizedText(block.section.titleKey)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .accessibilityAddTraits(.isHeader)
-            PanelGrid(items: block.entries, columns: block.columns) { commandCell($0) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -733,28 +679,6 @@ private struct ScreenFrameReader: NSViewRepresentable {
             guard frame != lastFrame else { return }
             lastFrame = frame
             onChange?(frame)
-        }
-    }
-}
-
-private struct PanelGrid<Item: Identifiable, Cell: View>: View {
-    let items: [Item]
-    let columns: Int
-    @ViewBuilder let cell: (Item) -> Cell
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(stride(from: 0, to: items.count, by: columns)), id: \.self) { start in
-                HStack(alignment: .top, spacing: 0) {
-                    ForEach(items[start..<min(start + columns, items.count)]) { item in
-                        cell(item).frame(maxWidth: .infinity)
-                    }
-                    ForEach(0..<max(0, start + columns - items.count), id: \.self) { _ in
-                        Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
         }
     }
 }
