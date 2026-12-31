@@ -15,7 +15,7 @@ struct PanelSectionsView<SessionRow: View, ToggleTile: View, Brightness: View, C
             ForEach(layout.entries(in: .brightness)) { entry in
                 brightness(entry)
                     .panelCard()
-                    .opacity(opacity(of: .brightness))
+                    .modifier(group(.brightness))
             }
 
             let desktop = layout.entries(in: .desktop)
@@ -23,7 +23,7 @@ struct PanelSectionsView<SessionRow: View, ToggleTile: View, Brightness: View, C
                 toggleGrid(desktop, columns: 4)
                     .padding(5)
                     .panelCard()
-                    .opacity(opacity(of: .desktop))
+                    .modifier(group(.desktop))
             }
 
             ForEach(layout.commandRows, id: \.first?.id) { blocks in
@@ -47,14 +47,14 @@ struct PanelSectionsView<SessionRow: View, ToggleTile: View, Brightness: View, C
                     .padding(5)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .panelCard()
-                    .opacity(opacity(of: .session))
+                    .modifier(group(.session))
                 }
                 if !quick.isEmpty {
                     toggleGrid(quick, columns: session.isEmpty ? 4 : 2)
                         .padding(5)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .panelCard()
-                        .opacity(opacity(of: .quickToggles))
+                        .modifier(group(.quickToggles))
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -79,11 +79,23 @@ struct PanelSectionsView<SessionRow: View, ToggleTile: View, Brightness: View, C
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(opacity(of: block.section))
+        .modifier(group(block.section))
     }
 
-    private func opacity(of section: PanelSection) -> Double {
-        activeSection == nil || activeSection == section ? 1 : 0.35
+    private func group(_ section: PanelSection) -> PanelSectionGroup {
+        PanelSectionGroup(section: section, isDimmed: activeSection != nil && activeSection != section)
+    }
+}
+
+private struct PanelSectionGroup: ViewModifier {
+    let section: PanelSection
+    let isDimmed: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isDimmed ? 0.35 : 1)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(L(section.titleKey))
     }
 }
 
