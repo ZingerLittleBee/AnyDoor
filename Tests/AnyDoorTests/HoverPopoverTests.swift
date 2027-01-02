@@ -43,14 +43,15 @@ final class HoverPopoverTests: XCTestCase {
     /// free it and its panel's window instead of leaving one more ordered-out
     /// window behind for every showing of the menu-bar panel.
     @MainActor
-    func testTearDownFreesAPopoverWhoseContentCapturesIt() async throws {
+    func testTearDownFreesAPopoverWhoseContentCapturesIt() {
         weak var weakPopover: HoverPopover?
         weak var weakPanel: KeyableHoverPanel?
-        do {
+        autoreleasepool {
             let popover = HoverPopover { EmptyView() }
             weakPopover = popover
             weakPanel = Mirror(reflecting: popover).children
                 .first { $0.label == "panel" }?.value as? KeyableHoverPanel
+            XCTAssertNotNil(weakPanel)
             popover.needsKeyFocus = true
             popover.updateContent {
                 ClipboardHistoryPopoverView(
@@ -68,13 +69,9 @@ final class HoverPopoverTests: XCTestCase {
             popover.show(anchoredTo: NSRect(x: 200, y: 400, width: 240, height: 36))
             popover.tearDown()
         }
-        XCTAssertNotNil(weakPanel)
 
-        await waitUntil { weakPopover == nil && weakPanel == nil }
+        waitUntil { weakPopover == nil && weakPanel == nil }
         XCTAssertNil(weakPopover)
-        if weakPanel != nil {
-            try await skipIfAppKitRetainsPlainPanels()
-        }
         XCTAssertNil(weakPanel)
     }
 
@@ -82,48 +79,22 @@ final class HoverPopoverTests: XCTestCase {
     /// creates a `HoverPopover` and wires a `HoverGate` whose callbacks capture
     /// the view's state. Closing the panel must free that popover's window.
     @MainActor
-    func testClosingTheMenuBarPanelFreesItsHoverPopoverWindow() async throws {
+    func testClosingTheMenuBarPanelFreesItsHoverPopoverWindow() {
         _ = NSApplication.shared
         let hoverPanelsBefore = hoverPanelCount()
 
         for _ in 0..<3 {
-            let panel = showMenuBarViewInPanel()
-            await waitUntil { hoverPanelCount() > hoverPanelsBefore }
-            XCTAssertEqual(hoverPanelCount(), hoverPanelsBefore + 1)
-            // Torn down as `MenuBarController.hidePanel` does.
-            panel.orderOut(nil)
-            panel.contentView = nil
-        }
+            autoreleasepool {
+                let panel = showMenuBarViewInPanel()
+                waitUntil { hoverPanelCount() > hoverPanelsBefore }
+                XCTAssertEqual(hoverPanelCount(), hoverPanelsBefore + 1)
+                // Torn down as `MenuBarController.hidePanel` does.
+                panel.orderOut(nil)
+                panel.contentView = nil
+            }
 
-        await waitUntil { hoverPanelCount() == hoverPanelsBefore }
-        if hoverPanelCount() != hoverPanelsBefore {
-            try await skipIfAppKitRetainsPlainPanels()
-        }
-        XCTAssertEqual(hoverPanelCount(), hoverPanelsBefore)
-    }
-
-    @MainActor
-    private func skipIfAppKitRetainsPlainPanels() async throws {
-        weak var weakPanel: NSPanel?
-        do {
-            let frame = NSRect(x: 0, y: 0, width: 10, height: 10)
-            let container = NSView(frame: frame)
-            container.addSubview(NSHostingView(rootView: AnyView(EmptyView())))
-            let panel = NSPanel(
-                contentRect: frame,
-                styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered,
-                defer: false
-            )
-            panel.isReleasedWhenClosed = false
-            panel.contentView = container
-            panel.orderFrontRegardless()
-            panel.orderOut(nil)
-            weakPanel = panel
-        }
-        await waitUntil { weakPanel == nil }
-        if weakPanel != nil {
-            throw XCTSkip("AppKit retains a plain ordered-out panel in this session")
+            waitUntil { hoverPanelCount() == hoverPanelsBefore }
+            XCTAssertEqual(hoverPanelCount(), hoverPanelsBefore)
         }
     }
 
@@ -179,12 +150,14 @@ final class HoverPopoverTests: XCTestCase {
     /// SwiftUI releases an unmounted view graph on a later runloop turn.
     @MainActor
     private func waitUntil(
-        timeout: TimeInterval = 10,
+        timeout: TimeInterval = 2,
         _ condition: () -> Bool
-    ) async {
+    ) {
         let deadline = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(20))
+        while !autoreleasepool(invoking: condition), Date() < deadline {
+            autoreleasepool {
+                _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+            }
         }
     }
 
