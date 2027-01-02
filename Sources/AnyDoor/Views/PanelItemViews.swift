@@ -46,6 +46,7 @@ private struct PanelItemSurface<Label: View>: View {
 
 struct PanelActionCell: View {
     let entry: PanelEntry
+    let label: String
     var isPopoverShown = false
     var badge: AnyView?
     let action: () -> Void
@@ -67,7 +68,7 @@ struct PanelActionCell: View {
                     .overlay(alignment: .topTrailing) {
                         PanelItemBadge(entry: entry, badge: badge)
                     }
-                PanelItemLabel(entry: entry)
+                PanelItemLabel(text: label)
             }
             .padding(.horizontal, 1)
             .padding(.vertical, 5)
@@ -89,7 +90,7 @@ struct PanelToggleTile: View {
                     .overlay(alignment: .topTrailing) {
                         PanelItemBadge(entry: entry, badge: nil)
                     }
-                PanelItemLabel(entry: entry)
+                PanelItemLabel(text: entry.panelLabel())
             }
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -168,10 +169,10 @@ private struct PanelToggleIcon: View {
 }
 
 struct PanelItemLabel: View {
-    let entry: PanelEntry
+    let text: String
 
     var body: some View {
-        Text(entry.panelLabel())
+        Text(text)
             .font(.system(size: 11))
             .multilineTextAlignment(.center)
             .lineLimit(2)
@@ -229,6 +230,12 @@ extension PanelEntry {
     func panelLabel() -> String {
         guard case let .builtin(item) = source else { return localizedTitle() }
         return L(item.panelLabelKey)
+    }
+
+    @MainActor
+    func recentLabel() -> String {
+        guard case let .builtin(item) = source else { return localizedTitle() }
+        return L(item.recentLabelKey)
     }
 }
 

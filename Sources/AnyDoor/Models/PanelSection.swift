@@ -154,4 +154,14 @@ extension BuiltinItem {
         default:                  return titleKey
         }
     }
+
+    var recentLabelKey: L10n.Key {
+        switch self {
+        case .screenshot, .captureWindow, .captureFullscreen, .captureTimer, .captureScrolling,
+             .ocr, .pickColor, .clearClipboard, .windowLayout:
+            return titleKey
+        default:
+            return panelLabelKey
+        }
+    }
 }

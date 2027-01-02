@@ -275,7 +275,7 @@ private struct PanelEditorTileContent: View {
         case .cell:
             VStack(spacing: 2) {
                 icon(size: 15).frame(height: 21)
-                PanelItemLabel(entry: entry)
+                PanelItemLabel(text: entry.panelLabel())
             }
             .padding(.horizontal, 1)
             .padding(.vertical, 3)

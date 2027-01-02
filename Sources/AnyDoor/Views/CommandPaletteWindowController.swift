@@ -1021,6 +1021,7 @@ final class CommandPaletteWindowController: NSWindowController, NSWindowDelegate
     }
 
     private func commit(_ entry: PanelEntry) {
+        if case let .builtin(item) = entry.source { PanelStore.shared.recordUse(of: item) }
         switch CommandPaletteCommitIntent.classify(entry.source) {
         case .drillIntoOptions(let item):
             let session = presentationID

@@ -99,6 +99,7 @@ enum L10n {
         case panelFooterQuit = "panel.footer.quit"
         case panelFooterSettings = "panel.footer.settings"
         case panelRowNeedsPermission = "panel.row.needsPermission"
+        case panelSectionRecent = "panel.section.recent"
         case panelSectionSession = "panel.section.session"
         case panelSectionQuickToggles = "panel.section.quickToggles"
         case panelSectionBrightness = "panel.section.brightness"

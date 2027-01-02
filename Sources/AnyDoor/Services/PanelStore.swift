@@ -88,11 +88,15 @@ final class PanelStore {
     /// record notices instead of opening the toast window.
     private let presentToast: @MainActor (ToastStyle) -> Void
 
+    private let defaults: UserDefaults
+
     init(
         scheduledShutdown: ScheduledShutdownService = .shared,
+        defaults: UserDefaults = .standard,
         presentToast: @escaping @MainActor (ToastStyle) -> Void = { ToastPresenter.shared.show($0) }
     ) {
         self.scheduledShutdown = scheduledShutdown
+        self.defaults = defaults
         self.presentToast = presentToast
     }
 
@@ -522,6 +526,26 @@ final class PanelStore {
         } catch {
             reportFailure(error, of: .run, item: item)
         }
+    }
+
+    var recentCommands: [BuiltinItem] {
+        RecentCommands.load(from: defaults).items.filter(visibleCommands.contains)
+    }
+
+    func recordUse(of item: BuiltinItem, at date: Date = .now) {
+        let available = visibleCommands
+        guard available.contains(item) else { return }
+        var recents = RecentCommands.load(from: defaults)
+        recents.recordUse(of: item, at: date, available: available)
+        recents.save(to: defaults)
+    }
+
+    private var visibleCommands: Set<BuiltinItem> {
+        Set(
+            topLevelEntries
+                .filter { $0.isVisible && ($0.kind == .action || $0.kind == .submenu) }
+                .compactMap(\.builtinItem)
+        )
     }
 
     /// Logs an error a provider threw out of `run`, `toggle` or

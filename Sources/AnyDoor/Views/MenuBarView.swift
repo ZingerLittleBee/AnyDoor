@@ -15,18 +15,26 @@ import PluginSupport
 /// captureWindow / captureFullscreen / captureTimer all use `.screenshot`), and
 /// keying by kind let the last cell to report a frame clobber the others' anchor.
 /// The popover content is still derived from `item.historyKind`.
-private enum HoverPopoverTarget: Hashable {
-    case submenu(BuiltinItem)
-    case history(BuiltinItem)
+private struct HoverPopoverTarget: Hashable {
+    enum Content: Hashable {
+        case submenu(BuiltinItem)
+        case history(BuiltinItem)
+    }
 
-    init?(_ item: BuiltinItem) {
+    let item: BuiltinItem
+    let content: Content
+    let isRecent: Bool
+
+    init?(_ item: BuiltinItem, isRecent: Bool) {
         if item.kind == .submenu {
-            self = .submenu(item)
+            content = .submenu(item)
         } else if item.historyKind != nil {
-            self = .history(item)
+            content = .history(item)
         } else {
             return nil
         }
+        self.item = item
+        self.isRecent = isRecent
     }
 }
 
@@ -68,6 +76,8 @@ struct MenuBarView: View {
     // The target whose content is currently mounted in the popover. Lets a
     // re-fire for the same cell re-anchor instead of rebuilding the SwiftUI tree.
     @State private var mountedTarget: HoverPopoverTarget? = nil
+    @State private var usedTarget: HoverPopoverTarget? = nil
+    @State private var recentCommands = PanelStore.shared.recentCommands
 
     static let width: CGFloat = 384
 
@@ -97,12 +107,14 @@ struct MenuBarView: View {
                     SettingsOpener.shared.tryOpen(tab: .panel)
                 }
             } else {
+                recentRow
+
                 PanelSectionsView(
                     layout: layout,
                     sessionRow: { sessionRow($0) },
                     toggleTile: { entry in PanelToggleTile(entry: entry) { activate(entry) } },
                     brightness: { _ in PanelBrightnessCard() },
-                    commandCell: { commandCell($0) }
+                    commandCell: { commandCell($0, isRecent: false) }
                 )
             }
         }
@@ -123,6 +135,19 @@ struct MenuBarView: View {
         .focusEffectDisabled()
     }
 
+    @ViewBuilder private var recentRow: some View {
+        let entries = recentCommands.compactMap { item in
+            panel.topLevelEntries.first { $0.isVisible && $0.builtinItem == item }
+        }
+        if !entries.isEmpty {
+            PanelCommandGroup(titleKey: .panelSectionRecent, columns: PanelLayout.columns) {
+                ForEach(entries) { commandCell($0, isRecent: true) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(L(.panelSectionRecent))
+        }
+    }
+
     @ViewBuilder private func sessionRow(_ entry: PanelEntry) -> some View {
         switch entry.source {
         case .builtin(.keepAwake):
@@ -135,20 +160,22 @@ struct MenuBarView: View {
     }
 
     @ViewBuilder
-    private func commandCell(_ entry: PanelEntry) -> some View {
+    private func commandCell(_ entry: PanelEntry, isRecent: Bool) -> some View {
         if case let .builtin(item) = entry.source {
-            if let target = HoverPopoverTarget(item) {
+            let label = isRecent ? entry.recentLabel() : entry.panelLabel()
+            if let target = HoverPopoverTarget(item, isRecent: isRecent) {
                 PanelActionCell(
                     entry: entry,
+                    label: label,
                     isPopoverShown: mountedTarget == target,
                     badge: badge(for: item)
                 ) {
-                    activate(entry)
+                    activate(entry, target: target)
                 }
                 .background(ScreenFrameReader { triggerFrames[target] = $0 })
                 .onHoverSafe { triggerHover($0, target: target) }
             } else {
-                PanelActionCell(entry: entry) { activate(entry) }
+                PanelActionCell(entry: entry, label: label) { activate(entry) }
             }
         }
     }
@@ -159,7 +186,7 @@ struct MenuBarView: View {
         return PluginRegistry.shared.panelRowBadge(for: item).map { AnyView(panelBadgeView($0)) }
     }
 
-    private func activate(_ entry: PanelEntry) {
+    private func activate(_ entry: PanelEntry, target: HoverPopoverTarget? = nil) {
         guard case let .builtin(item) = entry.source else { return }
         guard entry.permission != .denied else {
             openPermissionsSettings()
@@ -167,8 +194,11 @@ struct MenuBarView: View {
         }
         switch entry.kind {
         case .toggle: Task { await panel.toggle(item) }
-        case .action: Task { await panel.run(item) }
-        case .submenu: triggerSubmenu(item)
+        case .action:
+            panel.recordUse(of: item)
+            Task { await panel.run(item) }
+        case .submenu:
+            if let target { triggerSubmenu(target) }
         case .brightnessControl, .hiddenHotkey: break
         }
     }
@@ -341,7 +371,19 @@ struct MenuBarView: View {
             popover?.scheduleHide()
             popover?.needsKeyFocus = false
             mountedTarget = nil
+            usedTarget = nil
         }
+    }
+
+    private func popoverHover(_ hovered: Bool) {
+        if hovered, let mountedTarget { recordUse(of: mountedTarget) }
+        gate.popoverHover(hovered)
+    }
+
+    private func recordUse(of target: HoverPopoverTarget) {
+        guard usedTarget != target else { return }
+        usedTarget = target
+        panel.recordUse(of: target.item)
     }
 
     /// Drive `HoverGate` from a cell's `onHover` while keeping `activeHoverTarget`
@@ -378,7 +420,7 @@ struct MenuBarView: View {
         // same cell): the popover views observe their own stores and update in
         // place, so just re-anchor instead of rebuilding the SwiftUI tree.
         if target == mountedTarget {
-            if target == .submenu(.cpuControl) {
+            if target.content == .submenu(.cpuControl) {
                 CPUControlStore.shared.startMonitoring(consumer: "popover")
             }
             if let frame = convertedTriggerFrame(for: target) {
@@ -386,16 +428,16 @@ struct MenuBarView: View {
             }
             return
         }
-        if mountedTarget == .submenu(.cpuControl) {
+        if mountedTarget?.content == .submenu(.cpuControl) {
             CPUControlStore.shared.stopMonitoring(consumer: "popover")
         }
-        switch target {
+        switch target.content {
         case .submenu(.appShortcuts):
             popover.needsKeyFocus = false
             popover.updateContent {
                 AppShortcutsPopoverView(
                     entries: panel.appShortcutChildren,
-                    onHoverChange: { gate.popoverHover($0) },
+                    onHoverChange: { popoverHover($0) },
                     onSelect: { entry in
                         if case let .appShortcut(id) = entry.source,
                            let binding = panel.binding(id: id) {
@@ -418,7 +460,7 @@ struct MenuBarView: View {
             popover.updateContent {
                 PortManagerPopoverView(
                     inventory: PortInventory.shared,
-                    onHoverChange: { gate.popoverHover($0) },
+                    onHoverChange: { popoverHover($0) },
                     onClose: {
                         PortInventory.shared.searchText = ""
                         gate.reset()
@@ -437,7 +479,7 @@ struct MenuBarView: View {
                     onOpenWindow: {
                         openCPUMonitorWindow()
                     },
-                    onHoverChange: { gate.popoverHover($0) },
+                    onHoverChange: { popoverHover($0) },
                     onClose: {
                         CPUControlStore.shared.stopMonitoring(consumer: "popover")
                         gate.reset()
@@ -452,7 +494,7 @@ struct MenuBarView: View {
             popover.updateContent {
                 WindowLayoutPopoverView(
                     entries: panel.windowLayoutChildren,
-                    onHoverChange: { gate.popoverHover($0) },
+                    onHoverChange: { popoverHover($0) },
                     onSelect: { item in
                         Task { await panel.run(item) }
                         gate.reset()
@@ -467,7 +509,7 @@ struct MenuBarView: View {
             popover.updateContent {
                 BluetoothBatteryPopoverView(
                     service: BluetoothBatteryService.shared,
-                    onHoverChange: { gate.popoverHover($0) }
+                    onHoverChange: { popoverHover($0) }
                 )
             }
             Task { await BluetoothBatteryService.shared.refresh() }
@@ -479,7 +521,7 @@ struct MenuBarView: View {
             guard let spec = PluginRegistry.shared.panelPopover(for: item) else { break }
             popover.needsKeyFocus = spec.needsKeyFocus
             let context = PluginPanelPopoverContext(
-                onHoverChange: { gate.popoverHover($0) },
+                onHoverChange: { popoverHover($0) },
                 dismissPopover: {
                     gate.reset()
                     popover.hide()
@@ -520,7 +562,7 @@ struct MenuBarView: View {
                     presentation: presentation,
                     facet: kind.contentFacet,
                     titleKey: kind.titleKey,
-                    onHoverChange: { gate.popoverHover($0) },
+                    onHoverChange: { popoverHover($0) },
                     onDismissPopover: {
                         gate.reset()
                         popover.hide()
@@ -544,7 +586,7 @@ struct MenuBarView: View {
                     )
                 )
             }
-            anchorPopover(popover, to: .history(item))
+            anchorPopover(popover, to: target)
         }
     }
 
@@ -579,6 +621,7 @@ struct MenuBarView: View {
         popover = nil
         activeHoverTarget = nil
         mountedTarget = nil
+        usedTarget = nil
     }
 
     private func convertedTriggerFrame(for target: HoverPopoverTarget) -> NSRect? {
@@ -586,12 +629,13 @@ struct MenuBarView: View {
         return NSRect(x: panelFrame.minX, y: cell.minY, width: panelFrame.width, height: cell.height)
     }
 
-    private func triggerSubmenu(_ item: BuiltinItem) {
-        if item == .cpuControl {
+    private func triggerSubmenu(_ target: HoverPopoverTarget) {
+        recordUse(of: target)
+        if target.item == .cpuControl {
             openCPUMonitorWindow()
             return
         }
-        activeHoverTarget = .submenu(item)
+        activeHoverTarget = target
         gate.showImmediately()
     }
 

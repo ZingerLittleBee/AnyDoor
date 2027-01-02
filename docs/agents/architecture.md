@@ -850,6 +850,15 @@ actions and submenus as icon cells, six per row. Two sections share a row when b
 it. Cells use `BuiltinItem.panelLabelKey`, a short label that falls back to `titleKey`; the tooltip
 carries the full title and hotkey.
 
+A Recent row sits above the sections and repeats up to six visible actions and submenus, labelled with
+`BuiltinItem.recentLabelKey` because a short label such as "Region" needs its section title.
+`PanelStore.recordUse(of:)` counts panel clicks, entering a command's hover popover, and command
+palette commits; hotkeys do not count. `RecentCommands` keeps the machine-local history in
+`UserDefaults`. A new command replaces only the slot with the lowest usage score (seven-day
+half-life), so the others keep their positions. `MenuBarView` reads the row once per showing, and the
+settings preview omits it. `HoverPopoverTarget.isRecent` separates a command's two cells, because each
+one anchors its own popover.
+
 Settings → Panel has two tabs. Layout (`PanelLayoutEditorView`) reorders and hides commands. A drag
 stays inside its section, and the drop permutes that section's slots in the global `displayOrder`,
 which the command palette also reads. The drag gesture sits on the whole preview, not on a tile, and

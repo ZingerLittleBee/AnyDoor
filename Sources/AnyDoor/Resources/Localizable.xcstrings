@@ -8663,6 +8663,23 @@
         }
       }
     },
+    "panel.section.recent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近使用"
+          }
+        }
+      }
+    },
     "panel.section.session": {
       "extractionState": "manual",
       "localizations": {

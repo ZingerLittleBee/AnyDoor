@@ -285,6 +285,9 @@ records: [docs/plugins.md](plugins.md).
   tiles with their current state, brightness sliders for external displays,
   and every other enabled item as an icon grouped by section. Hover an item
   for its full name and hotkey.
+- A Recent row at the top repeats up to six commands used from the panel or the
+  command palette. A newly used command replaces only the least used one, so the
+  rest stay in place.
 - Hover App Shortcuts, Ports, or a capture item to open its side popover.
 - Toast feedback for OCR / color picker results.
 - In-panel update banner when a new release is available.

@@ -6,6 +6,12 @@ versioning.
 
 ## [Unreleased]
 
+### Added
+
+- The menu-bar panel has a Recent row at the top with up to six commands you
+  have used. A newly used command replaces only the least used one, so the rest
+  stay in place.
+
 ### Changed
 
 - The menu-bar panel is now a compact grid grouped by section instead of one

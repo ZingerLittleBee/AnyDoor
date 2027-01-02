@@ -13,7 +13,7 @@ import SwiftUI
 @MainActor
 final class MenuBarController {
     /// Fraction of the usable screen height the panel may occupy when capping.
-    private static let panelHeightFraction: CGFloat = 0.8
+    private static let panelHeightFraction: CGFloat = 0.85
 
     private let modelContainer: ModelContainer
     private let clipboardHistoryModule: ClipboardHistoryModule

@@ -68,22 +68,32 @@ struct PanelSectionsView<SessionRow: View, ToggleTile: View, Brightness: View, C
     }
 
     private func commandBlock(_ block: PanelLayout.Block) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            LocalizedText(block.section.titleKey)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .accessibilityAddTraits(.isHeader)
-            PanelGridLayout(columns: block.columns) {
-                ForEach(block.entries) { commandCell($0) }
-            }
+        PanelCommandGroup(titleKey: block.section.titleKey, columns: block.columns) {
+            ForEach(block.entries) { commandCell($0) }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(group(block.section))
     }
 
     private func group(_ section: PanelSection) -> PanelSectionGroup {
         PanelSectionGroup(section: section, isDimmed: activeSection != nil && activeSection != section)
+    }
+}
+
+struct PanelCommandGroup<Cells: View>: View {
+    let titleKey: L10n.Key
+    let columns: Int
+    @ViewBuilder let cells: Cells
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            LocalizedText(titleKey)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .accessibilityAddTraits(.isHeader)
+            PanelGridLayout(columns: columns) { cells }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
