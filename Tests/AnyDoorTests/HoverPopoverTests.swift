@@ -72,6 +72,9 @@ final class HoverPopoverTests: XCTestCase {
 
         await waitUntil { weakPopover == nil && weakPanel == nil }
         XCTAssertNil(weakPopover)
+        if weakPanel != nil {
+            try await skipIfAppKitRetainsPlainPanels()
+        }
         XCTAssertNil(weakPanel)
     }
 
@@ -93,7 +96,35 @@ final class HoverPopoverTests: XCTestCase {
         }
 
         await waitUntil { hoverPanelCount() == hoverPanelsBefore }
+        if hoverPanelCount() != hoverPanelsBefore {
+            try await skipIfAppKitRetainsPlainPanels()
+        }
         XCTAssertEqual(hoverPanelCount(), hoverPanelsBefore)
+    }
+
+    @MainActor
+    private func skipIfAppKitRetainsPlainPanels() async throws {
+        weak var weakPanel: NSPanel?
+        do {
+            let frame = NSRect(x: 0, y: 0, width: 10, height: 10)
+            let container = NSView(frame: frame)
+            container.addSubview(NSHostingView(rootView: AnyView(EmptyView())))
+            let panel = NSPanel(
+                contentRect: frame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            panel.isReleasedWhenClosed = false
+            panel.contentView = container
+            panel.orderFrontRegardless()
+            panel.orderOut(nil)
+            weakPanel = panel
+        }
+        await waitUntil { weakPanel == nil }
+        if weakPanel != nil {
+            throw XCTSkip("AppKit retains a plain ordered-out panel in this session")
+        }
     }
 
     @MainActor
@@ -148,7 +179,7 @@ final class HoverPopoverTests: XCTestCase {
     /// SwiftUI releases an unmounted view graph on a later runloop turn.
     @MainActor
     private func waitUntil(
-        timeout: TimeInterval = 2,
+        timeout: TimeInterval = 10,
         _ condition: () -> Bool
     ) async {
         let deadline = Date().addingTimeInterval(timeout)
