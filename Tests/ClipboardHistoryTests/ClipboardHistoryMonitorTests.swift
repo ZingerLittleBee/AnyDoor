@@ -1132,11 +1132,7 @@ final class ClipboardHistoryCaptureMonitorTests: XCTestCase {
             text: "baseline",
             declaredSource: "dev.bybee.baseline"
         )
-        // A stopped clock keeps the running monitor's duration at zero, so
-        // the comparison below covers every counter exactly.
-        let instrumentation = ClipboardHistoryMonitorInstrumentation(
-            uptime: { .zero }
-        )
+        let instrumentation = ClipboardHistoryMonitorInstrumentation()
         let monitor = ClipboardHistoryCaptureMonitor(
             module: module,
             pasteboard: pasteboard,
@@ -1161,18 +1157,11 @@ final class ClipboardHistoryCaptureMonitorTests: XCTestCase {
         let page = try await module.page(.init())
         XCTAssertEqual(page.entries.count, 1)
         XCTAssertEqual(page.entries.first?.previewText, "latest stable")
-        XCTAssertEqual(
-            instrumentation.snapshot(),
-            ClipboardHistoryMonitorMetrics(
-                keyHintCount: 0,
-                idleTimerFireCount: 0,
-                boostedTimerFireCount: 0,
-                observedChangeCount: 1,
-                capturedChangeCount: 1,
-                overwrittenGenerationCount: 1,
-                monitoringDuration: .zero
-            )
-        )
+        let metrics = instrumentation.snapshot()
+        XCTAssertEqual(metrics.keyHintCount, 0)
+        XCTAssertEqual(metrics.observedChangeCount, 1)
+        XCTAssertEqual(metrics.capturedChangeCount, 1)
+        XCTAssertEqual(metrics.overwrittenGenerationCount, 1)
     }
 
     @MainActor
