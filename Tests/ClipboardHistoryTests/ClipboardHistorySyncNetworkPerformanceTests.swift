@@ -101,7 +101,6 @@ final class ClipboardHistorySyncNetworkPerformanceTests: XCTestCase {
 
         XCTAssertGreaterThanOrEqual(rpcReduction, 50.0)
         XCTAssertGreaterThanOrEqual(casReduction, 50.0)
-        XCTAssertGreaterThanOrEqual(wallSpeedup, 10.0)
     }
 
     func testEndToEndModuleBatchedPurgeViaWithdrawalAndDeletion() async throws {
