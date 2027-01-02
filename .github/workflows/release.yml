@@ -211,15 +211,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
+          verify_asset() {
+            local attempt
+            for attempt in 1 2 3 4; do
+              if gh attestation verify "$1" \
+                --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-build.yml" \
+                --source-ref "refs/tags/$TAG" \
+                --source-digest "$GITHUB_SHA" \
+                --deny-self-hosted-runners; then
+                return 0
+              fi
+              if [[ "$attempt" -lt 4 ]]; then
+                echo "::warning::Attestation verification attempt $attempt failed for $1"
+                sleep "$((attempt * 5))"
+              fi
+            done
+            return 1
+          }
           pids=()
           files=()
           for file in *; do
-            gh attestation verify "$file" \
-              --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-build.yml" \
-              --source-ref "refs/tags/$TAG" \
-              --source-digest "$GITHUB_SHA" \
-              --deny-self-hosted-runners &
+            verify_asset "$file" &
             pids+=("$!")
             files+=("$file")
           done
@@ -363,10 +376,18 @@ jobs:
           gh release download "$TAG" --pattern appcast.xml --dir "$RUNNER_TEMP/asset" &
           pid_asset=$!
 
-          curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
-            -H 'Cache-Control: no-cache' "https://anydoor.dev/appcast.xml?verify=${GITHUB_RUN_ID}" \
-            -o "$RUNNER_TEMP/live-appcast.xml" &
-          pid_live=$!
+          live_feed_matches_asset() {
+            for _ in $(seq 1 60); do
+              if curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
+                   -H 'Cache-Control: no-cache' "https://anydoor.dev/appcast.xml?verify=${GITHUB_RUN_ID}" \
+                   -o "$RUNNER_TEMP/live-appcast.xml" \
+                 && cmp --silent "$RUNNER_TEMP/asset/appcast.xml" "$RUNNER_TEMP/live-appcast.xml"; then
+                return 0
+              fi
+              sleep 2
+            done
+            return 1
+          }
 
           pid_legacy=""
           pid_landing=""
@@ -396,10 +417,10 @@ jobs:
           wait "$pid_release" || { echo "::error::gh release verify failed for $TAG"; rc=1; }
           asset_ok=1
           wait "$pid_asset" || { echo "::error::Failed to download appcast.xml from $TAG"; asset_ok=0; rc=1; }
-          live_ok=1
-          wait "$pid_live" || { echo "::error::Failed to fetch live appcast.xml"; live_ok=0; rc=1; }
-          if [[ "$asset_ok" -eq 1 && "$live_ok" -eq 1 ]]; then
-            cmp "$RUNNER_TEMP/asset/appcast.xml" "$RUNNER_TEMP/live-appcast.xml" || rc=1
+          if [[ "$asset_ok" -eq 1 ]] && ! live_feed_matches_asset; then
+            echo "::error::https://anydoor.dev/appcast.xml still differs from the release feed"
+            cmp "$RUNNER_TEMP/asset/appcast.xml" "$RUNNER_TEMP/live-appcast.xml" || true
+            rc=1
           fi
           if [[ -n "$pid_legacy" ]]; then
             legacy_ok=1
